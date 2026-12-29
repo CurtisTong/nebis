@@ -7,10 +7,10 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { detectPolicyConflicts } from '../src/team-policy.mjs'
-import { promptContext } from '../src/recall.mjs'
-import { initScope, writeSkill } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { detectPolicyConflicts } from '../dist/team-policy.js'
+import { promptContext } from '../dist/recall.js'
+import { initScope, writeSkill } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 function makeTeamFixture(t, count = 6) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-p3-policy-')))

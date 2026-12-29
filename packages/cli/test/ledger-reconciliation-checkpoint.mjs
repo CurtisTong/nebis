@@ -17,7 +17,7 @@ import {
   signLedgerCheckpoint,
   verifyLedgerCheckpoint,
   verifyLedgerIntegrity,
-} from '../src/ledger.mjs'
+} from '../dist/ledger.js'
 import {
   appendProposalMemory,
   initScope,
@@ -28,7 +28,7 @@ import {
   readMemory,
   writeProposal,
   writeSkill,
-} from '../src/store.mjs'
+} from '../dist/store.js'
 
 function makeSandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-ledger-s4-')))

@@ -13,9 +13,9 @@
 
 ## 1. 背景与问题
 
-在 SPEC-06 建立团队策略契约后，当前发布与风险门禁（[publish.mjs](../packages/cli/src/publish.mjs)、[risk.mjs](../packages/cli/src/risk.mjs)、[replay.mjs](../packages/cli/src/replay.mjs)）仍存在四处缺口：
+在 SPEC-06 建立团队策略契约后，当前发布与风险门禁（[publish.ts](../packages/cli/src/publish.ts)、[risk.ts](../packages/cli/src/risk.ts)、[replay.ts](../packages/cli/src/replay.ts)）仍存在四处缺口：
 
-1. **发布闸门未校验 Replay 隔离与镜像 Digest**：[publish.mjs](../packages/cli/src/publish.mjs#L283-L307) 仅检查技能提案是否有未过期的 replay 运行记录，不复核该次运行是否满足团队策略要求的 `docker` 隔离与 `@sha256` 镜像 Digest；
+1. **发布闸门未校验 Replay 隔离与镜像 Digest**：[publish.ts](../packages/cli/src/publish.ts#L283-L307) 仅检查技能提案是否有未过期的 replay 运行记录，不复核该次运行是否满足团队策略要求的 `docker` 隔离与 `@sha256` 镜像 Digest；
 2. **未拦截历史自动合入条目**：在个人模式下曾通过 `AUTO_MERGE_MEMORY_ADD: true` 自动合入的条目（`overrode: ['auto-merge']`），进入团队模式后仍可被 `publish` 发往团队库；
 3. **页面元数据缺少策略与 Replay 审计字段**：`renderBody` 未写入 `nebis_policy_hash`、`nebis_auto_merged` 及技能的 Replay 证据摘要，导致下游 CI（SPEC-08）无法独立复核；
 4. **`publish job` 未记录团队仓库基线 HEAD 与完整策略摘要**：发生争议或需回溯时，本地 job 无法对应到发布时的团队仓库状态。
@@ -42,7 +42,7 @@
 
 ### 3.1 `readPolicy` 接入团队策略
 
-更新 [packages/cli/src/publish.mjs](../packages/cli/src/publish.mjs) 中的 `readPolicy(config, teamState)`：
+更新 [packages/cli/src/publish.ts](../packages/cli/src/publish.ts) 中的 `readPolicy(config, teamState)`：
 
 - **团队模式（`teamMode === true`）**：
   - 若 `teamState.valid !== true`：返回 `enabled: false, teamInvalid: true, teamProblems: [...]`，所有 `publish plan` / `--write` 一律拒绝并明确打印 `team-manifest-invalid(...)`。
@@ -52,7 +52,7 @@
 
 ### 3.2 技能发布前置门禁（隔离 + Digest）
 
-在 `eligibilityOf`（[publish.mjs](../packages/cli/src/publish.mjs#L271)）中，当 `proposal.scope === 'skill'` 且 `policy.allowSkills === true` 时：
+在 `eligibilityOf`（[publish.ts](../packages/cli/src/publish.ts#L271)）中，当 `proposal.scope === 'skill'` 且 `policy.allowSkills === true` 时：
 
 1. `replayEvidenceOf` 除返回 `found`、`ageDays`、`retentionDays` 外，额外从 `readReplayRun` 提取并校验 `executor` 证据：
    - `executorType`（需为 `'docker'`）
@@ -60,11 +60,11 @@
    - `network`（需为 `'none'`）
    - `mount`（需为 `'ro'` 或 `'snapshot'`，禁止 `'rw'`）
    - `runId`、`verdict`（需为 `'improved'`）
-2. 复用 [risk.mjs](../packages/cli/src/risk.mjs) 中的 `isolatedExecutor` / `digestPinned` 判定规则（避免双份逻辑漂移）：
+2. 复用 [risk.ts](../packages/cli/src/risk.ts) 中的 `isolatedExecutor` / `digestPinned` 判定规则（避免双份逻辑漂移）：
    - 当 `policy.requireIsolation === true` 且运行记录不满足隔离要求：追加拒绝原因 `skill-replay-not-isolated(...)`；
    - 当 `policy.requireIsolation === true && policy.requireImageDigest === true` 且未钉住镜像 Digest：追加拒绝原因 `skill-replay-no-image-digest(...)`；
    - 以上拒绝原因**均不可被 `--force` 豁免**。
-3. 同时，在 `replay` 执行阶段与 `proposal accept`（[risk.mjs](../packages/cli/src/risk.mjs)）阶段，均通过 SPEC-06 的 `applyTeamPolicy` 生效，成员无法在团队模式下用本地 `config.json` 降级为 `local` 执行或跳过 Digest 校验。
+3. 同时，在 `replay` 执行阶段与 `proposal accept`（[risk.ts](../packages/cli/src/risk.ts)）阶段，均通过 SPEC-06 的 `applyTeamPolicy` 生效，成员无法在团队模式下用本地 `config.json` 降级为 `local` 执行或跳过 Digest 校验。
 
 ### 3.3 硬拒绝自动合入条目（无 `--force` 豁免）
 
@@ -120,9 +120,9 @@ source: nebis
 
 ## 4. 涉及文件
 
-- [packages/cli/src/publish.mjs](../packages/cli/src/publish.mjs)
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs)（导出供 `publish.mjs` 复用的隔离与 Digest 校验原语）
-- [packages/cli/src/replay.mjs](../packages/cli/src/replay.mjs)（确认消费团队覆盖后的配置）
+- [packages/cli/src/publish.ts](../packages/cli/src/publish.ts)
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts)（导出供 `publish.ts` 复用的隔离与 Digest 校验原语）
+- [packages/cli/src/replay.ts](../packages/cli/src/replay.ts)（确认消费团队覆盖后的配置）
 - `packages/cli/test/spec-07-team-publish-gates.mjs`（新增单测）
 
 ---

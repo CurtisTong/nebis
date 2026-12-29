@@ -30,8 +30,8 @@
 | 项目 | 状态 | 证据/入口 |
 | --- | --- | --- |
 | 阶段 0：定位文档切换 | 已完成 | 根 README、RFC-0002 修订、RFC-0003 Accepted |
-| 阶段 1：逐技能信任报告与统一准入 | 已实现 | `packages/cli/src/skill-trust.mjs`、`spec-15-skill-trust-report.mjs` |
-| 阶段 2：策略扩展、离线审计导出、宿主预检 | 已实现 | `packages/cli/src/skill-admission.mjs`、`skill-admission-audit.mjs`、`spec-16-stage2-governance.mjs` |
+| 阶段 1：逐技能信任报告与统一准入 | 已实现 | `packages/cli/src/skill-trust.ts`、`spec-15-skill-trust-report.mjs` |
+| 阶段 2：策略扩展、离线审计导出、宿主预检 | 已实现 | `packages/cli/src/skill-admission.ts`、`skill-admission-audit.ts`、`spec-16-stage2-governance.mjs` |
 | 阶段 1→2 采用门槛 | **未验证 / 未达成** | 缺少 ≥3 个真实独立团队试点证据 |
 | 阶段 2→3 门槛 | **未验证 / 未达成** | 尚未记录真实团队日常流程采用与明确 C4/AEOP 需求 |
 | 阶段 3：C4 运行时符合性 / AEOP | 未启动 | 需另立 RFC；无新采集面与需求前不做 |

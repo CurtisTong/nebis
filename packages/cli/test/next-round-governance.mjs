@@ -14,10 +14,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildHealth, effectivenessPenalties } from '../src/health.mjs'
+import { buildHealth, effectivenessPenalties } from '../dist/health.js'
 import { evaluateKnowledgeAB } from '../../../benchmarks/eval-ab.mjs'
-import { loadTeam, mergeStrictTeamPolicy } from '../src/team.mjs'
-import { initScope, layout, writeSkill } from '../src/store.mjs'
+import { loadTeam, mergeStrictTeamPolicy } from '../dist/team.js'
+import { initScope, layout, writeSkill } from '../dist/store.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -281,7 +281,7 @@ test('P2: evaluateKnowledgeAB quantifies rework savings and per-knowledge effect
 })
 
 test('N-015: review approval stays digest-bound without introducing RBAC or approval identity gates', async (t) => {
-  const { checkReview } = await import('../../registry/src/governance.mjs')
+  const { checkReview } = await import('../../registry/dist/governance.js')
   const fx = makeSandbox(t)
   const digest = 'a'.repeat(64)
   const reviewFile = path.join(fx.root, 'review.json')
@@ -314,7 +314,7 @@ test('N-012b: inherited teams intersect trustedPublicKeys so a child cannot broa
 })
 
 test('N-020: @nebis/cli public SDK api.mjs exports governance and verification primitives only', async () => {
-  const api = await import('../src/api.mjs')
+  const api = await import('../dist/api.js')
   for (const fn of [
     'main',
     'allAdapters',

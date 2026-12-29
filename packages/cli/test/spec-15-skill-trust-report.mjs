@@ -10,11 +10,11 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { canonicalTeamPolicy, mergeStrictTeamPolicy, teamPolicyHash } from '../src/team-policy.mjs'
-import { canonicalReleaseDigest } from '../src/team-signature.mjs'
-import { diagnoseTeamSkills, reportBlocking } from '../src/skill-trust.mjs'
-import { validateTeamRepo } from '../src/team-validate.mjs'
-import { sha256 } from '../src/util.mjs'
+import { canonicalTeamPolicy, mergeStrictTeamPolicy, teamPolicyHash } from '../dist/team-policy.js'
+import { canonicalReleaseDigest } from '../dist/team-signature.js'
+import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
+import { validateTeamRepo } from '../dist/team-validate.js'
+import { sha256 } from '../dist/util.js'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))

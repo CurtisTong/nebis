@@ -29,11 +29,11 @@ import {
   validateStoreTx,
   writeProposal,
   writeSkill,
-} from '../src/store.mjs'
-import { governMemory } from '../src/govern-memory.mjs'
-import { governPolicy } from '../src/govern-policy.mjs'
-import { reviewCorrection } from '../src/corrections.mjs'
-import { readJsonl } from '../src/util.mjs'
+} from '../dist/store.js'
+import { governMemory } from '../dist/govern-memory.js'
+import { governPolicy } from '../dist/govern-policy.js'
+import { reviewCorrection } from '../dist/corrections.js'
+import { readJsonl } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 

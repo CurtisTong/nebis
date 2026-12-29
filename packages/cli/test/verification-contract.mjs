@@ -8,19 +8,19 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { runReplay, validateReplayTask, verifyReplayContract } from '../src/replay.mjs'
-import { hydrateReplay, verificationStatusOf } from '../src/proposal-validate.mjs'
+import { runReplay, validateReplayTask, verifyReplayContract } from '../dist/replay.js'
+import { hydrateReplay, verificationStatusOf } from '../dist/proposal-validate.js'
 import {
   GATE_TIERS,
   VERIFICATION_LEVELS,
   classifyEffectEvidence,
   replayVerificationOf,
   verificationLevelOf,
-} from '../src/verification-contract.mjs'
+} from '../dist/verification-contract.js'
 import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
-import { classify, passesGate } from '../src/risk.mjs'
-import { initScope, layout, writeReplayRun } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { classify, passesGate } from '../dist/risk.js'
+import { initScope, layout, writeReplayRun } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 test('N-004: verificationStatusOf distinguishes behavioral vs structural vs unverified levels', () => {
   const structuralBeforeAfter = verificationStatusOf({

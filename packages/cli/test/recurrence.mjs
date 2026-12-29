@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { buildRecurrence, readRecurrenceSnapshot } from '../src/recurrence.mjs'
+import { buildRecurrence, readRecurrenceSnapshot } from '../dist/recurrence.js'
 
 const id = 'p-20260910-001'
 const at = (days) => new Date(Date.UTC(2026, 8, 10) + days * 86400000).toISOString()
@@ -35,8 +35,8 @@ function sandbox(t, scope = 'project') {
   }
   function run(flags = {}, args = [id], status = 0, now = 10) {
     const script = `
-      import { cmdRecurrence } from '${new URL('../src/recurrence.mjs', import.meta.url)}'
-      import { setJsonRequested } from '${new URL('../src/cli-core.mjs', import.meta.url)}'
+      import { cmdRecurrence } from '${new URL('../dist/recurrence.js', import.meta.url)}'
+      import { setJsonRequested } from '${new URL('../dist/cli-core.js', import.meta.url)}'
       Date.now = () => Date.parse('${at(now)}')
       const [flags, args] = JSON.parse(process.argv[1])
       setJsonRequested(flags.json)

@@ -37,7 +37,7 @@ Register in `cordis.patch.yml` (reload the profile after editing; restart DSH if
 
 ## The panel
 
-Open from the Web UI sidebar (`client.js` + `panel.js`, polling `/api/nebis/revision` while visible):
+Open from the Web UI sidebar (`client.js` + `dist/panel.js`, polling `/api/nebis/revision` while visible):
 
 - **Assets** (default): The same `nebis ui --json` document the standalone AI asset library renders, shown as a React view in the host slot. Summary cards (saved assets, 30-day reuse, pending leads, verification), **My assets** with category/type filters and search, **To capture** (capture a lead, edit a draft, accept into the library, or reject), and **Team & sharing** (share-ready assets, team catalog, manager audit). Captures go through `nebis import --draft --write` and only ever create a pending proposal; accepting a proposal still opens the full summary before the existing confirm action. The reuse figure counts single-asset use only: reads of the generated `nebis-memory` bundle are listed separately and never counted as reuse. Selecting the **To capture** summary opens that tab; the filter row shows the current result count, offers **Clear filters**, and explains when a filter hides every asset.
 - **Inbox**: Shows connection status, turn receipts, and pending proposals. Actions use `nebis proposal accept` / `reject` under the hood (no `--force` or bulk approval).

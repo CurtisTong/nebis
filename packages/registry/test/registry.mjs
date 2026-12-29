@@ -13,8 +13,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { planPublish, previousGovernance } from '../src/plan.mjs'
-import { readStore, storeRoot } from '../src/store.mjs'
+import { planPublish, previousGovernance } from '../dist/plan.js'
+import { readStore, storeRoot } from '../dist/store.js'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis-registry.mjs')
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-registry-'))

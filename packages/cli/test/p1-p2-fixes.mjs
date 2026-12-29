@@ -7,17 +7,17 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { memoryHash } from '../src/store.mjs'
-import { observedSessions } from '../src/views.mjs'
-import { eligibilityOf, readPolicy } from '../src/publish.mjs'
-import { loadTeam } from '../src/team.mjs'
-import { conflictMarker } from '../src/text.mjs'
-import { acquireFileLock } from '../src/util.mjs'
-import { passesGate } from '../src/risk.mjs'
-import { judgeProposal } from '../src/proposal.mjs'
-import { adviceFor, refusalOf } from '../src/refusal.mjs'
-import { createPanel } from '../../dsh/panel.js'
-import { createUsageAccumulator } from '../../dsh/index.js'
+import { memoryHash } from '../dist/store.js'
+import { observedSessions } from '../dist/views.js'
+import { eligibilityOf, readPolicy } from '../dist/publish.js'
+import { loadTeam } from '../dist/team.js'
+import { conflictMarker } from '../dist/text.js'
+import { acquireFileLock } from '../dist/util.js'
+import { passesGate } from '../dist/risk.js'
+import { judgeProposal } from '../dist/proposal.js'
+import { adviceFor, refusalOf } from '../dist/refusal.js'
+import { createPanel } from '../../dsh/dist/panel.js'
+import { createUsageAccumulator } from '../../dsh/dist/index.js'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -447,7 +447,7 @@ test('A3: concurrent waiters do not both enter while breaking a stale lock', asy
   const log = path.join(f.root, 'race.log')
   try { process.kill(999999, 0); return } catch { /* dead pid is the fixture */ }
   fs.writeFileSync(lock, '999999 0 dead\n')
-  const utilUrl = new URL('../src/util.mjs', import.meta.url).href
+  const utilUrl = new URL('../dist/util.js', import.meta.url).href
   const code = [
     `import { acquireFileLock } from ${JSON.stringify(utilUrl)}`,
     "import fs from 'node:fs'",

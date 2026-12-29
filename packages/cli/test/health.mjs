@@ -5,7 +5,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { buildHealth } from '../src/health.mjs'
+import { buildHealth } from '../dist/health.js'
 
 const at = (days) => new Date(Date.UTC(2026, 10, 1) - days * 86400000).toISOString()
 const failure = { type: 'S1', refs: ['private-error'] }
@@ -38,8 +38,8 @@ function sandbox(t, scope = 'project') {
   }
   function run(flags = {}, args = [], status = 0) {
     const script = `
-      import { cmdHealth } from '${new URL('../src/health.mjs', import.meta.url)}'
-      import { setJsonRequested } from '${new URL('../src/cli-core.mjs', import.meta.url)}'
+      import { cmdHealth } from '${new URL('../dist/health.js', import.meta.url)}'
+      import { setJsonRequested } from '${new URL('../dist/cli-core.js', import.meta.url)}'
       Date.now = () => Date.parse('${at(0)}')
       const [flags, args] = JSON.parse(process.argv[1])
       setJsonRequested(flags.json)

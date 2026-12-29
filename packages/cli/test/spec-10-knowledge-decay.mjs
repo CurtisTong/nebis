@@ -9,11 +9,11 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { appendExposure, exposureKey } from '../src/exposure.mjs'
-import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
-import { buildToday } from '../src/today.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { appendExposure, exposureKey } from '../dist/exposure.js'
+import { buildKnowledgeReview } from '../dist/knowledge-review.js'
+import { buildToday } from '../dist/today.js'
+import { memoryHash } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const NOW = Date.UTC(2026, 11, 24)

@@ -14,7 +14,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { SUPPORT_LEVELS, PILOT_HOSTS, VERIFICATION, allAdapters, inspectAll } from '../src/adapters.mjs'
+import { SUPPORT_LEVELS, PILOT_HOSTS, VERIFICATION, allAdapters, inspectAll } from '../dist/adapters.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')

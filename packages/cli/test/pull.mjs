@@ -18,7 +18,7 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { annotate, parseLimit } from '../src/pull.mjs'
+import { annotate, parseLimit } from '../dist/pull.js'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 

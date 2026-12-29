@@ -43,7 +43,7 @@
 
 ## 3. 对 nebis 现状的直接含义
 
-结合代码现状（`packages/cli/src/skill-trust.mjs`、`team.mjs`、`team-signature.mjs`、`export.mjs`）：
+结合代码现状（`packages/cli/src/skill-trust.ts`、`team.ts`、`team-signature.mjs`、`export.ts`）：
 
 1. **团队发布签名是清单级，但 skill 摘要只覆盖 `SKILL.md`**
    - `readTeamSkills` 读取 `skills/<name>/SKILL.md` 并以其 `sha256` 对比清单。

@@ -70,9 +70,9 @@ nebis remote team validate \
 | 5 | **策略摘要一致性** | 对待检页面（全量或 `--changed` 命中页）校验 `nebis_policy_hash === currentPolicyHash` | 页面策略摘要与当前受信策略不一致 |
 | 6 | **禁止自动合入条目** | 校验 `nebis_auto_merged === false` | `nebis_auto_merged !== false` |
 | 7 | **正文 Hash 一致性** | 从页面正文提取知识主体，按 `bodyHashOf({ kind, text, projectId })` 重算并与 `nebis_hash` 比对 | 正文被篡改导致 hash 不一致 |
-| 8 | **隐私与凭据红线** | 复用 [publish.mjs](../packages/cli/src/publish.mjs) 的 `localPathIn` 与 [secrets.mjs](../packages/cli/src/secrets.mjs) 的 `findSecrets` 扫描所有资产页与 `skills/*/SKILL.md` | 命中本机路径（`/Users/...`、`/home/...`、`C:\...` 等）或密钥/凭据模式 |
+| 8 | **隐私与凭据红线** | 复用 [publish.ts](../packages/cli/src/publish.ts) 的 `localPathIn` 与 [secrets.ts](../packages/cli/src/secrets.ts) 的 `findSecrets` 扫描所有资产页与 `skills/*/SKILL.md` | 命中本机路径（`/Users/...`、`/home/...`、`C:\...` 等）或密钥/凭据模式 |
 | 9 | **技能发布与 Replay 证据** | 若 `nebis_kind === 'skill'`：校验 `policy.publish.allowSkills === true`；当 `policy.replay.requireIsolation === true` 时校验 `nebis_replay_run` 非空、`nebis_replay_executor === 'docker'`、`nebis_replay_network === 'none'`、`nebis_replay_mount` ∈ `{'ro','snapshot'}`；当 `policy.replay.requireImageDigest === true` 时校验 `nebis_replay_image` 含 `@sha256:<64hex>` | 策略禁止技能发布、缺 Replay 字段、非隔离执行或未钉住 Digest |
-| 10 | **团队 `skills/` 目录** | 复用 [team.mjs](../packages/cli/src/team.mjs) 的 `readTeamSkills` 规则校验所有 `skills/<name>/SKILL.md`（命名、非符号链接、UTF-8、大小上限、frontmatter、无合并冲突标记） | 任一技能存在结构或冲突错误 |
+| 10 | **团队 `skills/` 目录** | 复用 [team.ts](../packages/cli/src/team.ts) 的 `readTeamSkills` 规则校验所有 `skills/<name>/SKILL.md`（命名、非符号链接、UTF-8、大小上限、frontmatter、无合并冲突标记） | 任一技能存在结构或冲突错误 |
 
 ### 3.3 输出格式与退出码
 
@@ -98,9 +98,9 @@ nebis remote team validate \
 
 ## 4. 涉及文件
 
-- `packages/cli/src/team-validate.mjs`（新增：核心校验实现与命令处理）
-- [packages/cli/src/cli.mjs](../packages/cli/src/cli.mjs)（`remote` 命令组新增 `team` 子命令路由与帮助文本）
-- [packages/cli/src/publish.mjs](../packages/cli/src/publish.mjs)（导出 `localPathIn` 或共享正文解析原语，避免双份实现）
+- `packages/cli/src/team-validate.ts`（新增：核心校验实现与命令处理）
+- [packages/cli/src/cli.ts](../packages/cli/src/cli.ts)（`remote` 命令组新增 `team` 子命令路由与帮助文本）
+- [packages/cli/src/publish.ts](../packages/cli/src/publish.ts)（导出 `localPathIn` 或共享正文解析原语，避免双份实现）
 - `packages/cli/test/spec-08-team-ci-validate.mjs`（新增正负向单测，覆盖全部 10 项校验与 `--changed` 增量模式）
 
 ---

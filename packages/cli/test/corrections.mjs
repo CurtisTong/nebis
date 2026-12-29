@@ -5,7 +5,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { spawnSync } from 'node:child_process'
-import { createShortcuts } from '../../dsh/shortcuts.js'
+import { createShortcuts } from '../../dsh/dist/shortcuts.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 function fixture(t) {

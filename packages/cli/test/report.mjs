@@ -24,11 +24,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { refusalOf, refusalOfProposal, REFUSAL_CATEGORIES } from '../src/refusal.mjs'
+import { refusalOf, refusalOfProposal, REFUSAL_CATEGORIES } from '../dist/refusal.js'
 import { JSON_CONTRACT, fitsKind, probePayload } from './json-contract.mjs'
-import { sha256 } from '../src/util.mjs'
-import { moveProposal } from '../src/store.mjs'
-import { judgeProposal } from '../src/proposal.mjs'
+import { sha256 } from '../dist/util.js'
+import { moveProposal } from '../dist/store.js'
+import { judgeProposal } from '../dist/proposal.js'
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const BIN = path.join(ROOT, 'bin', 'nebis.mjs')
@@ -682,11 +682,11 @@ check('the preview keeps no second copy of the checks `accept` makes', () => {
   // itself calls. A second copy in the preview is what drifts: this fails the
   // moment report.mjs reaches for a predicate of its own again, or the moment
   // accept grows one beside the shared judge.
-  const preview = fs.readFileSync(path.join(ROOT, 'src', 'report.mjs'), 'utf8')
+  const preview = fs.readFileSync(path.join(ROOT, 'src', 'report.ts'), 'utf8')
   for (const call of ['classify(', 'passesGate(', 'skillFence(', 'hydrateReplay(', 'assertProposalShape(', 'assertProposalSkillName(']) {
     assert(!preview.includes(call), `report.mjs calls ${call} itself`)
   }
-  const source = fs.readFileSync(path.join(ROOT, 'src', 'proposal.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(ROOT, 'src', 'proposal.ts'), 'utf8')
   const accept = source.slice(source.indexOf("if (action === 'accept')"), source.indexOf("if (action === 'reject')"))
   assert(accept.includes('judgeProposal('), 'accept does not ask the shared judge')
   for (const call of ['classify(', 'passesGate(', 'skillFence(']) {

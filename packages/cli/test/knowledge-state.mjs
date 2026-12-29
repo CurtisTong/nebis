@@ -19,9 +19,9 @@ import {
   projectSkillState,
   projectVerification,
   summarizeKnowledgeStates,
-} from '../src/knowledge-state.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+} from '../dist/knowledge-state.js'
+import { memoryHash } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const TODAY = '2026-12-27'

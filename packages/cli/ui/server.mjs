@@ -26,7 +26,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { parseArgs } from 'node:util'
 
-import { defaultWriteScope, scopeRoot } from '../src/scope.mjs'
+import { defaultWriteScope, scopeRoot } from '../dist/scope.js'
 
 const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'nebis.mjs')
 const PROPOSAL_ID = /^p-\d{8}-\d{3}$/

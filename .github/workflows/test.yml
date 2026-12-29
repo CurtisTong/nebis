@@ -17,6 +17,12 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node }}
+      - name: install workspace dependencies
+        run: npm ci
+      - name: build TypeScript and client bundle
+        run: npm run build
+      - name: typecheck
+        run: npm run typecheck
       - name: governance hard gates (recall budget, replay security, tx recovery, team policy)
         run: npm run test:governance
       - name: offline evaluation regression gate
@@ -34,8 +40,12 @@ jobs:
         # with those two XML identifiers named as the only exceptions.
         run: |
           set -eu
-          hits=$(grep -R -n -E "fetch\(|node-fetch|undici|node:https?>|node:net|node:tls|node:dgram|XMLHttpRequest|WebSocket|https?://" \
-            packages/cli/src packages/cli/bin | grep -vE "PropertyList-1.0\.dtd|http://www\.w3\.org/2000/svg" || true)
+          test -d packages/cli/dist
+          hits=$(grep -R -n -E "fetch\(|node-fetch|undici|node:(https?|http2|net|tls|dgram|dns)|XMLHttpRequest|WebSocket|https?://" \
+            --include='*.ts' --include='*.js' --include='*.mjs' --include='*.cjs' \
+            --exclude='*.d.ts' --exclude='*.map' \
+            packages/cli/src packages/cli/dist packages/cli/bin \
+            | grep -vE "PropertyList-1\.0\.dtd|http://www\.w3\.org/2000/svg" || true)
           if [ -n "$hits" ]; then
             echo "kernel source must not contain network calls:" >&2
             printf '%s\n' "$hits" >&2
@@ -49,6 +59,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: install workspace dependencies
+        run: npm ci
+      - name: build TypeScript and client bundle
+        run: npm run build
       - name: pull the lightweight replay image
         run: docker pull alpine:3.20
       - name: real Docker daemon replay isolation tests
@@ -139,6 +153,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: install workspace dependencies
+        run: npm ci
+      - name: build TypeScript and client bundle
+        run: npm run build
       - name: pack every publishable package
         run: |
           set -eu
@@ -152,6 +170,21 @@ jobs:
               continue
             fi
             ( cd "$dir" && npm pack --json > "pack-$pkg.json" )
+            node -e '
+              const fs = require("fs")
+              const pkgJson = JSON.parse(fs.readFileSync(process.argv[1] + "/package.json", "utf8"))
+              const report = JSON.parse(fs.readFileSync(process.argv[1] + "/pack-" + process.argv[2] + ".json", "utf8"))[0]
+              const paths = (report.files || []).map((f) => f.path)
+              if (paths.some((p) => p.endsWith(".tsbuildinfo"))) {
+                console.error(`${pkgJson.name}: tarball must not include .tsbuildinfo`)
+                process.exit(1)
+              }
+              const wantsDist = Array.isArray(pkgJson.files) && pkgJson.files.some((e) => e === "dist" || e === "dist/")
+              if (wantsDist && !paths.some((p) => p.startsWith("dist/") && p.endsWith(".js"))) {
+                console.error(`${pkgJson.name}: tarball is missing dist/*.js`)
+                process.exit(1)
+              }
+            ' "$dir" "$pkg"
             echo "packed $pkg"
             packed=$((packed + 1))
           done
@@ -218,6 +251,14 @@ jobs:
           done
           PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" nebis-ui --help >/dev/null
           echo "nebis-ui --help ok"
+          printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"ci","version":"1.0"}}}' \
+            | PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" nebis-mcp --scope user \
+            | node -e 'const r = JSON.parse(require("fs").readFileSync(0,"utf8").trim().split("\n")[0]); if (r.id !== 1) process.exit(1)'
+          echo "nebis-mcp initialize smoke ok"
+          printf '%s\n' '{"action":"detect","cwd":"/tmp/nebis-pack"}' \
+            | PATH="/tmp/nebis-pack/node_modules/.bin:$PATH" nebis-provider-gbrain \
+            | node -e 'const r = JSON.parse(require("fs").readFileSync(0,"utf8").trim().split("\n")[0]); if (typeof r.ok !== "boolean") process.exit(1)'
+          echo "nebis-provider-gbrain detect smoke ok"
       - name: run the installed CLI
         run: |
           set -eu
@@ -284,6 +325,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: install workspace dependencies
+        run: npm ci
+      - name: build TypeScript and client bundle
+        run: npm run build
       - name: its own suite
         run: node packages/registry/test/registry.mjs
       - name: two stores to one team directory, then the kernel reads it
@@ -357,6 +402,10 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: 22
+      - name: install workspace dependencies
+        run: npm ci
+      - name: build TypeScript and client bundle
+        run: npm run build
       - name: client bundle check
         run: |
           npm run client:check

@@ -6,14 +6,14 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { loadConfig } from '../src/cli-core.mjs'
-import { autoMergeMemoryAdds } from '../src/commands-reflect.mjs'
+import { loadConfig } from '../dist/cli-core.js'
+import { autoMergeMemoryAdds } from '../dist/commands-reflect.js'
 import {
   applyTeamPolicy,
   canonicalTeamPolicy,
   resolveTeamMode,
   teamPolicyHash,
-} from '../src/team.mjs'
+} from '../dist/team.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cli = path.join(cliRoot, 'bin', 'nebis.mjs')

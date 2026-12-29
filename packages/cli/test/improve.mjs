@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { sha256 } from '../src/util.mjs'
-import { buildImprove } from '../src/improve.mjs'
+import { sha256 } from '../dist/util.js'
+import { buildImprove } from '../dist/improve.js'
 
 const at = (days) => new Date(Date.UTC(2026, 10, 1) - days * 86400000).toISOString()
 const now = Date.parse(at(0))
@@ -36,8 +36,8 @@ function sandbox(t, scope = 'project') {
     project: path.basename(cwd), signals: [failure], artifacts: { skills_used: ['demo'] }, ...extra })
   const report = (opts) => buildImprove(scope, cwd, { now, ...opts })
   function run(flags = {}, args = [], status = 0) {
-    const script = `import { cmdImprove } from '${new URL('../src/improve.mjs', import.meta.url)}'
-      import { setJsonRequested } from '${new URL('../src/cli-core.mjs', import.meta.url)}'
+    const script = `import { cmdImprove } from '${new URL('../dist/improve.js', import.meta.url)}'
+      import { setJsonRequested } from '${new URL('../dist/cli-core.js', import.meta.url)}'
       Date.now = () => ${now}
       const [flags, args] = JSON.parse(process.argv[1])
       setJsonRequested(flags.json)

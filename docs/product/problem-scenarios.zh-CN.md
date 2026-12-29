@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | PROBLEM-SCENARIOS |
 | **状态** | Active（2026-12-28 建立，对应 P1-09；命令为维护者隔离复现，真实用户试用反馈尚未收集） |
-| **适用版本** | CLI 0.6.8 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.6.9 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **适用范围** | 个人、团队、多 Agent 三条采用路径下的 6 个可复现场景，以及每个场景的适用/不适用、命令、成功判定、限制与证据边界 |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [Replay、验证等级与 Promotion 指南](../guides/replay-and-promotion.zh-CN.md) · [团队 Git 仓库契约](../team-git-repo.zh-CN.md) · [多团队协作与治理规范](../team-multi-team-governance.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [跨 Agent 知识复用验证记录](../testing/cross-agent-reuse-validation.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [已知局限与能力边界](./known-limitations.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [P1 任务拆解](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
@@ -105,7 +105,7 @@ nebis doctor --json
 
 **成功判定**
 
-- `nebis --version` 退出码 `0`，输出当前 CLI 版本（当前仓库为 `0.6.8`）。
+- `nebis --version` 退出码 `0`，输出当前 CLI 版本（当前仓库为 `0.6.9`）。
 - `init` 返回 `created`/`scope`，生成 `.nebis/`；`add --draft` 返回 `draft: true`、`applied: false`、`exported: false`，`id` 形如 `p-YYYYMMDD-001`。
 - `import --draft --write` 生成待审提案；`proposal list` 的 `pending` 中可见两条提案。
 - `proposal show` 显示证据与 `verificationStatus`（本示例为 `unverified`；带 `beforeAfter` 的 L1 材料示例见场景 5）；`proposal accept` 重新判定为 `risk: "low"` 并进入 `merged/`。

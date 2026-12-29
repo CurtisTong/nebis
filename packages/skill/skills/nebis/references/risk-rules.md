@@ -1,11 +1,11 @@
 # Risk rules: mechanical, non-negotiable
 
-These rules are mirrored in `src/risk.mjs`. Any proposal that touches this file,
+These rules are mirrored in `src/risk.ts`. Any proposal that touches this file,
 `config.json`, `builtin/defaults.json` or a `cordis.patch.yml` is rejected with
 `rule-tampering` before anything else is considered.
 
 Protected host paths (for example `.dsh/profiles/`) are declared in adapter
-metadata (`adapters.mjs` and each `nebis-adapter.json` `protectedPaths`) and
+metadata (`adapters.ts` and each `nebis-adapter.json` `protectedPaths`) and
 merged into the default risk list; a host that is not installed keeps its
 declared paths protected.
 
@@ -302,9 +302,9 @@ but that is a denylist heuristic, not proof; the reviewer still reads the body.
 The structural rule above is the one refusal in this area, and it is still not a
 proof of intent — it only bounds the shape.
 
-## Refusals at `accept` (not labels in `risk.mjs`)
+## Refusals at `accept` (not labels in `risk.ts`)
 
-`classify` and `passesGate` live in `src/risk.mjs`; the rest of what `proposal accept`
+`classify` and `passesGate` live in `src/risk.ts`; the rest of what `proposal accept`
 refuses is decided in the command. A reviewer meets these strings in the output rather
 than in the tables above, so they are named here. Every one of them moves the proposal to
 `rejected/` before it exits, except the last two.
@@ -374,7 +374,7 @@ is a reported fault rather than a file nobody notices.
 
 `nebis audit` reports merged items older than `AUTO_MERGE_ROLLBACK_DAYS` (7)
 with no recorded `nebis usage`, plus items a human marked harmful. Review the
-report, then run `nebis audit --rollback` for the stale set or
+report, then run `nebis audit --rollback [--reason <text>]` for the stale set or
 `nebis proposal rollback <id>` for one item. There is no daemon and no
 auto-delete. Usage is explicit; the adapter/agent records it when it reads a
 skill or memory.

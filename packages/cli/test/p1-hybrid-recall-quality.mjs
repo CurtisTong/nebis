@@ -28,7 +28,7 @@ import {
   normalizeApplicability,
   resolveConfidence,
   scoreHybridDocuments,
-} from '../src/recall-hybrid.mjs'
+} from '../dist/recall-hybrid.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -81,7 +81,7 @@ test('P1-hybrid: BM25/IDF lifts discriminative rare terms, stemming, and bilingu
 
 test('P1-applicability: glob matching, path extraction, taskType and OS filtering', () => {
   assert.equal(matchGlob('packages/cli/**', 'packages/cli/src/recall.mjs'), true)
-  assert.equal(matchGlob('packages/cli/**', 'packages/dsh/index.js'), false)
+  assert.equal(matchGlob('packages/cli/**', 'packages/dsh/dist/index.js'), false)
   assert.equal(matchGlob('*.sql', 'db/migrations/001_init.sql'), true)
 
   const extracted = extractContextPaths('Please fix packages/cli/src/recall.mjs and schema.sql')

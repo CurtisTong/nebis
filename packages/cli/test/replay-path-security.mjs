@@ -7,8 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { ReplayError, computeContractHashes, resolveReplayPath, runReplay, validateReplayTask } from '../src/replay.mjs'
-import { evaluateReplayIsolation, isolatedExecutor } from '../src/risk.mjs'
+import { ReplayError, computeContractHashes, resolveReplayPath, runReplay, validateReplayTask } from '../dist/replay.js'
+import { evaluateReplayIsolation, isolatedExecutor } from '../dist/risk.js'
 
 function makeSandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-path-')))

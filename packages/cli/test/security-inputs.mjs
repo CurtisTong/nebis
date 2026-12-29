@@ -18,10 +18,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildReplayEnv } from '../src/replay.mjs'
-import { dockerArgs, resolveExecutor } from '../src/replay-docker.mjs'
-import { initScope, acquireStoreLock, writeSkill } from '../src/store.mjs'
-import { promptContext } from '../src/recall.mjs'
+import { buildReplayEnv } from '../dist/replay.js'
+import { dockerArgs, resolveExecutor } from '../dist/replay-docker.js'
+import { initScope, acquireStoreLock, writeSkill } from '../dist/store.js'
+import { promptContext } from '../dist/recall.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

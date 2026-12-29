@@ -7,10 +7,10 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import { inflateRawSync } from 'node:zlib'
 
-import { allAdapters, getAdapter, observationSource } from '../src/adapters.mjs'
-import { isNebisMcpEntry } from '../src/wire.mjs'
-import { parseMcpOptions, MCP_INSTRUCTIONS } from '../src/mcp.mjs'
-import { unusableSkill } from '../src/export.mjs'
+import { allAdapters, getAdapter, observationSource } from '../dist/adapters.js'
+import { isNebisMcpEntry } from '../dist/wire.js'
+import { parseMcpOptions, MCP_INSTRUCTIONS } from '../dist/mcp.js'
+import { unusableSkill } from '../dist/export.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

@@ -14,7 +14,7 @@ import {
   runReplay,
   validateReplayTask,
   verifyReplayContract,
-} from '../src/replay.mjs'
+} from '../dist/replay.js'
 
 const DIGEST_IMAGE = `node:22-alpine@sha256:${'b'.repeat(64)}`
 

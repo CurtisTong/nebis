@@ -6,8 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { translateHook } from '../src/hook.mjs'
-import { normalize } from '../src/record.mjs'
+import { translateHook } from '../dist/hook.js'
+import { normalize } from '../dist/record.js'
 
 const billing = { provider: 'anthropic', model: 'claude-test', input: 7, cacheRead: 20, cacheWrite: 0, output: 4 }
 const usage = { input_tokens: 7, cache_read_input_tokens: 20, cache_creation_input_tokens: 0, output_tokens: 4 }

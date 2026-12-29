@@ -269,8 +269,8 @@ Registry 侧用 `nebis-registry plan --json` / `nebis-registry publish --json` �
 
 ## 相关文件与测试
 
-- 验证契约与证据指针：`packages/cli/src/verification-contract.mjs`、`packages/cli/src/proposal-validate.mjs`、`packages/cli/src/knowledge-state.mjs`
-- Replay verification overlay：`packages/cli/src/commands-replay.mjs`、`packages/cli/src/replay.mjs`
+- 验证契约与证据指针：`packages/cli/src/verification-contract.ts`、`packages/cli/src/proposal-validate.ts`、`packages/cli/src/knowledge-state.ts`
+- Replay verification overlay：`packages/cli/src/commands-replay.ts`、`packages/cli/src/replay.ts`
 - L3 报告 overlay：`benchmarks/eval-e2e.mjs`
 - 测试：`packages/cli/test/verification-contract.mjs`、`replay-contract.mjs`、`effectiveness-verification.mjs`、`knowledge-state.mjs`、`knowledge-lifecycle.mjs`、`json-contract.mjs`
 - 基准说明：`benchmarks/README.md`（基线对照与 mock 边界）

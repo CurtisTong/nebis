@@ -3,9 +3,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { buildStale, cmdStale } from '../src/stale.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { buildStale, cmdStale } from '../dist/stale.js'
+import { memoryHash } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 function sandbox(t) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-stale-'))

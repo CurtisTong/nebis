@@ -17,12 +17,12 @@ AI Coding 场景下，知识资产最大的隐性风险不是“写不进去”�
 
 当前仓库已具备分散的检测原语：
 
-- [packages/cli/src/stale.mjs](../packages/cli/src/stale.mjs) `buildStale()`：检测 `expired`、`inactive` 与基准文件/依赖漂移；
-- [packages/cli/src/health.mjs](../packages/cli/src/health.mjs) `buildHealth()`：统计技能读后 S1/显式 S2 会话数并给出 `review` / `check-coverage` 优先级；
-- [packages/cli/src/conflicts.mjs](../packages/cli/src/conflicts.mjs) `detectConflicts()`：检测生效规则间的矛盾；
-- [packages/cli/src/knowledge-review.mjs](../packages/cli/src/knowledge-review.mjs) `buildKnowledgeReview()`：汇总 `versions`、`retireSuggestions`、`priority` 与 `governance`（`expired` / `conflict` / `stale` / `negative` / `duplicate` / `uncertain`）；
-- [packages/cli/src/governance.mjs](../packages/cli/src/governance.mjs)、`govern-memory.mjs`、`govern-policy.mjs`、`govern-skill.mjs`：`knowledge govern` 已支持“stdin JSON 预览签发 64 位 `reviewToken` → `--write` 携带 token 写回”；
-- 记忆规则已支持 `validFrom` / `validUntil` / `when` / `notWhen` / `tags` / `aliases`；`recall.mjs` 已按 `RECALL_STACK_TAGS` 过滤显式声明栈标签的条目。
+- [packages/cli/src/stale.ts](../packages/cli/src/stale.ts) `buildStale()`：检测 `expired`、`inactive` 与基准文件/依赖漂移；
+- [packages/cli/src/health.ts](../packages/cli/src/health.ts) `buildHealth()`：统计技能读后 S1/显式 S2 会话数并给出 `review` / `check-coverage` 优先级；
+- [packages/cli/src/conflicts.ts](../packages/cli/src/conflicts.ts) `detectConflicts()`：检测生效规则间的矛盾；
+- [packages/cli/src/knowledge-review.ts](../packages/cli/src/knowledge-review.ts) `buildKnowledgeReview()`：汇总 `versions`、`retireSuggestions`、`priority` 与 `governance`（`expired` / `conflict` / `stale` / `negative` / `duplicate` / `uncertain`）；
+- [packages/cli/src/governance.ts](../packages/cli/src/governance.ts)、`govern-memory.ts`、`govern-policy.ts`、`govern-skill.ts`：`knowledge govern` 已支持“stdin JSON 预览签发 64 位 `reviewToken` → `--write` 携带 token 写回”；
+- 记忆规则已支持 `validFrom` / `validUntil` / `when` / `notWhen` / `tags` / `aliases`；`recall.ts` 已按 `RECALL_STACK_TAGS` 过滤显式声明栈标签的条目。
 
 但存在三处断层：
 
@@ -62,7 +62,7 @@ AI Coding 场景下，知识资产最大的隐性风险不是“写不进去”�
 | 3 | `conflicting` | 该版本被 `detectConflicts()` / `governance.items[]`（`kind === 'conflict'`）命中 | `revise` |
 | 4 | `scope-mismatch` | `scopeWarnings` 命中 `when-notwhen-overlap` 或 `stack-tag-disjoint` | 同时命中 → `pause`；仅 `when-notwhen-overlap` → `revise`；仅 `stack-tag-disjoint` → `pause` |
 | 5 | `unused-stale` | `buildStale()` 在检查历史完整的前提下给出 `inactive`，且同窗口曝光次数 `exposures === 0`（零曝光/零读取） | `pause` |
-| 6 | `expiring-soon` | 记忆 `lifecycleOf === 'active'` 且 `0 <= (validUntil - today) <= expiryWindowDays`（默认 7 天，可由可选配置 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 调整，取值 1–365，默认写入 `builtin/defaults.json` 与 `risk.mjs DEFAULTS`） | `revise` |
+| 6 | `expiring-soon` | 记忆 `lifecycleOf === 'active'` 且 `0 <= (validUntil - today) <= expiryWindowDays`（默认 7 天，可由可选配置 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 调整，取值 1–365，默认写入 `builtin/defaults.json` 与 `risk.ts DEFAULTS`） | `revise` |
 
 规则补充：
 
@@ -82,7 +82,7 @@ AI Coding 场景下，知识资产最大的隐性风险不是“写不进去”�
 | `stack-tag-disjoint` | 条目显式声明栈标签（记忆 `tags` 以 `stack:` / `stack-` 前缀提取，或记忆 `stack[]`；技能 frontmatter `stack:` / `tags:` 同样规则）且项目 `RECALL_STACK_TAGS` 非空，两者交集为空 |
 | `unbounded-scope` | 条目无 `when`、`notWhen`、栈标签、`validUntil`，且 `versions[].ranking` 中出现在 ≥2 个不同 `taskType` 的排序项中（仅信息提示，不参与 `reasonCodes` / `status` / `recommendedAction` / `priority`） |
 
-`scopeWarnings[]` 去重后按字典序排列。技能正文不接受 `validFrom` / `validUntil` / `when` / `notWhen`（`validate.mjs assertMemoryLifecycle` 既有规则），因此上述字段校验仅作用于记忆条目；技能只校验栈标签。
+`scopeWarnings[]` 去重后按字典序排列。技能正文不接受 `validFrom` / `validUntil` / `when` / `notWhen`（`validate.ts assertMemoryLifecycle` 既有规则），因此上述字段校验仅作用于记忆条目；技能只校验栈标签。
 
 ### 3.3 `knowledge --json` 扩展字段（向后兼容）
 
@@ -134,7 +134,7 @@ nebis knowledge govern --scope project \
 - 动作路由沿用现有语义：`pause` / `demote` / `resume` → `governPolicy`；`archive` / `restore` / 记忆 `revise` / `merge` → `governMemory`；技能 `revise` / `merge` → `governSkill`（生成待审提案，不直接改技能）。`archive` 仅接受记忆版本；对技能 `archive` 返回退出码 `3` 并提示改用 `pause`/`demote` 或技能 `revise`。
 - 记忆 `revise` 新增可选 `validUntil`（仅限 `YYYY-MM-DD` 真实日期，且不早于 `validFrom`）：通过 `governMemory` 修订正文时可同时更新有效期；仅更新有效期时 `text` 可省略且以原正文不变提交。`validUntil` 不作用于其他动作。
 - 校验与退出码：未知参数/缺必需参数 → `2`；版本、作用域、存储变化、`reviewToken` 不匹配或过期、非法动作组合 → `3`（与现有 `cmdGovern` 一致）。预览签发 64 位小写 hex `reviewToken`（有效期沿用各 handler 现有 TTL：技能 15 分钟、记忆/策略 30 分钟），`--write` 必须携带 `--review-token`，绝不接受 `--force`。
-- `cli.mjs` 更新：解析并登记 `id`（`multiple: true`）、`action`、`text` 选项（`valid-until` 既有），放宽 `--review-token` 仅限 `proposal accept` 的校验以允许 `knowledge govern`，`knowledge govern` 继续拒绝 `--force` 与未知 flag。
+- `cli.ts` 更新：解析并登记 `id`（`multiple: true`）、`action`、`text` 选项（`valid-until` 既有），放宽 `--review-token` 仅限 `proposal accept` 的校验以允许 `knowledge govern`，`knowledge govern` 继续拒绝 `--force` 与未知 flag。
 
 ### 3.6 审计轨迹与可恢复性
 
@@ -159,16 +159,16 @@ nebis knowledge govern --scope project \
 
 ## 4. 涉及模块与修改清单
 
-- [packages/cli/src/knowledge-review.mjs](../packages/cli/src/knowledge-review.mjs)：在 `versionMetrics` / `buildKnowledgeReview` 汇总 `versions[].decay`、范围静态校验、`priority`/`retireSuggestions` 原因码与 `nextCommand`；复用 `stale.mjs`、`health.mjs`、`conflicts.mjs`、`lifecycle.mjs`、`recall.mjs` 的纯函数/规则，避免重复扫描与双份口径。
-- [packages/cli/src/stale.mjs](../packages/cli/src/stale.mjs) / [packages/cli/src/health.mjs](../packages/cli/src/health.mjs) / [packages/cli/src/conflicts.mjs](../packages/cli/src/conflicts.mjs)：按需导出纯函数或复用现有导出，不改变各自 CLI 输出。
-- [packages/cli/src/today.mjs](../packages/cli/src/today.mjs)：消费带 `reasonCodes`/`recommendedAction`/`nextCommand` 的 `priority`，保持 `actions` 上限 5 与向后兼容顶层字段。
-- [packages/cli/src/governance.mjs](../packages/cli/src/governance.mjs)、`govern-memory.mjs`、`govern-policy.mjs`、`govern-skill.mjs`：参数式调用解析、可选 `validUntil`、`reasonCodes`/`context` 校验与落盘、审计透传。
-- [packages/cli/src/cli.mjs](../packages/cli/src/cli.mjs)：新增选项与校验调整（见 §3.5）。
-- [packages/cli/src/inspect-audit.mjs](../packages/cli/src/inspect-audit.mjs)：`audit --json` 增补 `governance` 与文本行，不改既有行结构与退出码。
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs) 与 [packages/cli/builtin/defaults.json](../packages/cli/builtin/defaults.json)：新增并校验 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 默认 `7`。
+- [packages/cli/src/knowledge-review.ts](../packages/cli/src/knowledge-review.ts)：在 `versionMetrics` / `buildKnowledgeReview` 汇总 `versions[].decay`、范围静态校验、`priority`/`retireSuggestions` 原因码与 `nextCommand`；复用 `stale.ts`、`health.ts`、`conflicts.ts`、`lifecycle.ts`、`recall.ts` 的纯函数/规则，避免重复扫描与双份口径。
+- [packages/cli/src/stale.ts](../packages/cli/src/stale.ts) / [packages/cli/src/health.ts](../packages/cli/src/health.ts) / [packages/cli/src/conflicts.ts](../packages/cli/src/conflicts.ts)：按需导出纯函数或复用现有导出，不改变各自 CLI 输出。
+- [packages/cli/src/today.ts](../packages/cli/src/today.ts)：消费带 `reasonCodes`/`recommendedAction`/`nextCommand` 的 `priority`，保持 `actions` 上限 5 与向后兼容顶层字段。
+- [packages/cli/src/governance.ts](../packages/cli/src/governance.ts)、`govern-memory.ts`、`govern-policy.ts`、`govern-skill.ts`：参数式调用解析、可选 `validUntil`、`reasonCodes`/`context` 校验与落盘、审计透传。
+- [packages/cli/src/cli.ts](../packages/cli/src/cli.ts)：新增选项与校验调整（见 §3.5）。
+- [packages/cli/src/inspect-audit.ts](../packages/cli/src/inspect-audit.ts)：`audit --json` 增补 `governance` 与文本行，不改既有行结构与退出码。
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts) 与 [packages/cli/builtin/defaults.json](../packages/cli/builtin/defaults.json)：新增并校验 `KNOWLEDGE_EXPIRY_WINDOW_DAYS` 默认 `7`。
 - [packages/cli/test/json-contract.mjs](../packages/cli/test/json-contract.mjs)：登记 `versions[].decay`、`audit.governance` 等扩展字段。
 - 新增测试 `packages/cli/test/spec-10-knowledge-decay.mjs`：覆盖六类原因码与优先级、范围静态校验四种告警、`today` 排序与上限、参数式 `govern` 预览/确认/拒绝、`reasonCodes`/`context` 审计与恢复、旧 stdin 协议回归；全部使用临时目录与隔离 `HOME`。
-- P1-07 增强（2026-12-28）：[governance.mjs](../packages/cli/src/governance.mjs) 增加重复/近似重复/策略覆盖/命令生成；[knowledge-review.mjs](../packages/cli/src/knowledge-review.mjs) 将可合并重复纳入 `priority`/`today` 并输出维护建议；[govern-memory.mjs](../packages/cli/src/govern-memory.mjs) 导出 `claimKey`；[store-memory.mjs](../packages/cli/src/store-memory.mjs) 的 `rollbackMemoryProposal` 以 `memoryRollbackHash` 记录回滚摘要，保证 `memory:rollback` 重试只追加一次；[governance.mjs 测试](../packages/cli/test/governance.mjs) 与 [knowledge-review.mjs 测试](../packages/cli/test/knowledge-review.mjs) 覆盖预览、确认、审计与策略覆盖。
+- P1-07 增强（2026-12-28）：[governance.ts](../packages/cli/src/governance.ts) 增加重复/近似重复/策略覆盖/命令生成；[knowledge-review.ts](../packages/cli/src/knowledge-review.ts) 将可合并重复纳入 `priority`/`today` 并输出维护建议；[govern-memory.ts](../packages/cli/src/govern-memory.ts) 导出 `claimKey`；[store-memory.ts](../packages/cli/src/store-memory.ts) 的 `rollbackMemoryProposal` 以 `memoryRollbackHash` 记录回滚摘要，保证 `memory:rollback` 重试只追加一次；[governance.mjs 测试](../packages/cli/test/governance.mjs) 与 [knowledge-review.mjs 测试](../packages/cli/test/knowledge-review.mjs) 覆盖预览、确认、审计与策略覆盖。
 
 ---
 

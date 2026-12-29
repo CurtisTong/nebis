@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -71,6 +71,20 @@ function parseFilter(filter) {
 
 async function localPackages({ run, readManifest = readJson, filter = null }) {
   const sha = (await run('git', ['rev-parse', 'HEAD'])).trim()
+  // RFC-0004 §4.2: verify dist/ artifacts exist and are non-empty BEFORE npm pack.
+  const manifests = new Map()
+  for (const dir of WORKSPACE_PACKAGES) {
+    const name = `@nebis/${dir}`
+    const manifest = readManifest(join('packages', dir, 'package.json'))
+    manifests.set(dir, manifest)
+    const files = Array.isArray(manifest.files) ? manifest.files : []
+    if (files.some((entry) => entry === 'dist' || entry === 'dist/')) {
+      const distDir = join('packages', dir, 'dist')
+      if (!existsSync(distDir) || !readdirSync(distDir).some((entry) => entry.endsWith('.js'))) {
+        throw new Error(`${name} 的 files 包含 dist/，但 packages/${dir}/dist 缺失或为空；请先运行 npm run build`)
+      }
+    }
+  }
   const packed = JSON.parse(await run('npm', ['pack', '--workspaces', '--offline', '--dry-run', '--ignore-scripts', '--json']))
   // npm pack 的顺序不保证依赖在前，cli 必须先于入口包发布。
   const all = WORKSPACE_PACKAGES.map((dir) => {

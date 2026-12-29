@@ -13,9 +13,9 @@
 
 ## 1. 背景与问题
 
-当前 [packages/cli/src/assets-ui.mjs](../packages/cli/src/assets-ui.mjs)（离线静态页）与 [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs)（`nebis-ui` 本机 `127.0.0.1` 写回桥接）已经支持资产浏览、提案审阅、「健康与冲突」视图与本机录入/导出，但日常治理仍有两处高频操作需要退回命令行：
+当前 [packages/cli/src/assets-ui.ts](../packages/cli/src/assets-ui.ts)（离线静态页）与 [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs)（`nebis-ui` 本机 `127.0.0.1` 写回桥接）已经支持资产浏览、提案审阅、「健康与冲突」视图与本机录入/导出，但日常治理仍有两处高频操作需要退回命令行：
 
-1. **版本演进不可视**：技能已有 `versions` 历史（`store.mjs skillVersions` / `showVersion`）与记忆治理修订链（`govern-memory.mjs sourceIds` / `governance`），但界面无法直观对比同一规则/技能相邻版本的正文行级 Diff，也看不到合入时的验证档位、证据数与 `beforeAfter` / Replay 摘要。
+1. **版本演进不可视**：技能已有 `versions` 历史（`store.ts skillVersions` / `showVersion`）与记忆治理修订链（`govern-memory.ts sourceIds` / `governance`），但界面无法直观对比同一规则/技能相邻版本的正文行级 Diff，也看不到合入时的验证档位、证据数与 `beforeAfter` / Replay 摘要。
 2. **审计与回滚缺少闭环**：界面无法直接查看 `nebis audit`（T+7 未读、强制合入/`forced`、`overdue`）与 SPEC-10 衰减/退场建议（`reasonCodes`、`scopeWarnings`、`recommendedAction`、`nextCommand`），也无法在 `nebis-ui` 中以“预览计划 → 展示影响范围 / `reviewToken` → 人工确认写回”的两步方式执行 `knowledge govern` 退场或 `audit --rollback` 回滚。
 
 ---
@@ -138,7 +138,7 @@
   - 技能：从 `skillVersions` + `showVersion` 读取 `versions/<name>/<hash>.md` 历史正文，结合匹配的合并提案补充 `proposalId` / `tier` / `evidenceCount` / `beforeAfter` / `replay`；`at` 取提案 `appliedAt`/`ts`，缺失时取版本文件 `mtime` ISO；仅纳入可解析、非符号链接的本地版本；
   - 记忆：从当前记忆行沿 `sourceIds` / `supersedes` 与 `governance` 修订事件向前追溯历史正文，`versionId` 使用 `memory:<id>@<memoryHash 前12位>`，`tier` 按现有 T1/T0 规则，`diffFromPrevious` 为相邻修订正文 diff；
   - 行级 diff 使用确定性 LCS 算法（纯函数，可单测），单次最多输出 200 行（超出置 `truncated: true`），行结构固定 `{ type: 'equal' | 'add' | 'del', text, oldLine: number|null, newLine: number|null }`。
-- **`auditEntries[]`**：复用从 [packages/cli/src/inspect-audit.mjs](../packages/cli/src/inspect-audit.mjs) 抽出的纯只读构建函数（`audit --json` 的 `rows` 字段集合；不触发 `--rollback` 写盘），全量保留 `stale` / `forced` / `used` / `liveState` 等判定，不含本机绝对路径以外的新增敏感信息。
+- **`auditEntries[]`**：复用从 [packages/cli/src/inspect-audit.ts](../packages/cli/src/inspect-audit.ts) 抽出的纯只读构建函数（`audit --json` 的 `rows` 字段集合；不触发 `--rollback` 写盘），全量保留 `stale` / `forced` / `used` / `liveState` 等判定，不含本机绝对路径以外的新增敏感信息。
 - **`decaySuggestions[]`**：复用 SPEC-10 `versions[].decay` 派生，字段固定为 `knowledgeId`、`kind`、`status`、`reasonCodes`、`scopeWarnings`、`recommendedAction`、`nextCommand`，按 `reasonCodes` 优先级排序；无命中时为空数组。
 - **`governanceHistory`**：透传 SPEC-10 治理历史（`memory` / `policies`，含 `reasonCodes`、`context`、`canRestore`），用于展示退场/恢复轨迹。
 - `--examples` 页面继续只包含内置示例，**严禁**把真实 store 的 versions/audit/decay 快照嵌入示例 HTML（既有防泄露行为不得回退）。
@@ -173,9 +173,9 @@
 
 ## 4. 涉及模块与修改清单
 
-- [packages/cli/src/inspect-audit.mjs](../packages/cli/src/inspect-audit.mjs)：抽出并导出纯只读 `buildAuditReport(scope, cwd, { now?, days? })`（供 CLI 与 UI 共用同一判定；不改变既有 `audit` 输出与退出码）。
-- [packages/cli/src/assets-ui-assets.mjs](../packages/cli/src/assets-ui-assets.mjs)：新增行级 diff 纯函数与版本时间线/审计/退场渲染、复制命令与桥接 preview/apply 交互脚本；保持零依赖与原 CSP。
-- [packages/cli/src/assets-ui.mjs](../packages/cli/src/assets-ui.mjs)：`buildAssetView` 汇总 `assets[].versions[]`、`auditEntries[]`、`decaySuggestions[]`、`governanceHistory`；在离线与非离线模式复用同一视图数据。
+- [packages/cli/src/inspect-audit.ts](../packages/cli/src/inspect-audit.ts)：抽出并导出纯只读 `buildAuditReport(scope, cwd, { now?, days? })`（供 CLI 与 UI 共用同一判定；不改变既有 `audit` 输出与退出码）。
+- [packages/cli/src/assets-ui-assets.ts](../packages/cli/src/assets-ui-assets.ts)：新增行级 diff 纯函数与版本时间线/审计/退场渲染、复制命令与桥接 preview/apply 交互脚本；保持零依赖与原 CSP。
+- [packages/cli/src/assets-ui.ts](../packages/cli/src/assets-ui.ts)：`buildAssetView` 汇总 `assets[].versions[]`、`auditEntries[]`、`decaySuggestions[]`、`governanceHistory`；在离线与非离线模式复用同一视图数据。
 - [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs)：新增 `/api/knowledge/govern/preview|apply` 与 `/api/audit/rollback/preview|apply` 路由、入参白名单、一次性 token 表与快照校验；扩展 `bridgeJs` 暴露对应方法。
 - [packages/cli/test/json-contract.mjs](../packages/cli/test/json-contract.mjs)：登记 `ui` 视图新增字段（`assets[].versions`、`auditEntries`、`decaySuggestions`、`governanceHistory`）。
 - 测试：扩展 [packages/cli/test/assets-ui.mjs](../packages/cli/test/assets-ui.mjs) 与 [packages/cli/test/p1-provider-ui-bridge.mjs](../packages/cli/test/p1-provider-ui-bridge.mjs)，覆盖版本时间线/行级 Diff 数据与渲染、离线页隐藏写回按钮与复制命令、`--examples` 不泄露真实数据、跨源/缺 token/缺 `X-Nebis-UI`/非法参数/`force` 拒绝、govern preview→apply 与 audit rollback preview→apply 闭环、快照漂移 `409` 与一次性 token 失效。

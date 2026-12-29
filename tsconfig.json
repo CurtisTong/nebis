@@ -1,0 +1,17 @@
+{
+  "files": [],
+  "references": [
+    {
+      "path": "./packages/cli"
+    },
+    {
+      "path": "./packages/registry"
+    },
+    {
+      "path": "./packages/provider-gbrain"
+    },
+    {
+      "path": "./packages/dsh"
+    }
+  ]
+}

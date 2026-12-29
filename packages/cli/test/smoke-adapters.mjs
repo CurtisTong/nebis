@@ -4,9 +4,9 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { getAdapter } from '../src/adapters.mjs'
-import { selectTargets, skillTargets } from '../src/export.mjs'
-import { translateHook } from '../src/hook.mjs'
+import { getAdapter } from '../dist/adapters.js'
+import { selectTargets, skillTargets } from '../dist/export.js'
+import { translateHook } from '../dist/hook.js'
 import { REPO, sandbox, work, run, check, rec, finish } from './smoke-harness.mjs'
 
 // The original smoke suite initialized `work` before reaching this subsystem.
@@ -310,14 +310,14 @@ check('a third-party manifest cannot point export targets outside the project or
 })
 
 check('setup derives host policy from adapter metadata, not host-name branches', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'setup.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'setup.ts'), 'utf8')
   for (const branch of ["tool === 'zcode'", "tool === 'codex'", "tool === 'claude-code'", 'zcodeRemovalText']) {
     if (source.includes(branch)) throw new Error(`setup.mjs still branches on the host: ${branch}`)
   }
 })
 
 check('hook translates by adapter descriptor, not by host-name branches', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'hook.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'hook.ts'), 'utf8')
   for (const branch of ["tool === 'claude-code'", "tool === 'zcode'", "tool !== 'claude-code'"]) {
     if (source.includes(branch)) throw new Error(`hook.mjs still branches on the host: ${branch}`)
   }

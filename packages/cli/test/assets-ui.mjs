@@ -7,10 +7,10 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import vm from 'node:vm'
 
-import { buildAssetView, exampleAssetView, isExpiredOn, parseTagInputValue, renderAssetsHtml } from '../src/assets-ui.mjs'
-import { governPreviewLines } from '../src/assets-ui-script-tabs.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { buildAssetView, exampleAssetView, isExpiredOn, parseTagInputValue, renderAssetsHtml } from '../dist/assets-ui.js'
+import { governPreviewLines } from '../dist/assets-ui-script-tabs.js'
+import { memoryHash } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

@@ -3,12 +3,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
-import { translateHook } from '../src/hook.mjs'
-import { normalize } from '../src/record.mjs'
-import { appendQueue } from '../src/store.mjs'
-import { buildTasks } from '../src/tasks.mjs'
-import { appendJsonl } from '../src/util.mjs'
+import { observeTask, taskDirectory, taskFile } from '../dist/boundaries.js'
+import { translateHook } from '../dist/hook.js'
+import { normalize } from '../dist/record.js'
+import { appendQueue } from '../dist/store.js'
+import { buildTasks } from '../dist/tasks.js'
+import { appendJsonl } from '../dist/util.js'
 
 const day = 86400000
 const now = Date.now() - 10000

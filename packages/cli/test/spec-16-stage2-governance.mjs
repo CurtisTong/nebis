@@ -17,12 +17,12 @@ import {
   mergeStrictTeamPolicy,
   normalizePolicy,
   teamPolicyHash,
-} from '../src/team-policy.mjs'
-import { canonicalReleaseDigest, verifyManifest } from '../src/team-signature.mjs'
-import { diagnoseTeamSkills, reportBlocking } from '../src/skill-trust.mjs'
-import { validateTeamRepo } from '../src/team-validate.mjs'
-import { buildSkillAdmissionsReport } from '../src/skill-admission-audit.mjs'
-import { sha256 } from '../src/util.mjs'
+} from '../dist/team-policy.js'
+import { canonicalReleaseDigest, verifyManifest } from '../dist/team-signature.js'
+import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
+import { validateTeamRepo } from '../dist/team-validate.js'
+import { buildSkillAdmissionsReport } from '../dist/skill-admission-audit.js'
+import { sha256 } from '../dist/util.js'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
@@ -635,7 +635,7 @@ test('SPEC-16 CI template and docs keep the single diagnosis and adoption-gate w
     'utf8',
   )
   assert.match(spec, /阶段 1→2 门槛状态为：\*\*未验证 \/ 未达成\*\*/)
-  assert.match(spec, /skill-admission-audit\.mjs/)
+  assert.match(spec, /skill-admission-audit\.ts/)
   const index = fs.readFileSync(path.join(cliRoot, '..', '..', 'docs', 'README.md'), 'utf8')
   assert.match(index, /spec-16-enterprise-governance-control-plane\.zh-CN\.md/)
 })

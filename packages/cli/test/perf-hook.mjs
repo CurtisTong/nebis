@@ -13,8 +13,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { layout, readQueueSince } from '../src/store.mjs'
-import { observedSessions } from '../src/views.mjs'
+import { layout, readQueueSince } from '../dist/store.js'
+import { observedSessions } from '../dist/views.js'
 
 const DAYS = 90
 const ROWS_PER_DAY = 2000

@@ -9,10 +9,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { classify } from '../src/risk.mjs'
-import { confidenceOf, confidenceWordOf, evaluateConfidence, independentEvidenceOf } from '../src/lifecycle.mjs'
-import { evaluateEvidenceIndependence } from '../src/evidence-trust.mjs'
-import { autoMergeMemoryAdds } from '../src/commands-reflect.mjs'
+import { classify } from '../dist/risk.js'
+import { confidenceOf, confidenceWordOf, evaluateConfidence, independentEvidenceOf } from '../dist/lifecycle.js'
+import { evaluateEvidenceIndependence } from '../dist/evidence-trust.js'
+import { autoMergeMemoryAdds } from '../dist/commands-reflect.js'
 import {
   appendMemory,
   appendQueue,
@@ -22,8 +22,8 @@ import {
   readMemory,
   writeBatch,
   writeProposal,
-} from '../src/store.mjs'
-import { readJsonl } from '../src/util.mjs'
+} from '../dist/store.js'
+import { readJsonl } from '../dist/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')

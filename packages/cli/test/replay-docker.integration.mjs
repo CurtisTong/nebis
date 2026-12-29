@@ -12,8 +12,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { dockerArgs, runReplay, validateReplayTask } from '../src/replay.mjs'
-import { passesGate, runBlocker } from '../src/risk.mjs'
+import { dockerArgs, runReplay, validateReplayTask } from '../dist/replay.js'
+import { passesGate, runBlocker } from '../dist/risk.js'
 
 delete process.env.NEBIS_REMOTE_DIR
 

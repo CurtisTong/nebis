@@ -6,9 +6,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { bodyHashOf, renderBody } from '../src/publish.mjs'
-import { teamPolicyHash } from '../src/team.mjs'
-import { sha256 } from '../src/util.mjs'
+import { bodyHashOf, renderBody } from '../dist/publish.js'
+import { teamPolicyHash } from '../dist/team.js'
+import { sha256 } from '../dist/util.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cli = path.join(cliRoot, 'bin', 'nebis.mjs')

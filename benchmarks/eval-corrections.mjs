@@ -17,7 +17,7 @@ import {
   isStrictCorrection,
   isTemporaryCorrection,
   looksLikeCorrection,
-} from '../packages/cli/src/correction.mjs'
+} from '../packages/cli/dist/correction.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const DEFAULT_DATASET = path.join(__dirname, 'corrections', 'dataset.jsonl')

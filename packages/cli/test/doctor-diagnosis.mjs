@@ -9,7 +9,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { beginStoreTx, layout } from '../src/store.mjs'
+import { beginStoreTx, layout } from '../dist/store.js'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const NODE_BIN = path.dirname(process.execPath)

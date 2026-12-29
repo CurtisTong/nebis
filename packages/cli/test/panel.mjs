@@ -17,10 +17,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { initScope, listProposals, writeProposal } from '../src/store.mjs'
-import { exampleAssetView } from '../src/assets-ui.mjs'
-import { apply } from '../../dsh/index.js'
-import { createPanel, createRootResolver, kernelEnv, runKernelJson, safeCaptureInput, safeLocale, safeRef, watchStore } from '../../dsh/panel.js'
+import { initScope, listProposals, writeProposal } from '../dist/store.js'
+import { exampleAssetView } from '../dist/assets-ui.js'
+import { apply } from '../../dsh/dist/index.js'
+import { createPanel, createRootResolver, kernelEnv, runKernelJson, safeCaptureInput, safeLocale, safeRef, watchStore } from '../../dsh/dist/panel.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const DSH = path.resolve(HERE, '..', '..', 'dsh')
@@ -2962,7 +2962,7 @@ check('both baseline locales define the same keys', () => {
   // not literal; those are covered by the fallback `word` applies.
   const source = fs.readFileSync(CLIENT, 'utf8')
   const asked = new Set()
-  for (const match of source.matchAll(/\b(?:t\(|word\(t, )'([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)'/g)) asked.add(match[1])
+  for (const match of source.matchAll(/\b(?:t\(|word\(t, )['"]([a-z][A-Za-z0-9]*(?:\.[A-Za-z0-9]+)*)['"]/g)) asked.add(match[1])
   assert(asked.size > 100, `only ${asked.size} literal keys were found; the pattern is wrong`)
   const absent = [...asked].filter((key) => typeof dict.en[key] !== 'string' || typeof dict.zh[key] !== 'string')
   assert(absent.length === 0, `the page asks for keys no dictionary has: ${absent.join(', ')}`)
@@ -3578,7 +3578,7 @@ check('the browser half keeps to the client-plugin rules', () => {
   const routes = [...source.matchAll(/request\(([A-Z_]+)/g)].map((match) => match[1])
   assert(routes.length > 0, 'the page never calls the host')
   const constants = [
-    ...source.matchAll(/const (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE|SHORTCUT_ROUTE|ASSETS_ROUTE|CAPTURE_ROUTE) = '([^']+)'/g),
+    ...source.matchAll(/(?:const|var) (?:REVISION_ROUTE|REPORT_ROUTE|TRACE_ROUTE|PROPOSAL_ROUTE|EXPLAIN_ROUTE|TEAM_ROUTE|ACTION_ROUTE|SHORTCUT_ROUTE|ASSETS_ROUTE|CAPTURE_ROUTE) = ["']([^"']+)["']/g),
   ].map((match) => match[1])
   assert(constants.length === allowed.length, JSON.stringify(constants))
   for (const route of constants) {
@@ -3587,14 +3587,14 @@ check('the browser half keeps to the client-plugin rules', () => {
   // Every route the page calls is on the list: a route the page reaches but the
   // list does not name is a page with a surface nobody wrote down.
   const used = new Set(routes.map((name) => {
-    const found = source.match(new RegExp(`const ${name} = '([^']+)'`))
+    const found = source.match(new RegExp(`(?:const|var) ${name} = ["']([^"']+)["']`))
     return found === null ? name : found[1]
   }))
   for (const route of used) {
     assert(allowed.includes(route), `the page calls an unnamed route ${route}`)
   }
   for (const method of ['PUT', 'DELETE', 'PATCH']) {
-    assert(!source.includes(`method: '${method}'`), `the panel issues a ${method}`)
+    assert(!source.includes(`method: '${method}'`) && !source.includes(`method: "${method}"`), `the panel issues a ${method}`)
   }
   // What the page sends is checked where it happens — in the action test below
   // — because a text search over the source would also match this file's own
@@ -3621,11 +3621,11 @@ check('the panel wears the brand mark and paints it with host theme tokens', () 
   ])
 
   const icon = svgShapes(fs.readFileSync(path.join(DSH, 'icon.svg'), 'utf8'))
-  const standaloneSource = fs.readFileSync(path.join(HERE, '..', 'src', 'assets-ui.mjs'), 'utf8')
+  const standaloneSource = fs.readFileSync(path.join(HERE, '..', 'src', 'assets-ui.ts'), 'utf8')
   const encoded = /const ICON_DATA_URI =\s*'([^']+)'/.exec(standaloneSource)?.[1] ?? ''
   assert(encoded.startsWith('data:image/svg+xml,'), 'the standalone asset page has no embedded mark')
   const standalone = svgShapes(decodeURIComponent(encoded).replace(/'/g, '"'))
-  const reportSource = fs.readFileSync(path.join(HERE, '..', 'src', 'report-html.mjs'), 'utf8')
+  const reportSource = fs.readFileSync(path.join(HERE, '..', 'src', 'report-html.ts'), 'utf8')
   const inline = /const INLINE_ICON_SVG =\s*'([^']+)'/.exec(reportSource)?.[1] ?? ''
   const report = svgShapes(inline)
 
@@ -3700,8 +3700,13 @@ check('the adapter JSON names what the plugin does now', () => {
   assert(pkg.dsh?.client?.platform === 'web', 'the package does not declare a web client half')
   assert(Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.length > 0, 'no client activation order declared')
   assert(pkg.exports?.['./client'] === './client.js', 'the client half is not exported')
-  for (const file of ['client.js', 'panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js', 'receipts.js']) {
-    assert((pkg.files ?? []).includes(file), `${file} would not be packaged`)
+  assert(pkg.main === 'dist/index.js', 'the Node entry is not the built dist entry')
+  assert(pkg.exports?.['.'] === './dist/index.js', 'the Node export is not the built dist entry')
+  assert(pkg.exports?.['./panel'] === './dist/panel.js', 'the panel export is not the built dist entry')
+  assert((pkg.files ?? []).includes('dist'), 'dist would not be packaged')
+  assert((pkg.files ?? []).includes('client.js'), 'client.js would not be packaged')
+  for (const file of ['panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js', 'receipts.js']) {
+    assert(fs.existsSync(path.join(DSH, 'dist', file)), `${file} would not be packaged`)
   }
   assert((pkg.files ?? []).includes('locale'), 'locale resources would not be packaged')
   const meta = JSON.parse(fs.readFileSync(path.join(DSH, 'locale', 'en.json'), 'utf8'))

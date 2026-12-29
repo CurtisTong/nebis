@@ -3,7 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { buildPatterns, cmdPatterns } from '../src/patterns.mjs'
+import { buildPatterns, cmdPatterns } from '../dist/patterns.js'
 
 const error = (...refs) => ({ type: 'S1', refs })
 const correction = (...refs) => ({ type: 'S2', categories: { explicit: 1 }, refs })

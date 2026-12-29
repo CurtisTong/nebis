@@ -19,7 +19,7 @@ import {
   removeSkill,
   writeProposal,
   writeSkill,
-} from '../src/store.mjs'
+} from '../dist/store.js'
 
 function makeSandbox(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-n005-')))

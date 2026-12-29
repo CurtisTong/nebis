@@ -6,8 +6,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { dockerArgs, runReplay, validateReplayTask } from '../src/replay.mjs'
-import { passesGate, runBlocker } from '../src/risk.mjs'
+import { dockerArgs, runReplay, validateReplayTask } from '../dist/replay.js'
+import { passesGate, runBlocker } from '../dist/risk.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-measurement-'))

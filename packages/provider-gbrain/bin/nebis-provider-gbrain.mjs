@@ -14,6 +14,6 @@
  * No network code lives here: the gbrain wrappers (`gbrain-put-smart`,
  * `gbrain-query-smart`) are the only programs that talk to the team server.
  */
-import { runProtocol } from '../src/protocol.mjs'
+import { runProtocol } from '../dist/protocol.js'
 
 await runProtocol()

@@ -168,4 +168,4 @@
 - `node packages/cli/test/doctor-diagnosis.mjs`：诊断字段、双语文本与可执行修复命令/退出码。
 - `node packages/cli/test/recovery-matrix.mjs`：逐场景验证本手册的诊断链接、锚点、恢复步骤与验证命令。
 
-更新任何本手册条目时，请同步检查 `packages/cli/src/doctor-diagnosis.mjs` 中的 `guide` 映射与上述测试。
+更新任何本手册条目时，请同步检查 `packages/cli/src/doctor-diagnosis.ts` 中的 `guide` 映射与上述测试。

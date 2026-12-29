@@ -12,7 +12,7 @@
 
 ## 1. 背景与问题
 
-经核查 [packages/cli/src/replay.mjs](../packages/cli/src/replay.mjs#L200-L318)，Replay 的 Docker 执行路径目前已具备参数白名单、默认 `--network none`、非 root `--user uid:gid`、`HOME=/tmp` 与环境变量白名单，但仍存在三项明确短板：
+经核查 [packages/cli/src/replay.ts](../packages/cli/src/replay.ts#L200-L318)，Replay 的 Docker 执行路径目前已具备参数白名单、默认 `--network none`、非 root `--user uid:gid`、`HOME=/tmp` 与环境变量白名单，但仍存在三项明确短板：
 
 1. **宿主目录可被直接改写**：`dockerArgs()` 使用 `-v ${cwd}:${cwd}` 读写挂载，恶意或异常任务卡可直接修改开发者当前工作区文件；
 2. **默认资源与权限上限未固化**：`--cap-drop ALL`、`--pids-limit`、`--memory` 等仅作为可选 `extraArgs` 白名单项，而非默认基线；
@@ -86,8 +86,8 @@
 
 ## 4. 涉及文件
 
-- [packages/cli/src/replay.mjs](../packages/cli/src/replay.mjs)
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs)
+- [packages/cli/src/replay.ts](../packages/cli/src/replay.ts)
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts)
 - `packages/cli/test/replay-docker.integration.mjs`（新增）
 - `.github/workflows/`（新增或扩展集成测试 job）
 - `README.md` / [README.zh-CN.md](../README.zh-CN.md)（更新容器验证状态说明）

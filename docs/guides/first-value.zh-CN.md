@@ -61,14 +61,14 @@ node --version                 # 应为 v20.x 或更高
 
 ```bash
 npm i -g @nebis/cli
-nebis --version                # 预期输出 0.6.8（以当前安装版本为准）
+nebis --version                # 预期输出 0.6.9（以当前安装版本为准）
 cd /path/to/your-project
 nebis init --scope project --json
 ```
 
 **成功判定**：
 
-- `nebis --version` 退出码 `0`，输出当前 CLI 版本（当前仓库为 `0.6.8`）。
+- `nebis --version` 退出码 `0`，输出当前 CLI 版本（当前仓库为 `0.6.9`）。
 - `init` 返回 `created: true`、`scope: "project"`，并生成 `.nebis/`；已是已初始化仓库时 `created` 可为 `false`，不影响后续步骤。
 - `nebis` 必须在 `PATH` 中；若只在临时进程里用 `npx @nebis/nebis`，宿主 shell 找不到 `nebis`，需要按 [README 安装章节](../../README.zh-CN.md#安装) 显式传 `--command`。
 

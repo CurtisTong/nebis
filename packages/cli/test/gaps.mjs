@@ -5,8 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { summarizeTurn } from '../../dsh/index.js'
-import { buildGaps } from '../src/gaps.mjs'
+import { summarizeTurn } from '../../dsh/dist/index.js'
+import { buildGaps } from '../dist/gaps.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const failure = (ref = 'ExampleError(ENOENT)') => ({ type: 'S1', name: 'tool_error', refs: [ref] })

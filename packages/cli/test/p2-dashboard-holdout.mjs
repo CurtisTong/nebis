@@ -8,9 +8,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildAssetView, renderAssetsHtml } from '../src/assets-ui.mjs'
-import { findSecrets } from '../src/secrets.mjs'
-import { initScope, layout, writeSkill } from '../src/store.mjs'
+import { buildAssetView, renderAssetsHtml } from '../dist/assets-ui.js'
+import { findSecrets } from '../dist/secrets.js'
+import { initScope, layout, writeSkill } from '../dist/store.js'
 import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))

@@ -9,12 +9,12 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { exposureKey } from '../src/exposure-key.mjs'
-import { callMcpTool } from '../src/mcp.mjs'
-import { evaluateMandatoryBudget, promptContext } from '../src/recall.mjs'
-import { checkConfigValues } from '../src/risk.mjs'
-import { appendMemory, initScope } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { exposureKey } from '../dist/exposure-key.js'
+import { callMcpTool } from '../dist/mcp.js'
+import { evaluateMandatoryBudget, promptContext } from '../dist/recall.js'
+import { checkConfigValues } from '../dist/risk.js'
+import { appendMemory, initScope } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 

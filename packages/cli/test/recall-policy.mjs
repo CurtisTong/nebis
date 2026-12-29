@@ -5,8 +5,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { exposureWindow } from '../src/exposure-key.mjs'
-import { buildEffects } from '../src/exposure.mjs'
+import { exposureWindow } from '../dist/exposure-key.js'
+import { buildEffects } from '../dist/exposure.js'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 function lab(t) {

@@ -15,7 +15,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION } from '../src/adapters.mjs'
+import { PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION } from '../dist/adapters.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const readText = (rel) => fs.readFileSync(path.join(repoRoot, rel), 'utf8')
@@ -102,12 +102,12 @@ const EXTERNAL_DOCS = [
 const PROSE_WORDS = new Set(['review', 'entries', 'entry', 'could', 'looks', 'marker', 'put', 'writes', 'into', 'records', 'icon', 'gates'])
 
 function cliSurface() {
-  const source = readText('packages/cli/src/cli.mjs')
+  const source = readText('packages/cli/src/cli.ts')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
   assert.ok(commands.size >= 30, `parsed only ${commands.size} CLI commands`)
 
-  const groupStart = source.indexOf('const COMMAND_GROUPS = {')
+  const groupStart = source.search(/const COMMAND_GROUPS(?:: [^=]+)? = \{/)
   const groupEnd = source.indexOf('\n}\n', groupStart)
   assert.ok(groupStart >= 0 && groupEnd > groupStart, 'COMMAND_GROUPS block is present')
   const groupBlock = source.slice(groupStart, groupEnd)

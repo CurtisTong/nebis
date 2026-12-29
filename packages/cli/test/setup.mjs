@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { VERSION } from '../src/cli-core.mjs'
-import { applyPlan, nebisBackups, planUnwiring, planWiring } from '../src/wire.mjs'
-import { BUILTIN_ADAPTERS } from '../src/adapters.mjs'
+import { VERSION } from '../dist/cli-core.js'
+import { applyPlan, nebisBackups, planUnwiring, planWiring } from '../dist/wire.js'
+import { BUILTIN_ADAPTERS } from '../dist/adapters.js'
 
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-setup-')))
 const home = path.join(root, 'home')
@@ -34,8 +34,8 @@ function cli(args, payload, code = 0) {
 // 在子进程中验证退出码，宿主目录和环境均与真实用户隔离。
 function run(flags, code = 0, dir = cwd, args = []) {
   const script = `
-    import { cmdSetup } from '${new URL('../src/setup.mjs', import.meta.url)}'
-    import { setJsonRequested } from '${new URL('../src/cli-core.mjs', import.meta.url)}'
+    import { cmdSetup } from '${new URL('../dist/setup.js', import.meta.url)}'
+    import { setJsonRequested } from '${new URL('../dist/cli-core.js', import.meta.url)}'
     const [flags, args] = JSON.parse(process.argv[1])
     setJsonRequested(flags.json, flags.locale)
     cmdSetup(flags, args, process.cwd())`

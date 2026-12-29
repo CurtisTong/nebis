@@ -18,10 +18,10 @@
 | 编号 | 议题 | 最终拍板 | 关键影响与边界 |
 | --- | --- | --- | --- |
 | **P0** | 长期产品定位 | **Agent Skills / Rules 的离线供应链与采纳闸门**（2026-12-26 经 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) 修订）——对进入工作流的技能、规则与记忆变更离线核验发布完整性、策略准入与行为证据，并保留知识治理复盘闭环作为采纳工作流 | 聚焦可信、可审计、可验证、跨宿主携带；不替代 Agent 运行时，不承担整个 AI Coding Platform 职责，不做黑盒自动改写与企业 BI/ROI/费用平台；不宣称运行时权限符合性或通用 prompt-injection 检测 |
-| **D1** | `nebis eval` 与 `@nebis/ledger` | **删除并归档**（不拆 `@nebis/eval`）；`@nebis/ledger` 与 `analytics.schema.json` 一并归档移除 | 删除 18 个纯 `eval` 命令 + `reflection-usage` + `eval` 命令分组 + 25 个评测/BI 源码文件；经依赖审计确认，`report` 属零 BI 依赖的本地漏斗/闸门诊断（`explain` 与 `@nebis/dsh` 消费），重归类至 `ops`；`boundaries.mjs`、`tasks.mjs`（去掉 CLI 与 `sync`/`test-results`）、`exposure.mjs`（仅内部 `buildEffects`）收敛为活跃 L1 内部原语 |
+| **D1** | `nebis eval` 与 `@nebis/ledger` | **删除并归档**（不拆 `@nebis/eval`）；`@nebis/ledger` 与 `analytics.schema.json` 一并归档移除 | 删除 18 个纯 `eval` 命令 + `reflection-usage` + `eval` 命令分组 + 25 个评测/BI 源码文件；经依赖审计确认，`report` 属零 BI 依赖的本地漏斗/闸门诊断（`explain` 与 `@nebis/dsh` 消费），重归类至 `ops`；`boundaries.ts`、`tasks.ts`（去掉 CLI 与 `sync`/`test-results`）、`exposure.ts`（仅内部 `buildEffects`）收敛为活跃 L1 内部原语 |
 | **D2** | `today` 与 `feedback` 归属 | **拆分处置**：删除 `feedback`；保留 **精简版 L1 `today`** 作为核心入口 | `today` 剥离 `roi`、`experiment`、`feedback`、`--review` 与 `--prices`，仅汇报待审提案、重复纠正与知识复核优先动作；`@nebis/dsh` 同步移除 `feedback`/`reflection-usage` 链路并适配精简版 `today` |
 | **D3** | 低层机器命令顶层别名 | **长期保留顶层别名**（`hook`、`record`、`usage`、`reflect-submit`、`propose`） | 作为稳定机器契约（类比 Git plumbing），永久不放入默认 12 命令 `--help`，避免破坏存量 Hook、Codex 命令哈希、插件与 Skill |
-| **D4** | `packages/cli/ui/server.mjs` 归属 | **继续留在 `@nebis/cli/ui`**，并在 `@nebis/cli` 暴露独立 `nebis-ui` bin | 仍隔离在 `src/` 外、零第三方依赖、仅监听 `127.0.0.1`；与 `assets-ui.mjs` 同包保证前后端桥接协议一致；未来若引入前端构建或第三方依赖再拆 `@nebis/ui` |
+| **D4** | `packages/cli/ui/server.mjs` 归属 | **继续留在 `@nebis/cli/ui`**，并在 `@nebis/cli` 暴露独立 `nebis-ui` bin | 仍隔离在 `src/` 外、零第三方依赖、仅监听 `127.0.0.1`；与 `assets-ui.ts` 同包保证前后端桥接协议一致；未来若引入前端构建或第三方依赖再拆 `@nebis/ui` |
 | **V1** | 多包版本与发版策略 | **解除全量同版本强制，转为“核心绑定 + 外围独立 SemVer”** | `@nebis/nebis` 与 `@nebis/cli` 保持精确同版本；其余 5 个外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）独立 SemVer，通过协议/契约版本解耦 |
 
 ---
@@ -86,8 +86,8 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 3. **移除的工作区包（1 个）**：
    - 删除 `packages/ledger/`（`@nebis/ledger`），同步清理根 `package.json`、`package-lock.json`、发版流水线与文档。
 4. **经依赖审计确认保留的活跃组件**：
-   - **`report`（重归类至 `ops`）**：`report.mjs` 仅读取 L1 本地队列、批次、提案与读取日志，无任何 BI/ROI/计费/实验依赖，且为 `nebis explain` 与 `@nebis/dsh` 侧边栏提供本地漏斗与闸门状态数据，因此保留在 `ops` 分组下（不再标为 `eval` / `frozen`）。
-   - **L1 内部任务与曝光原语**：`boundaries.mjs`（66 行，Hook 侧任务边界记录）、`tasks.mjs`（移除 `cmdTasks` CLI 入口及 `sync`/`test-results` 依赖，仅作为 `corrections`/`knowledge`/`exposure` 的内部任务分组器）、`exposure.mjs`（移除 `effects` CLI 入口，仅作为 `knowledge-review.mjs` 的曝光统计内部模块），并将 `daily-evidence.mjs` 中仅有的 38 行 `adoption()` 内联进 `knowledge-review.mjs`。
+   - **`report`（重归类至 `ops`）**：`report.ts` 仅读取 L1 本地队列、批次、提案与读取日志，无任何 BI/ROI/计费/实验依赖，且为 `nebis explain` 与 `@nebis/dsh` 侧边栏提供本地漏斗与闸门状态数据，因此保留在 `ops` 分组下（不再标为 `eval` / `frozen`）。
+   - **L1 内部任务与曝光原语**：`boundaries.ts`（66 行，Hook 侧任务边界记录）、`tasks.ts`（移除 `cmdTasks` CLI 入口及 `sync`/`test-results` 依赖，仅作为 `corrections`/`knowledge`/`exposure` 的内部任务分组器）、`exposure.ts`（移除 `effects` CLI 入口，仅作为 `knowledge-review.ts` 的曝光统计内部模块），并将 `daily-evidence.mjs` 中仅有的 38 行 `adoption()` 内联进 `knowledge-review.ts`。
 
 ### 2.2 D2：拆分 `today` 与 `feedback`
 
@@ -100,8 +100,8 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
     3. 知识复核优先动作（`knowledge.priority`，源自 `buildKnowledgeReview`，最多 3 条可执行下一步命令）；
     4. 组合为统一的 `actions[]` 列表与 `warnings[]`，同时支持 `--scope`、`--locale`、`--json`。
 - **`@nebis/dsh` 适配**：
-  - `packages/dsh/assistant.js` 移除对 `nebis reflection-usage` 的调用与阻断逻辑；
-  - `packages/dsh/shortcuts.js` 与 `packages/dsh/panel.js` 移除 `pending` / `feedbackPreview` / `feedbackConfirm` / `receiptReview` / `reviewDisplayed` 验收链路；`shortcuts.today` 适配精简版 `today` 输出（保留 `proposals`、`corrections`、`actions`、`warnings` 及 `status` 计数）。
+  - `packages/dsh/src/assistant.ts` 移除对 `nebis reflection-usage` 的调用与阻断逻辑；
+  - `packages/dsh/src/shortcuts.ts` 与 `packages/dsh/src/panel.ts` 移除 `pending` / `feedbackPreview` / `feedbackConfirm` / `receiptReview` / `reviewDisplayed` 验收链路；`shortcuts.today` 适配精简版 `today` 输出（保留 `proposals`、`corrections`、`actions`、`warnings` 及 `status` 计数）。
 
 ### 2.3 D3：长期保留 5 个低层机器命令顶层别名
 
@@ -168,7 +168,7 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
   1. 零网络守卫（`src/` 与 `bin/` 无网络导入/调用，无运行时依赖，唯一 HTTP listener 为 `ui/server.mjs` 且仅绑 `127.0.0.1`）；
   2. `nebis-ui` bin 指向 `./ui/server.mjs`；
   3. `eval` 命令分组与 19 个已删命令均已彻底移除、25 个已删源码模块不再存在；
-  4. `cli.mjs` 保持薄分发器与 3 分组结构；
+  4. `cli.ts` 保持薄分发器与 3 分组结构；
   5. 5 个低层机器命令（`hook`、`record`、`usage`、`reflect-submit`、`propose`）顶层别名保持可用。
 - 全量 `npm test`（含更新后的 `.github/scripts/release.test.mjs`）0 失败，且离线 `npm pack --workspaces --offline --dry-run` 覆盖全部 7 个包。
 

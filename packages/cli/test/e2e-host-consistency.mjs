@@ -13,9 +13,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { initScope, layout, readQueueSince, writeSkill } from '../src/store.mjs'
-import { verifyLedgerIntegrity } from '../src/ledger.mjs'
-import { canonicalReleaseDigest } from '../src/team-signature.mjs'
+import { initScope, layout, readQueueSince, writeSkill } from '../dist/store.js'
+import { verifyLedgerIntegrity } from '../dist/ledger.js'
+import { canonicalReleaseDigest } from '../dist/team-signature.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

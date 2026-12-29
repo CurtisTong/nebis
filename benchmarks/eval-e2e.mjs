@@ -27,7 +27,7 @@ import { fileURLToPath } from 'node:url'
 
 import { validateCorpus } from './eval-recall.mjs'
 import { evaluateKnowledgeAB } from './eval-ab.mjs'
-import { classifyEffectEvidence } from '../packages/cli/src/verification-contract.mjs'
+import { classifyEffectEvidence } from '../packages/cli/dist/verification-contract.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')

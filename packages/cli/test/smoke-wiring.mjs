@@ -5,8 +5,8 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { correctionCategory } from '../src/hook.mjs'
-import { applyPlan } from '../src/wire.mjs'
+import { correctionCategory } from '../dist/hook.js'
+import { applyPlan } from '../dist/wire.js'
 import { BIN, REPO, sandbox, work, run, observe, check, rec, finish } from './smoke-harness.mjs'
 
 /* --------------------------------------------------------------- wiring */

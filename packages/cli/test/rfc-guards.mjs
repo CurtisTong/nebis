@@ -51,6 +51,11 @@ export const REMOVED_SOURCES = [
 export const MACHINE_ALIASES = ['hook', 'record', 'usage', 'reflect-submit', 'propose']
 
 const NETWORK_MODULES = new Set(['http', 'https', 'http2', 'net', 'tls', 'dgram', 'dns', 'undici', 'ws', 'node-fetch'])
+const SOURCE_EXTS = new Set(['.mjs', '.js', '.ts'])
+
+function isSourceFile(name) {
+  return SOURCE_EXTS.has(path.extname(name)) && !name.endsWith('.d.ts')
+}
 
 function isNetworkModule(spec) {
   const bare = spec.startsWith('node:') ? spec.slice(5) : spec
@@ -226,8 +231,20 @@ export function networkViolations(source) {
   return violations
 }
 
+function walkSourceFiles(dir, base = dir) {
+  if (!fs.existsSync(dir)) return []
+  return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
+    if (entry.name === 'dist' || entry.name === 'test' || entry.name === 'node_modules') return []
+    const full = path.join(dir, entry.name)
+    if (entry.isDirectory()) return walkSourceFiles(full, base)
+    return entry.isFile() && isSourceFile(entry.name)
+      ? [path.relative(base, full).split(path.sep).join('/')]
+      : []
+  })
+}
+
 function srcFiles() {
-  return fs.readdirSync(srcDir, { withFileTypes: true }).filter((entry) => entry.isFile() && entry.name.endsWith('.mjs')).map((entry) => entry.name).sort()
+  return walkSourceFiles(srcDir).sort()
 }
 
 function kernelFiles() {
@@ -242,8 +259,8 @@ function moduleFiles(dir) {
   if (!fs.existsSync(dir)) return []
   return fs.readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const full = path.join(dir, entry.name)
-    if (entry.isDirectory()) return entry.name === 'test' ? [] : moduleFiles(full)
-    return entry.isFile() && entry.name.endsWith('.mjs') ? [full] : []
+    if (entry.isDirectory()) return entry.name === 'test' || entry.name === 'dist' || entry.name === 'node_modules' ? [] : moduleFiles(full)
+    return entry.isFile() && isSourceFile(entry.name) ? [full] : []
   })
 }
 
@@ -291,8 +308,21 @@ test('the network scanner ignores prose but catches real imports and calls', () 
     '/* require("node:https") / WebSocket */',
     "export const message = 'writeJsonAtomic: fetch( url ) never runs; import net from \"node:net\"'",
     'export const doc = `A claim may ask to fetch( a URL ) or import http from "node:http".`',
+    'export type FetchHint<T extends Record<string, unknown>> = { url: string; data: T }',
+    "import type { IncomingMessage } from './types.js'",
+    'export const annotate = <T>(value: T): FetchHint<Record<string, unknown>> => ({ url: "local", data: { value } })',
   ].join('\n')
-  assert.deepEqual(networkViolations(prose), [])
+  assert.deepEqual(networkViolations(prose), [], 'comments, strings and TS type syntax must not trip the network scanner')
+  const tsReal = [
+    "import type { Signal } from './types.js'",
+    "import http from 'node:http'",
+    'export async function bad<T extends Signal>(url: string, _s: T): Promise<unknown> {',
+    '  return fetch(url) || http',
+    '}',
+  ].join('\n')
+  const tsKinds = networkViolations(tsReal).map((item) => item.kind)
+  assert.ok(tsKinds.some((k) => /node:http/.test(k)), 'TS file importing node:http must be caught')
+  assert.ok(tsKinds.some((k) => /fetch\(/.test(k)), 'TS file calling fetch() must be caught')
   assert.deepEqual(networkViolations('export const render = (u) => fetch(u)').map((v) => v.kind), ["uses network API 'fetch('"])
   assert.match(networkViolations("import http from 'node:http'")[0].kind, /node:http/)
   assert.match(networkViolations("const http = require('https')")[0].kind, /'https'/)
@@ -305,7 +335,10 @@ test('D1 removal: eval group, removed commands, removed source modules, analytic
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
 
   assert.equal(REMOVED_SOURCES.length, 25)
-  const stillPresent = REMOVED_SOURCES.filter((name) => fs.existsSync(path.join(srcDir, name)))
+  const stillPresent = REMOVED_SOURCES.filter((name) => {
+    const base = name.replace(/\.mjs$/, '')
+    return [...SOURCE_EXTS].some((ext) => fs.existsSync(path.join(srcDir, base + ext)))
+  })
   assert.deepEqual(stillPresent, [], 'all 25 removed eval modules must stay deleted')
   assert.equal(fs.existsSync(path.join(cliRoot, 'builtin', 'analytics.schema.json')), false, 'analytics.schema.json removed with ledger/analytics')
   assert.equal(fs.existsSync(path.join(repoRoot, 'packages', 'ledger')), false, '@nebis/ledger archived and removed')
@@ -387,27 +420,27 @@ function importedSpecifiers(source) {
 
 test('exposure split: shared key primitives are independent of the statistics module', async () => {
   const read = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')
-  const recallSpecifiers = importedSpecifiers(read('recall.mjs'))
-  const keySpecifiers = importedSpecifiers(read('exposure-key.mjs'))
-  const exposureSpecifiers = importedSpecifiers(read('exposure.mjs'))
-  assert.ok(recallSpecifiers.includes('./exposure-key.mjs'), 'recall.mjs records through exposure-key.mjs')
-  assert.ok(!recallSpecifiers.includes('./exposure.mjs'), 'recall.mjs must not import the statistics module')
-  assert.ok(!keySpecifiers.includes('./exposure.mjs'), 'exposure-key.mjs must not depend on exposure.mjs')
-  assert.ok(exposureSpecifiers.includes('./exposure-key.mjs'), 'exposure.mjs builds on the shared key module')
-  const statsImporters = srcFiles().filter((name) => importedSpecifiers(read(name)).includes('./exposure.mjs')).sort()
-  assert.deepEqual(statsImporters, ['knowledge-review.mjs'])
+  const recallSpecifiers = importedSpecifiers(read('recall.ts'))
+  const keySpecifiers = importedSpecifiers(read('exposure-key.ts'))
+  const exposureSpecifiers = importedSpecifiers(read('exposure.ts'))
+  assert.ok(recallSpecifiers.includes('./exposure-key.js'), 'recall.js records through exposure-key.js')
+  assert.ok(!recallSpecifiers.includes('./exposure.js'), 'recall.js must not import the statistics module')
+  assert.ok(!keySpecifiers.includes('./exposure.js'), 'exposure-key.js must not depend on exposure.js')
+  assert.ok(exposureSpecifiers.includes('./exposure-key.js'), 'exposure.js builds on the shared key module')
+  const statsImporters = srcFiles().filter((name) => importedSpecifiers(read(name)).includes('./exposure.js')).sort()
+  assert.deepEqual(statsImporters, ['knowledge-review.ts'])
 })
 
 test('correction primitives: pure leaf module is decoupled from hook internals', () => {
   const read = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')
-  assert.deepEqual(importedSpecifiers(read('correction.mjs')), ['./limits.mjs'], 'correction.mjs depends only on the pure limits leaf')
-  assert.ok(importedSpecifiers(read('hook.mjs')).includes('./correction.mjs'), 'hook.mjs builds on correction.mjs')
+  assert.deepEqual(importedSpecifiers(read('correction.ts')), ['./limits.js'], 'correction.js depends only on the pure limits leaf')
+  assert.ok(importedSpecifiers(read('hook.ts')).includes('./correction.js'), 'hook.js builds on correction.js')
   const evalSpecifiers = importedSpecifiers(fs.readFileSync(path.join(repoRoot, 'benchmarks', 'eval-corrections.mjs'), 'utf8'))
   assert.ok(
-    evalSpecifiers.includes('../packages/cli/src/correction.mjs'),
+    evalSpecifiers.includes('../packages/cli/dist/correction.js'),
     'eval-corrections imports the public correction primitive',
   )
-  assert.ok(!evalSpecifiers.some((specifier) => specifier.endsWith('/hook.mjs')), 'eval-corrections does not import hook internals')
+  assert.ok(!evalSpecifiers.some((specifier) => specifier.endsWith('/hook.js')), 'eval-corrections does not import hook internals')
 })
 
 test('module graph: packages/cli/src imports are acyclic', () => {
@@ -415,9 +448,15 @@ test('module graph: packages/cli/src imports are acyclic', () => {
   for (const name of srcFiles()) {
     const specifiers = importedSpecifiers(fs.readFileSync(path.join(srcDir, name), 'utf8'))
     graph.set(name, specifiers
-      .filter((specifier) => specifier.startsWith('./') && specifier.endsWith('.mjs'))
-      .map((specifier) => specifier.slice(2))
-      .filter((target) => graph.has(target) || fs.existsSync(path.join(srcDir, target))))
+      .filter((specifier) => /^\.\/.+\.(?:mjs|js|ts)$/.test(specifier))
+      .map((specifier) => {
+        const target = specifier.slice(2)
+        const candidates = [target]
+        if (target.endsWith('.js')) candidates.push(`${target.slice(0, -3)}.ts`)
+        if (target.endsWith('.mjs')) candidates.push(`${target.slice(0, -4)}.mts`, `${target.slice(0, -4)}.ts`)
+        return candidates.find((candidate) => graph.has(candidate) || fs.existsSync(path.join(srcDir, candidate)))
+      })
+      .filter(Boolean))
   }
   const visiting = new Set()
   const visited = new Set()
@@ -441,7 +480,7 @@ test('module graph: packages/cli/src imports are acyclic', () => {
 })
 
 test('SPEC-01: adapter verification matrix is the single source of truth and README tables match it', async () => {
-  const { VERIFICATION, SUPPORT_LEVELS, PILOT_HOSTS } = await import(pathToFileURL(path.join(srcDir, 'adapters.mjs')).href)
+  const { VERIFICATION, SUPPORT_LEVELS, PILOT_HOSTS } = await import(pathToFileURL(path.join(cliRoot, 'dist', 'adapters.js')).href)
   const levels = ['schema', 'runtime', 'events', 'e2e']
   const ids = ['claude-code', 'codex', 'cursor', 'zcode', 'deepseek-harness', 'opencode', 'workbuddy']
   assert.deepEqual(Object.keys(VERIFICATION).sort(), [...ids].sort(), 'VERIFICATION lists all 7 hosts')
@@ -503,7 +542,7 @@ test('SPEC-01: adapter verification matrix is the single source of truth and REA
   const tables = {}
   for (const file of ['README.md', 'README.zh-CN.md']) {
     const text = fs.readFileSync(path.join(repoRoot, file), 'utf8')
-    assert.match(text, /packages\/cli\/src\/adapters\.mjs/, `${file} names adapters.mjs as the source`)
+    assert.match(text, /packages\/cli\/src\/adapters\.ts/, `${file} names adapters.js as the source`)
     const rows = {}
     for (const line of text.split(/\r?\n/)) {
       const match = /^\|\s*([^|]+?)\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|\s*([✓·])\s*\|/.exec(line)
@@ -529,14 +568,14 @@ test('SPEC-01: adapter verification matrix is the single source of truth and REA
   assert.match(grill, /WorkBuddy 5\.13\.2/, 'value-grill note names WorkBuddy 5.13.2')
 })
 
-test('cli split: 3 active command groups live in modules and cli.mjs stays a thin dispatcher', async (t) => {
+test('cli split: 3 active command groups live in modules and cli.js stays a thin dispatcher', async (t) => {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-rfc-groups-')))
   t.after(() => fs.rmSync(root, { recursive: true, force: true }))
-  const cliSource = fs.readFileSync(path.join(srcDir, 'cli.mjs'), 'utf8')
+  const cliSource = fs.readFileSync(path.join(srcDir, 'cli.ts'), 'utf8')
   const lines = cliSource.split('\n').length - 1
-  assert.ok(lines <= 600, `cli.mjs is ${lines} lines; keep the dispatcher thin`)
-  const groupBlock = cliSource.match(/const COMMAND_GROUPS = \{([\s\S]*?)\n\}/)
-  assert.ok(groupBlock, 'cli.mjs declares COMMAND_GROUPS')
+  assert.ok(lines <= 600, `cli.js is ${lines} lines; keep the dispatcher thin`)
+  const groupBlock = cliSource.match(/const COMMAND_GROUPS(?:: [^=]+)? = \{([\s\S]*?)\n\}/)
+  assert.ok(groupBlock, 'cli.js declares COMMAND_GROUPS')
   const declaredGroups = [...groupBlock[1].matchAll(/^\s{2}([a-z]+):\s*\{/gm)].map((m) => m[1])
   assert.deepEqual(declaredGroups, ['asset', 'remote', 'ops'], 'COMMAND_GROUPS has exactly the 3 active groups')
   for (const [group, expectedCount] of [['asset', 14], ['remote', 5], ['ops', 15]]) {
@@ -548,21 +587,21 @@ test('cli split: 3 active command groups live in modules and cli.mjs stays a thi
     assert.equal(payload.commands.length, expectedCount, `${group} group has ${expectedCount} commands`)
   }
   const groups = {
-    'cli-stdin.mjs': ['readStdin'],
-    'commands-hook.mjs': ['cmdHook', 'cmdRecord', 'reportHookSkip'],
-    'commands-reflect.mjs': ['cmdReflect', 'cmdReflectSubmit', 'autoMergeMemoryAdds', 'newBatchId'],
-    'commands-replay.mjs': ['cmdReplay'],
-    'commands-usage.mjs': ['cmdUsage'],
-    'commands-schedule.mjs': ['cmdSchedule'],
-    'commands-export.mjs': ['cmdExport'],
-    'commands-adapters.mjs': ['cmdAdapters'],
-    'commands-skills.mjs': ['cmdSkills', 'cmdVersions', 'cmdPromote'],
-    'commands-maintenance.mjs': ['cmdInit', 'cmdGc'],
+    'cli-stdin.js': ['readStdin'],
+    'commands-hook.js': ['cmdHook', 'cmdRecord', 'reportHookSkip'],
+    'commands-reflect.js': ['cmdReflect', 'cmdReflectSubmit', 'autoMergeMemoryAdds', 'newBatchId'],
+    'commands-replay.js': ['cmdReplay'],
+    'commands-usage.js': ['cmdUsage'],
+    'commands-schedule.js': ['cmdSchedule'],
+    'commands-export.js': ['cmdExport'],
+    'commands-adapters.js': ['cmdAdapters'],
+    'commands-skills.js': ['cmdSkills', 'cmdVersions', 'cmdPromote'],
+    'commands-maintenance.js': ['cmdInit', 'cmdGc'],
   }
   for (const [module, names] of Object.entries(groups)) {
-    const loaded = await import(pathToFileURL(path.join(srcDir, module)).href)
+    const loaded = await import(pathToFileURL(path.join(cliRoot, 'dist', module)).href)
     for (const name of names) assert.equal(typeof loaded[name], 'function', `${module} exports ${name}`)
   }
-  const cliMod = await import(pathToFileURL(path.join(srcDir, 'cli.mjs')).href)
+  const cliMod = await import(pathToFileURL(path.join(cliRoot, 'dist', 'cli.js')).href)
   assert.equal(typeof cliMod.main, 'function')
 })

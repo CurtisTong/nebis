@@ -3,8 +3,8 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createAssistant } from '../../dsh/assistant.js'
-import { createReflector } from '../../dsh/reflection.js'
+import { createAssistant } from '../../dsh/dist/assistant.js'
+import { createReflector } from '../../dsh/dist/reflection.js'
 
 const context = '商城发布时保留生产配置\n商城上线时不要改线上配置文件'
 const input = { context, confirmed: true }

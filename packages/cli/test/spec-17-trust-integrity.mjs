@@ -11,14 +11,14 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { canonicalReleaseDigest } from '../src/team-signature.mjs'
-import { diagnoseTeamSkills, reportBlocking } from '../src/skill-trust.mjs'
-import { computeSkillPackage } from '../src/skill-package.mjs'
-import { validateTeamRepo } from '../src/team-validate.mjs'
-import { appendLedger, initScope, layout, withStoreLock } from '../src/store.mjs'
-import { appendLedgerRecord, verifyLedgerIntegrity } from '../src/ledger.mjs'
-import { classifyEvidenceTier, summarizeEvidenceTrust } from '../src/evidence-trust.mjs'
-import { readJsonl } from '../src/util.mjs'
+import { canonicalReleaseDigest } from '../dist/team-signature.js'
+import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
+import { computeSkillPackage } from '../dist/skill-package.js'
+import { validateTeamRepo } from '../dist/team-validate.js'
+import { appendLedger, initScope, layout, withStoreLock } from '../dist/store.js'
+import { appendLedgerRecord, verifyLedgerIntegrity } from '../dist/ledger.js'
+import { classifyEvidenceTier, summarizeEvidenceTrust } from '../dist/evidence-trust.js'
+import { readJsonl } from '../dist/util.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -266,7 +266,7 @@ test('SPEC-17 concurrent ledger appends stay unique and chain-verifiable', async
   fs.mkdirSync(home, { recursive: true })
   const env = cleanEnv({ HOME: home, USERPROFILE: home })
   assert.equal(runCli(['init', '--json'], { cwd: project, env }).status, 0)
-  const storeUrl = new URL('../src/store.mjs', import.meta.url).href
+  const storeUrl = new URL('../dist/store.js', import.meta.url).href
   const script = `
     import { appendLedger, withStoreLock } from ${JSON.stringify(storeUrl)};
     const [cwd, home, id] = process.argv.slice(1);

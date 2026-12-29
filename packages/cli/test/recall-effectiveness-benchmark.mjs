@@ -13,7 +13,7 @@ import { fileURLToPath } from 'node:url'
 
 import { evaluateRecall, loadRecallBenchmark } from '../../../benchmarks/eval-recall.mjs'
 import { EVAL_FLOORS } from '../../../benchmarks/gates.mjs'
-import { findSecrets } from '../src/secrets.mjs'
+import { findSecrets } from '../dist/secrets.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const floors = EVAL_FLOORS.recallEffectiveness

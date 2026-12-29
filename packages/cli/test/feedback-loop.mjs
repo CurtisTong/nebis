@@ -14,8 +14,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { projectDigest } from '../src/exposure-key.mjs'
-import { sha256 } from '../src/util.mjs'
+import { projectDigest } from '../dist/exposure-key.js'
+import { sha256 } from '../dist/util.js'
 
 const CLI = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const BODY = '---\nname: demo\ndescription: demo skill\n---\nCheck ENOENT here.\n校验表格列名。\n'

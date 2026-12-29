@@ -1,6 +1,6 @@
 {
   "name": "@nebis/registry",
-  "version": "0.6.5",
+  "version": "0.6.6",
   "description": "Reference team knowledge registry for nebis: collect across stores, decide what is fit to publish, write the directory a team source is.",
   "type": "module",
   "bin": {
@@ -11,8 +11,9 @@
   },
   "files": [
     "bin/",
-    "src/",
-    "README.md"
+    "dist/",
+    "README.md",
+    "README.zh-CN.md"
   ],
   "keywords": [
     "nebis",

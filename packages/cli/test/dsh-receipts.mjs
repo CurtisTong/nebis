@@ -4,11 +4,11 @@ import os from 'node:os'
 import path from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { apply } from '../../dsh/index.js'
-import { PANEL_ROUTES } from '../../dsh/panel.js'
-import { readQueue } from '../src/store.mjs'
-import { buildTasks } from '../src/tasks.mjs'
-import { hostIdDigest } from '../src/record.mjs'
+import { apply } from '../../dsh/dist/index.js'
+import { PANEL_ROUTES } from '../../dsh/dist/panel.js'
+import { readQueue } from '../dist/store.js'
+import { buildTasks } from '../dist/tasks.js'
+import { hostIdDigest } from '../dist/record.js'
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-dsh-receipts-')))
 const home = path.join(tmp, 'home')

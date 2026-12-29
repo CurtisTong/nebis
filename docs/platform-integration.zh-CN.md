@@ -35,7 +35,7 @@
 { "error": "human readable message", "code": 2 }
 ```
 
-通用退出码（与 `packages/cli/src/cli-core.mjs` `EXIT_CODES` 一致）：
+通用退出码（与 `packages/cli/src/cli-core.ts` `EXIT_CODES` 一致）：
 
 | 退出码 | 名称 | 语义 |
 | :---: | --- | --- |
@@ -224,7 +224,7 @@ nebis remote team validate \
 
 ### 5.4 `@nebis/cli` SDK 导出面
 
-- `@nebis/cli`（`packages/cli/src/api.mjs`）仅导出内核原语：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`。
+- `@nebis/cli`（`packages/cli/src/api.ts`）仅导出内核原语：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`。
 - 基准评估器（如 `benchmarks/eval-ab.mjs` 的 `evaluateKnowledgeAB`）只存在于 `benchmarks/`，不进入 SDK 导出或 CLI `--json` 契约。
 
 ---

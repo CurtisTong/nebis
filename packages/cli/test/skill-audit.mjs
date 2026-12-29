@@ -4,8 +4,8 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { buildSkillAudit } from '../src/skill-audit.mjs'
-import { sha256 } from '../src/util.mjs'
+import { buildSkillAudit } from '../dist/skill-audit.js'
+import { sha256 } from '../dist/util.js'
 
 const now = Date.UTC(2026, 10, 1)
 const at = (days) => new Date(now - days * 86400000).toISOString()
@@ -36,8 +36,8 @@ function sandbox(t) {
   }) + '\n')
   const report = (options) => buildSkillAudit('project', cwd, { now, ...options })
   function run(args, flags = {}, status = 0) {
-    const script = `import { cmdSkillAudit } from '${new URL('../src/skill-audit.mjs', import.meta.url)}'
-      import { setJsonRequested } from '${new URL('../src/cli-core.mjs', import.meta.url)}'
+    const script = `import { cmdSkillAudit } from '${new URL('../dist/skill-audit.js', import.meta.url)}'
+      import { setJsonRequested } from '${new URL('../dist/cli-core.js', import.meta.url)}'
       Date.now = () => ${now}
       const [flags, args] = JSON.parse(process.argv[1])
       setJsonRequested(flags.json)

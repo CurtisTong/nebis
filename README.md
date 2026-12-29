@@ -201,7 +201,7 @@ nebis audit                        # Inspect T+7 stale merges and forced merges
 
 - Use `nebis knowledge inspect` and `nebis knowledge govern` (via flags `--action`/`--id`/`--reason` or JSON stdin; preview first, confirm with `reviewToken` + `--write`) to revise, merge, demote, pause, resume, or archive decaying/expired knowledge versions.
 - **Duplicate/conflict/expired maintenance suggestions**: `nebis knowledge --json` returns `governance.items[]` with duplicate (exact `claimKey` normalization plus deterministic near-duplicates using the recall similarity threshold), conflict and expired suggestions. Merge-compatible memory duplicates carry a previewable `nextCommand` (near-duplicates use a `--text="<merged-body>"` template); multi-target conflicts carry per-version `commands[]`; paused/demoted or skill-only duplicates stay `inspect`-only. Mergeable duplicates also appear in `priority`/`today` as `action: "merge-duplicate"` (`priority` remains capped at 3), and `knowledge` text lists duplicate/conflict/expired suggestions with their commands. Nothing is changed automatically: preview returns a `reviewToken`, `--write` requires it, and the action is recorded in `governance.history` / `audit.governance.memory`; `conflicts` and `stale` output shapes are unchanged.
-- Run `nebis audit --rollback` to explicitly roll back stale items.
+- Run `nebis audit --rollback [--reason <text>]` to explicitly roll back stale items (with an optional audit reason).
 - For embedding nebis as the Knowledge Governance subsystem of an AI Coding Platform (Git+CI gates, MCP/host distribution, and JSON/registry data contracts), see [Platform Integration Contract v1](docs/platform-integration.zh-CN.md).
 - Legacy evaluation/BI commands (`eval` group, `reflection-usage`, and `@nebis/ledger`) were archived and removed per [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md).
 
@@ -259,7 +259,7 @@ Preview and unverified hosts show `—` instead of a tier. A preview host stays 
 
 ### What has actually been verified
 
-A dot (`·`) means not verified locally, not broken. Verification status is maintained in `packages/cli/src/adapters.mjs` (backed by `adapters-catalog.mjs`) and checked by tests:
+A dot (`·`) means not verified locally, not broken. Verification status is maintained in `packages/cli/src/adapters.ts` (backed by `adapters-catalog.ts`) and checked by tests:
 
 | Tool | schema | runtime | events | end to end | Checked on |
 |---|:--:|:--:|:--:|:--:|---|
@@ -278,7 +278,7 @@ Exact versions and dates are evidence for those observations only, not a guarant
 
 The centralized [version compatibility matrix](docs/testing/version-compatibility.zh-CN.md) covers package versions, host combinations and the Node.js baseline, and is checked against `package.json`, `package-lock.json` and adapter metadata by `packages/cli/test/version-compatibility.mjs`:
 
-- **Core lockstep**: `@nebis/cli` and `@nebis/nebis` stay on one exact version (`0.6.8`); `@nebis/nebis` pins `@nebis/cli` to that exact version.
+- **Core lockstep**: `@nebis/cli` and `@nebis/nebis` stay on one exact version (`0.6.9`); `@nebis/nebis` pins `@nebis/cli` to that exact version.
 - **Peripheral independent SemVer**: `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry` and `@nebis/provider-gbrain` release independently; a different version from the CLI is expected, not a mismatch.
 - **Node.js**: every workspace package declares `>=20`; CI tests Node `20` and `22`, and the release job runs on Node `24`. Node `<20` is unsupported.
 - **Official host combinations**: Claude Code `2.1.358`, Codex CLI `0.179.0` and opencode `2.6.4`, each verified on `2026-12-27` against the current source with a loopback model stub. Those exact versions are recorded evidence, not a guarantee for untested versions; preview and auxiliary hosts stay marked in the [host validation record](docs/testing/product-validation.zh-CN.md).
@@ -338,7 +338,7 @@ Precedence: `builtin/defaults.json` < `~/.nebis/config.json` < `<repo>/.nebis/co
 | `NEBIS_HOST` | Default MCP host id used by `nebis` / `nebis-mcp` when `--host` is omitted (`mcp` by default; `workbuddy` sets `capture.tool` and the default user scope) |
 | `NEBIS_SCOPE` | Default MCP store scope (`project` or `user`) when `--scope` is omitted; explicit flags win; WorkBuddy falls back to `user` |
 
-Adapter metadata comes from `adapters.mjs` and any discovered `nebis-adapter.json` manifest. A manifest may declare `capabilities`, `protectedPaths`, `exportTargets: { project, user }` (relative path segments beneath the project root / home; targets with `..`, absolute paths or separators inside a segment are ignored) and `translator` (`claude`, `zcode` or `generic`; missing or unknown values use `generic`).
+Adapter metadata comes from `adapters.ts` and any discovered `nebis-adapter.json` manifest. A manifest may declare `capabilities`, `protectedPaths`, `exportTargets: { project, user }` (relative path segments beneath the project root / home; targets with `..`, absolute paths or separators inside a segment are ignored) and `translator` (`claude`, `zcode` or `generic`; missing or unknown values use `generic`).
 
 ## What the kernel guarantees
 
@@ -532,13 +532,13 @@ Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lock
 
 | Package | Version | Role |
 |---|---|---|
-| `@nebis/nebis` | `0.6.8` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
-| `@nebis/cli` | `0.6.8` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
+| `@nebis/nebis` | `0.6.9` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
+| `@nebis/cli` | `0.6.9` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
 | `@nebis/skill` | `0.6.7` | `nebis` skill for Agent Skills |
-| `@nebis/dsh` | `0.6.5` | DeepSeek Harness Cordis plugin |
+| `@nebis/dsh` | `0.6.6` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | `0.6.3` | opencode plugin |
-| `@nebis/registry` | `0.6.5` | Offline team knowledge registry |
-| `@nebis/provider-gbrain` | `0.6.5` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
+| `@nebis/registry` | `0.6.6` | Offline team knowledge registry |
+| `@nebis/provider-gbrain` | `0.6.6` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
 
 ## Releasing
 
@@ -550,7 +550,7 @@ The seven packages publish via CI (`Trusted Publisher` OIDC, provenance enabled)
 
 ## Development
 
-Requires Node.js ≥ 20. From the repository root, run `node packages/cli/bin/nebis.mjs --help` to test the checkout without global version drift, `npm run smoke` for fast core checks, and `npm test` for the full suite. `npm test` also runs the split smoke subsystems (`smoke-scope-team`, `smoke-contracts-cli`, `smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/client-parts/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Run `npm run eval:offline` for offline quality benchmarks, `npm run eval:gate` for the CI regression floor check, and `npm run quality` for the consolidated quality report. Rebuild the DSH browser bundle with `npm run client:build` after editing `client-parts/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
+Requires Node.js ≥ 20. Run `npm ci && npm run build` first; from the repository root, `node packages/cli/bin/nebis.mjs --help` runs the built `dist/` artifacts without global version drift, `npm run smoke` runs fast core checks, and `npm test` runs the full suite (including the build prerequisite). `npm test` also runs the split smoke subsystems (`smoke-scope-team`, `smoke-contracts-cli`, `smoke-wiring`, `smoke-replay-selection`, `smoke-adapters`), checks that `packages/dsh/client.js` matches `packages/dsh/src/client/` via `npm run client:check`, and includes `npm run bench` performance budgets (hook queue scan and DSH panel polling). Run `npm run typecheck` for TypeScript checks, `npm run eval:offline` for offline quality benchmarks, `npm run eval:gate` for the CI regression floor check, and `npm run quality` for the consolidated quality report. Rebuild the DSH browser bundle with `npm run client:build` after editing `src/client/`. The documentation index is [docs/README.md](docs/README.md); historical records live under [docs/archive/](docs/archive/README.md).
 
 ## License
 

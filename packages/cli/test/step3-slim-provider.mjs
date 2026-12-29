@@ -6,10 +6,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { RiskError, checkConfigValues, classify, touchesProtected } from '../src/risk.mjs'
-import { EXTERNAL_TIMEOUTS, createExternalProvider } from '../src/remote-provider.mjs'
-import { skillTargets } from '../src/export.mjs'
-import { withFileLock } from '../src/util.mjs'
+import { RiskError, checkConfigValues, classify, touchesProtected } from '../dist/risk.js'
+import { EXTERNAL_TIMEOUTS, createExternalProvider } from '../dist/remote-provider.js'
+import { skillTargets } from '../dist/export.js'
+import { withFileLock } from '../dist/util.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

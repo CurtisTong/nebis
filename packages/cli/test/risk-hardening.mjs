@@ -17,9 +17,9 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
-import { buildManifest, planPublish } from '../../../packages/registry/src/plan.mjs'
+import { buildManifest, planPublish } from '../../../packages/registry/dist/plan.js'
 import { buildQualityReport } from '../../../scripts/quality-report.mjs'
-import { DEFAULTS } from '../src/risk.mjs'
+import { DEFAULTS } from '../dist/risk.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -204,6 +204,6 @@ test('P1-3: scripts/quality-report.mjs produces valid quantified metrics', () =>
   assert.ok(report.totals.testToSrcRatio > 0)
   assert.ok(report.generatedExcluded.includes('packages/dsh/client.js'))
   assert.ok(report.oversizedTop10.every((item) => item.file !== 'packages/dsh/client.js'))
-  assert.ok(report.oversizedTop10.some((item) => item.file.startsWith('packages/dsh/client-parts/')),
+  assert.ok(report.oversizedTop10.some((item) => item.file.startsWith('packages/dsh/src/client/')),
     'the hand-maintained client fragments stay visible in the source metrics')
 })

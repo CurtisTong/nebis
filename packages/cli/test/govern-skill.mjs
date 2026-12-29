@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { governSkill } from '../src/govern-skill.mjs'
-import { sha256 } from '../src/util.mjs'
-import { removeSkill, writeSkill } from '../src/store.mjs'
+import { governSkill } from '../dist/govern-skill.js'
+import { sha256 } from '../dist/util.js'
+import { removeSkill, writeSkill } from '../dist/store.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-govern-skill-')))

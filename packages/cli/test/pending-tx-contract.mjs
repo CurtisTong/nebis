@@ -13,7 +13,7 @@ import {
   layout,
   writeBatch,
   writeSkill,
-} from '../src/store.mjs'
+} from '../dist/store.js'
 
 const cliRoot = fileURLToPath(new URL('..', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')
@@ -152,22 +152,22 @@ test('P1 contract: every module that mutates durable product state either guards
   // deliberately best-effort capture/diagnostic paths which must never block a
   // host turn. Each exemption names why it is safe.
   const exempt = {
-    'store.mjs': 'storage primitives; callers own their mutations',
-    'store-memory.mjs': 'storage primitives; callers own their mutations',
-    'store-lock.mjs': 'lock/tx primitives',
-    'proposal-apply.mjs': 'internal accept/reject settlement called under proposal.mjs lock after recovery',
-    'proposal.mjs': 'proposal commands recover or guard the tx journal before mutating',
-    'views.mjs': 'rollback helper called from guarded audit and recovered proposal commands',
-    'export.mjs': 'skill generators called from guarded export/add/reflect paths',
-    'commands-hook.mjs': 'capture path is best-effort and must not stall the host on a store tx',
-    'decisions.mjs': 'diagnostic sidecar write is best-effort',
-    'recall.mjs': 'exposure diagnostics are not product state',
-    'lifecycle.mjs': 'no durable mutation (name appears in comments)',
-    'export-links.mjs': 'no durable mutation (name appears in comments)',
+    'store.ts': 'storage primitives; callers own their mutations',
+    'store-memory.ts': 'storage primitives; callers own their mutations',
+    'store-lock.ts': 'lock/tx primitives',
+    'proposal-apply.ts': 'internal accept/reject settlement called under proposal.js lock after recovery',
+    'proposal.ts': 'proposal commands recover or guard the tx journal before mutating',
+    'views.ts': 'rollback helper called from guarded audit and recovered proposal commands',
+    'export.ts': 'skill generators called from guarded export/add/reflect paths',
+    'commands-hook.ts': 'capture path is best-effort and must not stall the host on a store tx',
+    'decisions.ts': 'diagnostic sidecar write is best-effort',
+    'recall.ts': 'exposure diagnostics are not product state',
+    'lifecycle.ts': 'no durable mutation (name appears in comments)',
+    'export-links.ts': 'no durable mutation (name appears in comments)',
   }
   const guarded = /assertNoPendingStoreTx|guardPendingTx|recoverStoreTx/
   const missing = []
-  for (const name of fs.readdirSync(srcDir).filter((file) => file.endsWith('.mjs'))) {
+  for (const name of fs.readdirSync(srcDir).filter((file) => file.endsWith('.js') || file.endsWith('.ts'))) {
     const source = fs.readFileSync(path.join(srcDir, name), 'utf8')
     const hasCall = source
       .split('\n')

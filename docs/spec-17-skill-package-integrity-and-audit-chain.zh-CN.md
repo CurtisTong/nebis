@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **编号** | SPEC-17 |
-| **状态** | 已完成（2026-12-26；实现见 `packages/cli/src/skill-package.mjs`、`admission-result.mjs`、`ledger.mjs`、`evidence-trust.mjs`） |
+| **状态** | 已完成（2026-12-26；实现见 `packages/cli/src/skill-package.ts`、`admission-result.ts`、`ledger.ts`、`evidence-trust.ts`） |
 | **优先级** | P0（整包完整性、准入结果、账本链）+ P1（证据分级、多宿主一致性） |
 | **关联** | [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) · [SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [调研备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md) |
 
@@ -45,7 +45,7 @@
 
 ## 3. 统一 `AdmissionResult`
 
-`skill-trust.mjs` 为每个 TrustReport（团队与本地）附加 `admissionResult`，字段稳定：
+`skill-trust.ts` 为每个 TrustReport（团队与本地）附加 `admissionResult`，字段稳定：
 
 ```js
 {
@@ -73,7 +73,7 @@
 
 ## 5. 证据可信等级
 
-`evidence-trust.mjs` 为 `proposal show` 提供展示层分级（不改变默认采纳语义）：
+`evidence-trust.ts` 为 `proposal show` 提供展示层分级（不改变默认采纳语义）：
 
 | 等级 | 含义 |
 | --- | --- |

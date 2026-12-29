@@ -14,7 +14,7 @@
 
 当前信号与证据链路存在两处已核实的真实缺口：
 
-1. **证据核验仅精确到会话级**：[packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs#L306-L386) 仅核对“该 `session` 是否存在”以及“该 `session` 是否产生过 `S1`/`S2`”。在一个长会话包含多次不同失败或纠正时，提案引用的 `step` 无法与队列中某一条具体观测建立机器可核对的绑定关系。
+1. **证据核验仅精确到会话级**：[packages/cli/src/risk.ts](../packages/cli/src/risk.ts#L306-L386) 仅核对“该 `session` 是否存在”以及“该 `session` 是否产生过 `S1`/`S2`”。在一个长会话包含多次不同失败或纠正时，提案引用的 `step` 无法与队列中某一条具体观测建立机器可核对的绑定关系。
 2. **opencode 缺少宿主注入文本过滤**：[归档的 value-grill.zh-CN.md](./archive/value-grill.zh-CN.md#L143) 记录了 DSH 已实现结构性 + 文本前缀过滤，而 [packages/opencode/nebis.js](../packages/opencode/nebis.js#L165-L250) 尚未过滤 `<skill_content>` / `<skill_resources>` 等宿主注入块，可能把非用户文本误记为 `plugin` 来源的 S2 证据。
 
 ---
@@ -36,19 +36,19 @@
 
 ## 3. 核心契约设计
 
-### 3.1 队列观测 ID（`record.mjs` / `store.mjs`）
+### 3.1 队列观测 ID（`record.ts` / `store.ts`）
 
 - `normalizeRecord()`（或队列落盘前）为每条观测生成稳定 `id`：
   - 格式：`obs-<YYYYMMDD>-<12位hex>`（由时间戳与 `randomBytes(6)` 生成，全局唯一且单行无特殊字符）；
   - 若输入已有合法 `id` 且为内部回放/迁移场景外，忽略外部伪造输入，由内核统一生成（避免调用方碰撞或注入）。
-- `nebis reflect` / `views.mjs` 在向复盘视图输出队列摘要时，把每条观测的 `id` 一并暴露给复盘者/Agent，方便直接引用。
+- `nebis reflect` / `views.ts` 在向复盘视图输出队列摘要时，把每条观测的 `id` 一并暴露给复盘者/Agent，方便直接引用。
 
-### 3.2 提案 Evidence v2 校验（`validate.mjs` / `views.mjs` / `risk.mjs`）
+### 3.2 提案 Evidence v2 校验（`validate.ts` / `views.ts` / `risk.ts`）
 
-- `validate.mjs` 允许 `evidence[]` 条目携带可选字符串字段 `observationId`：
+- `validate.ts` 允许 `evidence[]` 条目携带可选字符串字段 `observationId`：
   - 校验格式为 `/^obs-\d{8}-[a-f0-9]{12}$/`（或最大 64 字符安全标识符），拒绝换行或非法字符。
-- `views.mjs`（构建 `usage` 投影）新增 `observedRecords` 索引表（按 `id` 映射 `{ session, signals, source, correctionCategories }`）。
-- `risk.mjs` 的 `classify()` 对携带 `observationId` 的证据条目执行精确核验：
+- `views.ts`（构建 `usage` 投影）新增 `observedRecords` 索引表（按 `id` 映射 `{ session, signals, source, correctionCategories }`）。
+- `risk.ts` 的 `classify()` 对携带 `observationId` 的证据条目执行精确核验：
   1. 若 `usage.observedRecords` 非空但找不到该 `observationId` → 升级为 `evidence-observation-missing(<id>)`；
   2. 若找到该观测，但其 `session !== entry.session` → 升级为 `evidence-observation-session-mismatch(<id>)`；
   3. 若该观测未包含 `entry.signal` → 升级为 `evidence-observation-signal-mismatch(<id>:<signal>)`；
@@ -56,24 +56,24 @@
   5. 若 `entry.signal === 'S2'` 且该观测仅含弱纠正分类（无 `explicit`）且非 `human` 来源 → 沿用 `evidence-correction-weak`；
   6. 若队列保留窗口已清空（`observedRecords` 为空）→ 沿用 `evidence-unverifiable`，明确提示超出保留期不可复核。
 - 未携带 `observationId` 的旧提案继续走现有 session 级核验，不破坏存量数据。
-- 在 `refusal.mjs` 中为新增的 3 个拒绝码补充 `evidence` 分类与中英文可执行建议。
+- 在 `refusal.ts` 中为新增的 3 个拒绝码补充 `evidence` 分类与中英文可执行建议。
 
 ### 3.3 `@nebis/opencode` 注入文本过滤（`packages/opencode/nebis.js`）
 
 - 在 `summarize()` 将 `role === 'user'` 的文本送入纠正启发式前，增加过滤函数 `isInjectedContext(text, rawMessage)`：
   - 跳过以 `<skill_content`、`<skill_resources`、`<system-reminder`、`<nebis-recall` 等已知宿主/技能注入标记开头的文本块；
   - 若消息元数据显式标记为非人工输入（如 `synthetic: true`、`source.kind && source.kind !== 'user'`、`ignored: true`），一律失败关闭不计入 S2；
-  - 抽离共享规则说明，确保与 `packages/dsh/index.js` 口径一致。
+  - 抽离共享规则说明，确保与 `packages/dsh/src/index.ts` 口径一致。
 
 ---
 
 ## 4. 涉及文件
 
-- [packages/cli/src/record.mjs](../packages/cli/src/record.mjs)
-- [packages/cli/src/validate.mjs](../packages/cli/src/validate.mjs)
-- `packages/cli/src/views.mjs`
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs)
-- [packages/cli/src/refusal.mjs](../packages/cli/src/refusal.mjs)
+- [packages/cli/src/record.ts](../packages/cli/src/record.ts)
+- [packages/cli/src/validate.ts](../packages/cli/src/validate.ts)
+- `packages/cli/src/views.ts`
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts)
+- [packages/cli/src/refusal.ts](../packages/cli/src/refusal.ts)
 - [packages/opencode/nebis.js](../packages/opencode/nebis.js)
 - `packages/skill/skills/nebis/SKILL.md`（复盘指引补充优先填写 `observationId`）
 - 对应单元测试（CLI 与 opencode 插件测试）

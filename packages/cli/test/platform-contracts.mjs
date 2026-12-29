@@ -12,7 +12,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { handleMcpMessage } from '../src/mcp.mjs'
+import { handleMcpMessage } from '../dist/mcp.js'
 
 const CLI = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const REGISTRY = fileURLToPath(new URL('../../registry/bin/nebis-registry.mjs', import.meta.url))

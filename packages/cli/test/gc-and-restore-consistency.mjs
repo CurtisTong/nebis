@@ -9,7 +9,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { applyGc, planGc } from '../src/gc.mjs'
+import { applyGc, planGc } from '../dist/gc.js'
 import {
   StoreRecoveryError,
   appendProposalMemory,
@@ -21,8 +21,8 @@ import {
   skillVersions,
   writeProposal,
   writeSkill,
-} from '../src/store.mjs'
-import { ValidationError } from '../src/validate.mjs'
+} from '../dist/store.js'
+import { ValidationError } from '../dist/validate.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')

@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { checkConfigValues, classify, passesGate, resolveSkillVerification } from '../src/risk.mjs'
+import { checkConfigValues, classify, passesGate, resolveSkillVerification } from '../dist/risk.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

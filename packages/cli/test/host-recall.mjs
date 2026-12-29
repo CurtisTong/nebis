@@ -6,7 +6,7 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
-import { apply } from '../../dsh/index.js'
+import { apply } from '../../dsh/dist/index.js'
 import opencode from '../../opencode/nebis.js'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))

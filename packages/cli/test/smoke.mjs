@@ -10,10 +10,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { correctionCategory, looksLikeCorrection, translateHook } from '../src/hook.mjs'
-import { getAdapter } from '../src/adapters.mjs'
+import { correctionCategory, looksLikeCorrection, translateHook } from '../dist/hook.js'
+import { getAdapter } from '../dist/adapters.js'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
-import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
+import { DEFAULTS, passesGate, validateBudget } from '../dist/risk.js'
 import {
   MAX_CLAIM_CHARS,
   MAX_MEMORY_ENTRIES,
@@ -23,13 +23,13 @@ import {
   planExport,
   selectTargets,
   skillTargets,
-} from '../src/export.mjs'
-import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
-import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
-import { applyPlan } from '../src/wire.mjs'
-import { combinedSigma } from '../src/replay.mjs'
-import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../src/replay.mjs'
-import { confidenceOf, lifecycleOf, lifecycleSummary } from '../src/lifecycle.mjs'
+} from '../dist/export.js'
+import { planExport as planExportForRace, applyExport as applyExportForRace } from '../dist/export.js'
+import { acquireFileLock, writeJsonAtomic } from '../dist/util.js'
+import { applyPlan } from '../dist/wire.js'
+import { combinedSigma } from '../dist/replay.js'
+import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../dist/replay.js'
+import { confidenceOf, lifecycleOf, lifecycleSummary } from '../dist/lifecycle.js'
 
 import {
   BIN, REPO, sandbox, work, run, runAny, observe, wireQuote, check, checkAsync, runAsync, runAnyAsync, rec, finish, parserOptions,
@@ -4221,8 +4221,8 @@ check('an uninstall that removes nothing says why', () => {
 })
 
 check('unwiring carries the same provenance flags as wiring', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.mjs'), 'utf8')
-  if (!/function provenance\(strategy\)/.test(source)) throw new Error('no shared provenance helper')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.ts'), 'utf8')
+  if (!/function provenance\(strategy/.test(source)) throw new Error('no shared provenance helper')
   // Every unwire plan goes through it, or `formatPlan` falls back to
   // "(unverified schema)" for an adapter whose wiring is verified.
   const unwire = source.slice(source.indexOf('export function planUnwiring'))
@@ -4722,7 +4722,7 @@ check('two repositories with the same name are still two projects', () => {
 
 check('SKILL.md and README describe the commands that exist', () => {
   const root = path.join(REPO, 'packages')
-  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.ts'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
   const options = parserOptions(source)
@@ -4864,8 +4864,8 @@ check('the open-decision papers describe the behaviour that exists', () => {
   const start = readme.indexOf('## Open decisions')
   if (start < 0) throw new Error('the open-decisions section is gone')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
-  const reflectSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.mjs'), 'utf8')
-  const scheduleSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-schedule.mjs'), 'utf8')
+  const reflectSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.ts'), 'utf8')
+  const scheduleSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-schedule.ts'), 'utf8')
 
   // B1: the narrow auto-merge exists behind `AUTO_MERGE_MEMORY_ADD`, and the
   // paper has to say so — including that it is off by default and what it accepts.
@@ -4896,7 +4896,7 @@ check('the open-decision papers describe the behaviour that exists', () => {
   if (!/says the kernel has\s+no daemon|no daemon/.test(section)) throw new Error('B3 lost its "prints, does not install" claim')
 
   // B4: a denylist, and the paper must say so with the real count.
-  const riskSrc = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'risk.mjs'), 'utf8')
+  const riskSrc = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'risk.ts'), 'utf8')
   const block = riskSrc.slice(riskSrc.indexOf('const RULE_BYPASS_PATTERNS = ['))
   const patterns = (block.slice(0, block.indexOf('\n]')).match(/^\s+\//gm) ?? []).length
   if (!new RegExp(`${patterns}-pattern denylist`).test(section)) {
@@ -4934,7 +4934,7 @@ check('a lock budget is a deadline, not a timer', () => {
   if (elapsed > 1000) throw new Error(`a zero budget took ${elapsed}ms — it slept`)
 
   // The budget is consulted before the wait, and the wait is capped by what is left.
-  const util = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'util.mjs'), 'utf8')
+  const util = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'util.ts'), 'utf8')
   if (!/const remaining = timeoutMs - waited/.test(util)) throw new Error('the pre-sleep deadline check is gone')
   if (!/sleepMs\(Math\.min\(10, remaining\)\)/.test(util)) throw new Error('the wait is no longer capped by the budget')
   // A wait that overslept reports what happened rather than only what was allowed.
@@ -4942,7 +4942,7 @@ check('a lock budget is a deadline, not a timer', () => {
     throw new Error('an overslept wait still reports only its budget')
   }
   // And the hook path does not wait at all.
-  const hook = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-hook.mjs'), 'utf8')
+  const hook = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-hook.ts'), 'utf8')
   if (!/ingestRecord\(scope, record, cwd, \{ lockTimeoutMs: 0 \}\)/.test(hook)) {
     throw new Error('the hook waits on the lock again')
   }

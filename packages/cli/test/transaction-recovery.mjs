@@ -32,8 +32,8 @@ import {
   retireMemory,
   txJournalPath,
   writeProposal,
-} from '../src/store.mjs'
-import { readJsonl } from '../src/util.mjs'
+} from '../dist/store.js'
+import { readJsonl } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 

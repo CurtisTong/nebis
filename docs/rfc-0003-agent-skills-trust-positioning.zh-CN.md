@@ -48,14 +48,14 @@ RFC-0002 把 nebis 定位为“AI Coding 知识资产治理层”，核心叙事
 
 | 能力 | 代码位置 | 现状 | 可以怎么用 |
 | --- | --- | --- | --- |
-| Ed25519 发布签名与验证 | `packages/registry/src/sign.mjs`、`packages/cli/src/team-signature.mjs` | 签的是**团队发布清单** `nebis-team.json` 的规范摘要（含版本与各 skill 的 sha256 映射） | 证明“这份托管目录/发布版本由策略信任的密钥签发，清单与摘要未被改动” |
-| 摘要固定与策略覆盖 | `packages/cli/src/team.mjs`、`team-policy.mjs` | `requireDigest`、`requireSignature`、`trustedPublicKeys`、撤销/废弃、继承时信任锚取交集、团队策略强制覆盖本地配置 | 管理员托管目录与本地 fail-closed 执行末端 |
-| 技能准入/变更闸门 | `packages/cli/src/validate.mjs`、`risk.mjs`、`replay*.mjs` | `evidence[]` 核验历史会话 S1/S2 观测；技能改动按 `before-after` 或 replay 核验；风险分级与密钥/绕过短语扫描 | “变更提案如何被采纳”的证据流程；可继续保留 |
-| 离线回放 | `packages/cli/src/replay*.mjs` | 执行任务卡中的 `baseline.cmd` / `candidate.cmd`，按退出码或数值阈值判定；支持 Docker 隔离、只读/快照挂载、镜像 digest 固定 | 验证**可脚本化任务**的改动前后差异；**不是** Agent 运行技能时真实工具调用的审计 |
-| 宿主采集 | `packages/cli/src/hook.mjs`、`record.mjs` | 记录工具、会话、S1 机械失败、S2 用户纠正及来源；队列摘要不是完整工具调用轨迹 | 提供改进证据；不构成运行时权限遥测 |
-| 诊断与审计 | `packages/cli/src/inspect-doctor.mjs`、`ledger.mjs` | `doctor` 检查宿主配置、存储、团队清单/策略、frontmatter 合法性等；`ledger.jsonl` 记录存储变更 | 可扩展为逐技能信任卡片；ledger 可作为采纳/拒绝/回滚审计基础 |
-| 静态模式扫描 | `packages/cli/src/risk.mjs`、`secrets.mjs`、`risk-gates.mjs` | 19 条绕过短语模式、密钥格式拦截、结构性 `second-control-layer` 拒绝 | 作为启发式静态发现；不能等同于通用 prompt-injection 检测 |
-| 技能 frontmatter 校验 | `packages/cli/src/validate.mjs` | 仅强制 `name`、`description` 与大小/UTF-8 限制；另有 tag/alias 等少量字段解析 | 可扩展字段提取与合法性检查；当前没有统一权限声明模型 |
+| Ed25519 发布签名与验证 | `packages/registry/src/sign.ts`、`packages/cli/src/team-signature.ts` | 签的是**团队发布清单** `nebis-team.json` 的规范摘要（含版本与各 skill 的 sha256 映射） | 证明“这份托管目录/发布版本由策略信任的密钥签发，清单与摘要未被改动” |
+| 摘要固定与策略覆盖 | `packages/cli/src/team.ts`、`team-policy.ts` | `requireDigest`、`requireSignature`、`trustedPublicKeys`、撤销/废弃、继承时信任锚取交集、团队策略强制覆盖本地配置 | 管理员托管目录与本地 fail-closed 执行末端 |
+| 技能准入/变更闸门 | `packages/cli/src/validate.ts`、`risk.ts`、`replay*.ts` | `evidence[]` 核验历史会话 S1/S2 观测；技能改动按 `before-after` 或 replay 核验；风险分级与密钥/绕过短语扫描 | “变更提案如何被采纳”的证据流程；可继续保留 |
+| 离线回放 | `packages/cli/src/replay*.ts` | 执行任务卡中的 `baseline.cmd` / `candidate.cmd`，按退出码或数值阈值判定；支持 Docker 隔离、只读/快照挂载、镜像 digest 固定 | 验证**可脚本化任务**的改动前后差异；**不是** Agent 运行技能时真实工具调用的审计 |
+| 宿主采集 | `packages/cli/src/hook.ts`、`record.ts` | 记录工具、会话、S1 机械失败、S2 用户纠正及来源；队列摘要不是完整工具调用轨迹 | 提供改进证据；不构成运行时权限遥测 |
+| 诊断与审计 | `packages/cli/src/inspect-doctor.ts`、`ledger.ts` | `doctor` 检查宿主配置、存储、团队清单/策略、frontmatter 合法性等；`ledger.jsonl` 记录存储变更 | 可扩展为逐技能信任卡片；ledger 可作为采纳/拒绝/回滚审计基础 |
+| 静态模式扫描 | `packages/cli/src/risk.ts`、`secrets.ts`、`risk-gates.ts` | 19 条绕过短语模式、密钥格式拦截、结构性 `second-control-layer` 拒绝 | 作为启发式静态发现；不能等同于通用 prompt-injection 检测 |
+| 技能 frontmatter 校验 | `packages/cli/src/validate.ts` | 仅强制 `name`、`description` 与大小/UTF-8 限制；另有 tag/alias 等少量字段解析 | 可扩展字段提取与合法性检查；当前没有统一权限声明模型 |
 
 ### 2.1 必须纠正的三处“过度承诺”
 

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { parseMcpOptions, serveMcpStdio } from '../src/mcp.mjs'
+import { parseMcpOptions, serveMcpStdio } from '../dist/mcp.js'
 
 let options
 try {

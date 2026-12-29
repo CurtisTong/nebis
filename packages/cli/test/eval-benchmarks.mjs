@@ -17,7 +17,7 @@ import { evaluateCorrections, loadCorrectionDataset } from '../../../benchmarks/
 import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
 import { evaluateRecall, loadRecallBenchmark } from '../../../benchmarks/eval-recall.mjs'
 import { baselineDiff } from '../../../benchmarks/run-all.mjs'
-import { findSecrets } from '../src/secrets.mjs'
+import { findSecrets } from '../dist/secrets.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 

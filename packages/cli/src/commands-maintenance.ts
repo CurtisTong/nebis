@@ -1,0 +1,135 @@
+/**
+ * `init` and `gc` command implementations.
+ *
+ * Store creation and retention, both in the ops group.
+ *
+ * Extracted from cli.mjs (batch 7b) without behaviour changes.
+ */
+
+import os from 'node:os'
+import { applyGc, planGc } from './gc.js'
+import { JSONL_TAIL_STATES, StoreRecoveryError, assertNoPendingStoreTx, initScope, inspectJsonlTail, layout, withStoreLock } from './store.js'
+import { exists } from './util.js'
+import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.js'
+
+export function cmdInit(flags: any, cwd: any) {
+  // `init` creates a store, so it defaults to project rather than following
+  // the write heuristic (which would look for an already-initialised root).
+  const scope = flags.scope ?? 'project'
+  if (scope === 'team') die('the team source is read-only; nothing writes to it', 2)
+  if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
+  assertProjectDirectory(scope, cwd)
+  const { created, root } = initScope(scope, { cwd })
+  const ledger = layout(scope, { cwd }).ledger
+  const tail = inspectJsonlTail(ledger)
+  const warnings =
+    tail.state === JSONL_TAIL_STATES.TORN
+      ? [
+          {
+            code: 'ledger-tail-torn',
+            errorCode: 'ERR_LEDGER_TORN',
+            file: ledger,
+            tailBytes: tail.tailBytes,
+            tailStart: tail.tailStart,
+            parseable: tail.parseable,
+            detail:
+              `ledger.jsonl ends with ${tail.tailBytes} incomplete byte(s) at offset ${tail.tailStart}; ` +
+              'writes will refuse until repaired',
+            advice:
+              'run `nebis doctor --repair-ledger --write` to preserve the tail in .ledger-quarantine/ and record the repair; ' +
+              'quarantine archives are retained and never auto-pruned by gc or doctor',
+          },
+        ]
+      : []
+  const header = `${created ? 'created' : 'exists'}  ${scope}  ${root}`
+  const text = [
+    header,
+    ...warnings.flatMap((warning: any) => [
+      `WARNING — ${warning.detail}`,
+      `  ${warning.advice}`,
+    ]),
+  ].join('\n')
+  out({ scope, root, created, warnings }, flags.json, text)
+}
+
+export function cmdGc(flags: any, cwd: any) {
+  const { scope, root, config } = resolveContext({ flags, cwd })
+  if (!exists(root)) {
+    die(`no ${scope} store at ${root} — run nebis init first`, 2)
+  }
+  const home = os.homedir()
+  let result: any
+  try {
+    result = withStoreLock(
+      scope,
+      () => {
+        if (flags.write) assertNoPendingStoreTx(scope, { cwd, home })
+        return applyGc(planGc(scope, { cwd, home, config } as any), { write: flags.write })
+      },
+      { cwd },
+    )
+  } catch (err: any) {
+    if (err instanceof StoreRecoveryError) die(err.message, 3)
+    throw err
+  }
+  const planned = Object.values(result.plans as Record<string, any[]>).reduce((sum: number, files: any[]) => sum + files.length, 0)
+  const text = [
+    flags.write
+      ? result.failed > 0
+        ? `gc (${result.removed.length - (result.usageDropped > 0 ? 1 : 0)} of ${planned} removed, ${result.failed} failed)`
+        : 'gc (files removed)'
+      : 'gc plan (dry run — add --write to apply)',
+    `scope: ${scope}`,
+    ...Object.entries(result.plans as Record<string, any[]>).map(([name, files]: any) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
+    `usage        ${String(result.usage.dropped).padStart(4)}`,
+    // What `gc` kept of the removed files: the only record of a window that
+    // retention just deleted. A dry run prints the count it would write.
+    `stats        ${String(result.stats?.planned ?? 0).padStart(4)}` +
+      `${flags.write ? `  (${result.stats?.recorded ?? 0} recorded)` : '  (planned rows)'}`,
+    '',
+    result.failed > 0
+      ? `${result.failed} file(s) could not be removed; they are still in the store.`
+      : result.removed.length > 0
+        ? `${result.removed.length} file(s) updated/removed.`
+        : 'nothing removed.',
+    ...(result.unmanagedReports?.length
+      ? [
+          '',
+          `note — ${result.unmanagedReports.length} director${result.unmanagedReports.length === 1 ? 'y' : 'ies'} in reports/ ${result.unmanagedReports.length === 1 ? 'is' : 'are'} not pruned:`,
+          ...result.unmanagedReports.map((entry: any) => `  ${entry}`),
+          '  the retention window covers files directly inside reports/ only',
+        ]
+      : []),
+    ...(result.warnings?.length ? ['', ...result.warnings.map((warning: any) => `WARNING: ${warning}`)] : []),
+  ].join('\n')
+  const payload = {
+    dryRun: !flags.write,
+    scope,
+    counts: {
+      ...Object.fromEntries(Object.entries(result.plans as Record<string, any[]>).map(([name, files]: any) => [name, files.length])),
+      usage: result.usage.dropped,
+    },
+    plans: result.plans,
+    usage: { file: result.usage.file, dropped: result.usage.dropped },
+    // `planned` counts the rows this run would write, `recorded` the ones it
+    // wrote: a difference is a store the report will under-count, and saying
+    // which is which is the whole point of keeping the count at all.
+    stats: result.stats ?? { file: null, planned: 0, recorded: 0 },
+    removed: result.removed,
+    // Directories in reports/ are outside the retention window; saying so is
+    // better than a count that reads as "the whole directory is managed".
+    unmanagedReports: result.unmanagedReports ?? [],
+    warnings: result.warnings ?? [],
+    failed: result.failed ?? 0,
+  }
+  // A deletion that did not happen is a runtime failure, not a success with a
+  // warning: a cron job pruning the store needs to notice.
+  finish(
+    payload,
+    flags.json,
+    text,
+    (result.failed ?? 0) > 0
+      ? { code: EXIT_CODES.FAILURE, error: `${result.failed} deletion(s) failed` }
+      : {},
+  )
+}

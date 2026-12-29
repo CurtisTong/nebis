@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **编号** | SPEC-16 |
-| **状态** | 已实现（2026-12-26；实现与测试见 `packages/cli/src/skill-admission.mjs`、`packages/cli/src/skill-admission-audit.mjs`、`packages/cli/test/spec-16-stage2-governance.mjs`）。RFC-0003 §6 阶段 1→2 采用门槛仍未由真实试点/反馈清单证明（见 §4），不得将代码合入等同于门槛达成或阶段 2 已采用 |
+| **状态** | 已实现（2026-12-26；实现与测试见 `packages/cli/src/skill-admission.ts`、`packages/cli/src/skill-admission-audit.ts`、`packages/cli/test/spec-16-stage2-governance.mjs`）。RFC-0003 §6 阶段 1→2 采用门槛仍未由真实试点/反馈清单证明（见 §4），不得将代码合入等同于门槛达成或阶段 2 已采用 |
 | **优先级** | P1（阶段 2 第一篇；在阶段 1→2 门槛满足后实施） |
 | **所属计划** | [RFC-0003 阶段 2：企业内化执行末端](./rfc-0003-agent-skills-trust-positioning.zh-CN.md#阶段-2企业内化执行末端3-9-个月) |
 | **依赖** | [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)、[SPEC-15](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)、[SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)、[SPEC-07](./spec-07-team-publish-and-skill-gates.zh-CN.md)、[SPEC-08](./spec-08-team-repo-ci-validation.zh-CN.md) |
@@ -34,7 +34,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 - **策略扩展（向后兼容）**：在 `nebis-team.json` 的 `policy.skills` 下新增可选的技能白名单/黑名单、签名者黑名单（现有 `trustedPublicKeys` 即签名者白名单）、静态启发式发现的审批豁免记录；保持 `schema: 1`，无新字段的旧清单 `teamPolicyHash` 不变。
 - **硬栅栏不可豁免**：审批/豁免只能作用于 `bypass-phrase` / `second-control-layer` 这两个启发式静态发现（且仅在 `staticFindings: "block"` 时生效），绝不能放宽签名、摘要、凭据、本机路径、结构/frontmatter、撤销或技能白/黑名单等硬门禁。
-- **统一判定不漂移**：所有新策略只在 `skill-trust.mjs` 的 `diagnoseTeamSkills` 中评估一次；`doctor --skills`、`remote team validate`、`export` / `export --pack` 以及自动导出路径全部调用同一诊断与 `reportBlocking`，不得产生第二套判定。
+- **统一判定不漂移**：所有新策略只在 `skill-trust.ts` 的 `diagnoseTeamSkills` 中评估一次；`doctor --skills`、`remote team validate`、`export` / `export --pack` 以及自动导出路径全部调用同一诊断与 `reportBlocking`，不得产生第二套判定。
 - **离线审计导出**：扩展现有 `nebis report`，新增 `--skill-admissions` 开关，从 `ledger.jsonl` 的 `skill:admission` 事件生成 JSON 与自包含 HTML 可交付报告，展示采纳/拒绝/覆盖与豁免使用记录；不新增顶层命令。
 - **CI 集成模板**：更新现有 GitHub Actions 模板，调用 `remote team validate --json` 产出机器可读信任报告 artifact，失败时仍上传报告并以 validate 退出码阻断；CI 不重算、不改写诊断结论。
 - **宿主写入前预检**：抽出共享的宿主写入预检入口，覆盖 `export --write`、`export --pack --write` 和会写入宿主链接/生成物的自动导出路径；不通过时不得写入新的宿主可见内容。
@@ -62,17 +62,17 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 | 模块 | 职责 | 不得做的事 |
 | --- | --- | --- |
-| `packages/cli/src/skill-trust.mjs` | 唯一的团队/本地技能诊断实现；在 SPEC-15 的 `diagnoseTeamSkills` 中追加新策略字段评估、豁免状态和原因码；继续提供唯一结论函数 `reportBlocking(report)` | 不写文件、不读 ledger、不访问网络/模型、不构造第二套 `ok` 判定 |
-| `packages/cli/src/team-policy.mjs` | 新策略字段的校验、规范化、规范摘要、继承合并与冲突记录 | 不改变旧字段规范顺序；不改变无新字段时的 `teamPolicyHash` |
-| `packages/cli/src/team-signature.mjs` | 复用现有 `verifyManifest` / `verifyTeamNodeSignature`；增加签名者黑名单判定与 `signature-denied` 原因；可导出公钥指纹辅助函数（仅用于校验/去重，不作为信任来源） | 不引入新的签名算法/格式；不以信封 `keyId` 作为信任依据 |
-| `packages/cli/src/team.mjs` | 继续提供 `readManifest` / `loadTeamNode` / `teamForConfig` / `readTeamSkills`；透传已规范化的策略字段 | 不在读取层再做一次准入判断或静态扫描 |
-| `packages/cli/src/team-validate.mjs` | 将 `doctor` 同源的 `skillTrust` 中的 `reasons[]` 映射为既有 `errors` / `warnings` 结构；输出 `skillTrust` | 不自行判断白/黑名单、豁免或签名，不调用二次规则 |
-| `packages/cli/src/commands-export.mjs` | 使用 `reportBlocking` 判断 `export` 拒绝；继续执行 SPEC-15 的清理与退出码 3；改用共享的 `skill:admission` 记录构造器 | 不在导出层重算策略或豁免 |
-| `packages/cli/src/export-pack.mjs` | `export --pack` 写入前调用同一宿主写入预检；在适用时输出 `skillTrust` 与继续既有 pack 行为 | 不绕过预检写 pack，不自行判定 `ok` |
-| 新增 `packages/cli/src/skill-admission.mjs`（名称可按实现微调） | 共享的宿主写入预检与 `skill:admission` 事件构造：输入已解析配置/团队快照，调用 `diagnoseTeamSkills` + `reportBlocking`，返回 `{ applicable, skillTrust, blocking, ledgerRecord }`；不重新实现诊断 | 不写第二套规则；不在无团队模式时改变个人模式行为；不访问网络 |
-| 新增 `packages/cli/src/skill-admission-audit.mjs` | 只读聚合 `ledger.jsonl` 中的 `skill:admission` 事件，构造 `skillAdmissions` 报告对象；复用 `readJsonl` / `inspectJsonlTail` 的完整性语义。既有 `skill-audit.mjs` 是 `nebis skills audit` 命令实现，本 SPEC 不改动它 | 不读技能正文、不重新判决任何事件、不修改 ledger、不访问网络 |
-| `packages/cli/src/report.mjs`、`report-format.mjs`、`report-html.mjs` | 在 `report --skill-admissions` 时渲染同一 `skillAdmissions` 对象到 JSON / 文本 / 自包含 HTML | 不由模板重算数字；不加入脚本或外部请求 |
-| `packages/cli/src/cli.mjs`、`cli-flags.mjs` | 注册 `report` 的布尔开关 `--skill-admissions` 与归属校验；保持命令面不变 | 不新增顶层命令/分组，不把开关挂到其他命令静默接受 |
+| `packages/cli/src/skill-trust.ts` | 唯一的团队/本地技能诊断实现；在 SPEC-15 的 `diagnoseTeamSkills` 中追加新策略字段评估、豁免状态和原因码；继续提供唯一结论函数 `reportBlocking(report)` | 不写文件、不读 ledger、不访问网络/模型、不构造第二套 `ok` 判定 |
+| `packages/cli/src/team-policy.ts` | 新策略字段的校验、规范化、规范摘要、继承合并与冲突记录 | 不改变旧字段规范顺序；不改变无新字段时的 `teamPolicyHash` |
+| `packages/cli/src/team-signature.ts` | 复用现有 `verifyManifest` / `verifyTeamNodeSignature`；增加签名者黑名单判定与 `signature-denied` 原因；可导出公钥指纹辅助函数（仅用于校验/去重，不作为信任来源） | 不引入新的签名算法/格式；不以信封 `keyId` 作为信任依据 |
+| `packages/cli/src/team.ts` | 继续提供 `readManifest` / `loadTeamNode` / `teamForConfig` / `readTeamSkills`；透传已规范化的策略字段 | 不在读取层再做一次准入判断或静态扫描 |
+| `packages/cli/src/team-validate.ts` | 将 `doctor` 同源的 `skillTrust` 中的 `reasons[]` 映射为既有 `errors` / `warnings` 结构；输出 `skillTrust` | 不自行判断白/黑名单、豁免或签名，不调用二次规则 |
+| `packages/cli/src/commands-export.ts` | 使用 `reportBlocking` 判断 `export` 拒绝；继续执行 SPEC-15 的清理与退出码 3；改用共享的 `skill:admission` 记录构造器 | 不在导出层重算策略或豁免 |
+| `packages/cli/src/export-pack.ts` | `export --pack` 写入前调用同一宿主写入预检；在适用时输出 `skillTrust` 与继续既有 pack 行为 | 不绕过预检写 pack，不自行判定 `ok` |
+| 新增 `packages/cli/src/skill-admission.ts`（名称可按实现微调） | 共享的宿主写入预检与 `skill:admission` 事件构造：输入已解析配置/团队快照，调用 `diagnoseTeamSkills` + `reportBlocking`，返回 `{ applicable, skillTrust, blocking, ledgerRecord }`；不重新实现诊断 | 不写第二套规则；不在无团队模式时改变个人模式行为；不访问网络 |
+| 新增 `packages/cli/src/skill-admission-audit.ts` | 只读聚合 `ledger.jsonl` 中的 `skill:admission` 事件，构造 `skillAdmissions` 报告对象；复用 `readJsonl` / `inspectJsonlTail` 的完整性语义。既有 `skill-audit.ts` 是 `nebis skills audit` 命令实现，本 SPEC 不改动它 | 不读技能正文、不重新判决任何事件、不修改 ledger、不访问网络 |
+| `packages/cli/src/report.ts`、`report-format.ts`、`report-html.ts` | 在 `report --skill-admissions` 时渲染同一 `skillAdmissions` 对象到 JSON / 文本 / 自包含 HTML | 不由模板重算数字；不加入脚本或外部请求 |
+| `packages/cli/src/cli.ts`、`cli-flags.ts` | 注册 `report` 的布尔开关 `--skill-admissions` 与归属校验；保持命令面不变 | 不新增顶层命令/分组，不把开关挂到其他命令静默接受 |
 
 **证据纪律（沿用 RFC-0003 §4 与 SPEC-15 §3.9）**：
 
@@ -119,7 +119,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 | 字段 | 类型 | 语义 | 规范化 |
 | --- | --- | --- | --- |
-| `policy.skills.allowedSkills` | `string[]`（≤256） | 技能白名单；只要字段存在（包括空数组）即启用白名单，只有名单内技能可准入；空数组 `[]` 表示不允许任何团队技能 | 每项 trim 后必须是既有 `SKILL_NAME`（`/^[a-z0-9][a-z0-9-]{0,63}$/`，复用 `validate.mjs`）；去重并按字典序升序；字段存在即写入 canonical（含空数组），未声明才省略 |
+| `policy.skills.allowedSkills` | `string[]`（≤256） | 技能白名单；只要字段存在（包括空数组）即启用白名单，只有名单内技能可准入；空数组 `[]` 表示不允许任何团队技能 | 每项 trim 后必须是既有 `SKILL_NAME`（`/^[a-z0-9][a-z0-9-]{0,63}$/`，复用 `validate.ts`）；去重并按字典序升序；字段存在即写入 canonical（含空数组），未声明才省略 |
 | `policy.skills.deniedSkills` | `string[]`（≤256） | 技能黑名单；名单内技能拒绝准入 | 同上；黑名单优先于白名单 |
 
 - 同一技能同时命中 `deniedSkills` 与白名单不包含时，原因码为 `skill-denylisted`（黑名单优先；不再重复追加 `skill-not-allowed`）。
@@ -196,7 +196,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 ### 3.4 诊断模型扩展与准入映射（`TRUST_SCHEMA = 1`，追加字段）
 
-`skill-trust.mjs` 仍是唯一诊断实现；`TrustReport` 继续输出 SPEC-15 的 `schema: 1`、`scope`、`ok`、`source`、`summary`、`skills[]`，新增内容均为向后兼容的追加：
+`skill-trust.ts` 仍是唯一诊断实现；`TrustReport` 继续输出 SPEC-15 的 `schema: 1`、`scope`、`ok`、`source`、`summary`、`skills[]`，新增内容均为向后兼容的追加：
 
 #### 3.4.1 新增原因码与判定顺序
 
@@ -256,7 +256,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 #### 3.5.1 共享预检契约
 
-新增共享预检逻辑（放在 `skill-admission.mjs` 或由 `skill-trust.mjs` 提供薄封装；职责不得分散）：
+新增共享预检逻辑（放在 `skill-admission.ts` 或由 `skill-trust.ts` 提供薄封装；职责不得分散）：
 
 ```js
 // 输入：已加载的 config（含 __teamState 快照）或已解析的 team 快照
@@ -350,7 +350,7 @@ nebis ops report --skill-admissions [--json]
 ```
 
 - `report` 仍在 `ops` 分组，不新增顶层命令/分组；12 核心命令 + 3 分组守卫不变。
-- `--skill-admissions` 是布尔开关，只属于 `report`：在 `cli.mjs` 的解析选项与 `cli-flags.mjs` 的 owner 表登记；其他命令传入时退出码 `2`，错误为 `--skill-admissions is only for report`。
+- `--skill-admissions` 是布尔开关，只属于 `report`：在 `cli.ts` 的解析选项与 `cli-flags.ts` 的 owner 表登记；其他命令传入时退出码 `2`，错误为 `--skill-admissions is only for report`。
 - 不带 `--skill-admissions` 时，`report` 的 JSON/文本/HTML 字段、退出码与既有测试保持不变。
 - 带 `--skill-admissions` 时：
   - JSON 在现有 report payload 上**只新增**顶层字段 `skillAdmissions`（`schema: 1`），不删除/改名既有字段；`report --write` 仍追加 `written`。
@@ -509,17 +509,17 @@ nebis ops report --skill-admissions [--json]
 
 实现阶段预计涉及（本 SPEC 阶段只改文档，不改代码）：
 
-- 修改：[team-policy.mjs](../packages/cli/src/team-policy.mjs)（新增字段校验、规范化、canonical 摘要、严格继承合并、冲突记录）
-- 修改：[team-signature.mjs](../packages/cli/src/team-signature.mjs)（`deniedPublicKeys` 判定、`signature-denied`、公钥指纹比较辅助）
-- 修改：[skill-trust.mjs](../packages/cli/src/skill-trust.mjs)（新原因码、白/黑名单、豁免状态与应用、`now` 参数、`exemptions` 追加字段、`reportBlocking` 保持唯一结论）
-- 新增：`packages/cli/src/skill-admission.mjs`（共享宿主写入预检与 `skill:admission` 记录构造）
-- 新增：`packages/cli/src/skill-admission-audit.mjs`（只读 ledger 聚合与 `skillAdmissions` 报告构造；不触碰既有 `skill-audit.mjs`）
-- 修改：[team-validate.mjs](../packages/cli/src/team-validate.mjs)（新原因码映射、豁免不误报 error、既有 `skillTrust` 输出）
-- 修改：[commands-export.mjs](../packages/cli/src/commands-export.mjs)（复用共享预检/记录构造，保持清理与退出码 3）
-- 修改：[export-pack.mjs](../packages/cli/src/export-pack.mjs)（`--pack` 预检、`skillTrust` 输出、适用时 ledger 事件）
-- 修改：自动导出侧 `add.mjs`、`proposal-apply.mjs`、`commands-reflect.mjs`（宿主写入前预检与拒绝状态，不绕过）
-- 修改：[cli.mjs](../packages/cli/src/cli.mjs)、[cli-flags.mjs](../packages/cli/src/cli-flags.mjs)（`--skill-admissions` 布尔解析、owner 校验、help 文本；命令面不变）
-- 修改：[report.mjs](../packages/cli/src/report.mjs)、`report-format.mjs`、`report-html.mjs`（`skillAdmissions` JSON/文本/HTML 区块）
+- 修改：[team-policy.ts](../packages/cli/src/team-policy.ts)（新增字段校验、规范化、canonical 摘要、严格继承合并、冲突记录）
+- 修改：[team-signature.ts](../packages/cli/src/team-signature.ts)（`deniedPublicKeys` 判定、`signature-denied`、公钥指纹比较辅助）
+- 修改：[skill-trust.ts](../packages/cli/src/skill-trust.ts)（新原因码、白/黑名单、豁免状态与应用、`now` 参数、`exemptions` 追加字段、`reportBlocking` 保持唯一结论）
+- 新增：`packages/cli/src/skill-admission.ts`（共享宿主写入预检与 `skill:admission` 记录构造）
+- 新增：`packages/cli/src/skill-admission-audit.ts`（只读 ledger 聚合与 `skillAdmissions` 报告构造；不触碰既有 `skill-audit.ts`）
+- 修改：[team-validate.ts](../packages/cli/src/team-validate.ts)（新原因码映射、豁免不误报 error、既有 `skillTrust` 输出）
+- 修改：[commands-export.ts](../packages/cli/src/commands-export.ts)（复用共享预检/记录构造，保持清理与退出码 3）
+- 修改：[export-pack.ts](../packages/cli/src/export-pack.ts)（`--pack` 预检、`skillTrust` 输出、适用时 ledger 事件）
+- 修改：自动导出侧 `add.ts`、`proposal-apply.ts`、`commands-reflect.ts`（宿主写入前预检与拒绝状态，不绕过）
+- 修改：[cli.ts](../packages/cli/src/cli.ts)、[cli-flags.ts](../packages/cli/src/cli-flags.ts)（`--skill-admissions` 布尔解析、owner 校验、help 文本；命令面不变）
+- 修改：[report.ts](../packages/cli/src/report.ts)、`report-format.ts`、`report-html.ts`（`skillAdmissions` JSON/文本/HTML 区块）
 - 修改：[json-contract.mjs](../packages/cli/test/json-contract.mjs)（`report --skill-admissions`、`export --pack` 的 `skillTrust`、新增嵌套 probe；既有报告契约不变）
 - 修改/新增测试：`packages/cli/test/spec-16-stage2-governance.mjs`、`spec-06-team-policy.mjs`、`spec-08-team-ci-validate.mjs`、`spec-15-skill-trust-report.mjs`、`security-malicious-skills.mjs`、`report.mjs`、`json-contract.mjs`、`rfc-guards.mjs` 等
 - 文档同步：[README.md](./README.md)、[SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)（策略字段表若需同步）、[team-git-repo.zh-CN.md](./team-git-repo.zh-CN.md)、[pilot-feedback-template.zh-CN.md](./pilot-feedback-template.zh-CN.md)、[team-repo-pr-gate.yml](./templates/team-repo-pr-gate.yml)、中英文 README 的 `report` / 团队策略 / CI 说明
@@ -552,7 +552,7 @@ nebis ops report --skill-admissions [--json]
 - 非法 fail-closed：未知 `policy.skills` 字段；非法技能名/非数组/超限；`deniedPublicKeys` 非 PEM；`exemptions` 缺字段/未知字段/非法日期（含 `2026-02-31`）/`expiresAt < approvedAt`/控件字符/重复 `(skill, code)`；豁免码为 `secret`、`local-path`、`signature-invalid`、`skill-digest-mismatch` 等非可豁免码 → `manifest-policy` 问题且清单不可用（doctor/validate/export 全部 fail-closed）。
 - 继承：父级 `allowedSkills` + 子级试图加入新技能 → 交集不放宽；父级/子级 `deniedSkills` 并集；父级/子级 `trustedPublicKeys` 交集 + `deniedPublicKeys` 并集 + 重叠时拒绝优先；父级 `staticFindings: block` + 子级新增豁免不能放宽；父级/子级 `exemptions` 交集且同键元数据不一致时丢弃并记录 `resolved`；`detectPolicyConflicts` 记录 `resolved` 且既有 `slugPrefix`/`verification` 冲突仍 fail-closed。
 
-### 7.2 诊断与准入（`skill-trust.mjs`、`doctor --skills`）
+### 7.2 诊断与准入（`skill-trust.ts`、`doctor --skills`）
 
 - 白/黑名单：名单内技能 `admitted`；白名单外 `skill-not-allowed` / `denied`；黑名单命中 `skill-denylisted` / `denied`；`revoked` 仍 `excluded` 且不被名单改写；本地 scope `policy: not-applicable`。
 - 签名者黑名单：仅 `deniedPublicKeys` 签发 → `releaseSignature: failed`、原因 `signature-denied`、`admission: denied`；同时在同一公钥在 `trustedPublicKeys` 与 `deniedPublicKeys` → 仍拒绝；受信且未被拒绝 → `verified`；`keyId` 篡改/缺失不改变结论；`requireSignature` 关闭时 `not-required`。

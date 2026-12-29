@@ -19,9 +19,9 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { correctionCategory, isStrictCorrection, looksLikeCorrection, translateHook } from '../src/hook.mjs'
-import { isLearnable, summarize } from '../src/record.mjs'
-import { classify } from '../src/risk.mjs'
+import { correctionCategory, isStrictCorrection, looksLikeCorrection, translateHook } from '../dist/hook.js'
+import { isLearnable, summarize } from '../dist/record.js'
+import { classify } from '../dist/risk.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

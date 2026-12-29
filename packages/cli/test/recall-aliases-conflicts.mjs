@@ -13,8 +13,8 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { callMcpTool } from '../src/mcp.mjs'
-import { memoryHash } from '../src/store.mjs'
+import { callMcpTool } from '../dist/mcp.js'
+import { memoryHash } from '../dist/store.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

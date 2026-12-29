@@ -5,10 +5,10 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { translateHook } from '../src/hook.mjs'
-import { normalize } from '../src/record.mjs'
-import { buildTasks } from '../src/tasks.mjs'
-import { sha256 } from '../src/util.mjs'
+import { translateHook } from '../dist/hook.js'
+import { normalize } from '../dist/record.js'
+import { buildTasks } from '../dist/tasks.js'
+import { sha256 } from '../dist/util.js'
 
 const bin = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 

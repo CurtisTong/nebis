@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { apply, correctionCategory as dshCategory, createSkillReads, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/index.js'
+import { apply, correctionCategory as dshCategory, createSkillReads, looksLikeCorrection as dshCorrection, summarizeTurn } from '../../dsh/dist/index.js'
 import nebisPlugin from '../../opencode/nebis.js'
 
 // The plugin exports exactly one plugin object — opencode 1.x called every
@@ -18,8 +18,8 @@ import nebisPlugin from '../../opencode/nebis.js'
 // from starting at all. They hang off the default export instead.
 const { correctionCategory: opencodeCategory, isToolFailure, looksLikeCorrection: opencodeCorrection, summarize } =
   nebisPlugin.detectors
-import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../src/hook.mjs'
-import { normalize } from '../src/record.mjs'
+import { correctionCategory as kernelCategory, looksLikeCorrection as kernelCorrection } from '../dist/hook.js'
+import { normalize } from '../dist/record.js'
 
 let passed = 0
 let failed = 0

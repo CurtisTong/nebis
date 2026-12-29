@@ -51,6 +51,15 @@ jobs:
           node-version: 24
           registry-url: https://registry.npmjs.org
 
+      - name: install workspace dependencies
+        run: npm ci
+
+      - name: build TypeScript and client bundle
+        run: npm run build
+
+      - name: typecheck
+        run: npm run typecheck
+
       - name: the toolchain can do OIDC
         # 过旧的 npm 和缺少 Trusted Publisher 会报相同的认证错误。
         run: |

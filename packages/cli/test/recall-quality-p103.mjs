@@ -17,8 +17,8 @@ import {
   evaluateApplicationNotes,
   matchGlob,
   scoreHybridDocuments,
-} from '../src/recall-hybrid.mjs'
-import { memoryHash } from '../src/store.mjs'
+} from '../dist/recall-hybrid.js'
+import { memoryHash } from '../dist/store.js'
 
 const BIN = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 

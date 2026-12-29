@@ -203,7 +203,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 - 使用 `nebis knowledge inspect` 与 `nebis knowledge govern`（支持 `--action`/`--id`/`--reason` 参数或 JSON stdin；先预览，再用 `reviewToken` + `--write` 确认）修订、合并、降权、暂停、恢复或归档过期/衰减知识版本。
 - **重复/冲突/过期统一维护建议**：`nebis knowledge --json` 的 `governance.items[]` 给出重复（按 `claimKey` 归一，近似重复复用召回相似度阈值）、冲突与过期建议；可合并的记忆重复带可直接预览的 `nextCommand`（近似重复使用 `--text="<merged-body>"` 模板），多目标冲突逐条给出 `commands[]`，被暂停/降权或仅涉及技能的重复保持 `inspect` 只读复核。可合并重复同时以 `action: "merge-duplicate"` 进入 `priority`/`today`（`priority` 仍最多 3 条），`knowledge` 文本列出重复/冲突/过期建议与命令。不会自动修改知识：预览返回 `reviewToken`，`--write` 必须携带，动作记录在 `governance.history` / `audit.governance.memory`；`conflicts`/`stale` 输出结构不变。
-- 运行 `nebis audit --rollback` 可显式回滚过期条目。
+- 运行 `nebis audit --rollback [--reason <原因>]` 可显式回滚过期条目（可选附加审计原因）。
 - 将 nebis 嵌入团队级 AI Coding Platform 作为 Knowledge Governance 子系统（Git+CI 门禁、MCP/宿主分发与数据消费契约）见 [AI Coding Platform 集成契约 v1](docs/platform-integration.zh-CN.md)。
 - 历史评测/BI 命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。
 
@@ -263,7 +263,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 ### 实际验证状态
 
-`·` 表示本地未实测，不代表不可用。验证状态由 `packages/cli/src/adapters.mjs`（数据源 `adapters-catalog.mjs`）维护并由测试校验：
+`·` 表示本地未实测，不代表不可用。验证状态由 `packages/cli/src/adapters.ts`（数据源 `adapters-catalog.ts`）维护并由测试校验：
 
 | 工具 | 结构 | 运行时 | 事件 | 端到端 | 验证环境 |
 |---|:--:|:--:|:--:|:--:|---|
@@ -282,7 +282,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 集中的[版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md)覆盖各包版本、宿主组合与 Node.js 基线，并由 `packages/cli/test/version-compatibility.mjs` 对照 `package.json`、`package-lock.json` 与适配器元数据自动校验：
 
-- **核心绑定（lockstep）**：`@nebis/cli` 与 `@nebis/nebis` 保持同一精确版本（`0.6.8`）；`@nebis/nebis` 精确依赖该版本的 `@nebis/cli`。
+- **核心绑定（lockstep）**：`@nebis/cli` 与 `@nebis/nebis` 保持同一精确版本（`0.6.9`）；`@nebis/nebis` 精确依赖该版本的 `@nebis/cli`。
 - **外围独立 SemVer**：`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry` 与 `@nebis/provider-gbrain` 独立发布；版本号与 CLI 不同属于正常，不是不匹配。
 - **Node.js**：全部工作区包声明 `>=20`；CI 测试 Node `20` 与 `22`，发布任务使用 Node `24`。Node `<20` 明确不支持。
 - **正式支持宿主组合**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4`，均于 `2026-12-27` 使用本地回环模型桩对当前源码完成验证。这些精确版本是已验证记录，不代表未测试版本自动成立；预览与已验证辅助宿主仍按[宿主验证记录](docs/testing/product-validation.zh-CN.md)标注。
@@ -342,7 +342,7 @@ nebis remote provider doctor
 | `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |
 | `NEBIS_SCOPE` | 未传 `--scope` 时的默认 MCP 存储作用域（`project` 或 `user`）；显式参数优先，WorkBuddy 兜底为 `user` |
 
-适配器元数据来自 `adapters.mjs` 与发现的 `nebis-adapter.json` 清单。清单可声明 `capabilities`、`protectedPaths`、`exportTargets: { project, user }`（只能是项目根目录 / home 之下的相对路径段；含 `..`、绝对路径或段内分隔符的目标会被忽略）与 `translator`（`claude`、`zcode` 或 `generic`；缺失或未知值按 `generic`）。
+适配器元数据来自 `adapters.ts` 与发现的 `nebis-adapter.json` 清单。清单可声明 `capabilities`、`protectedPaths`、`exportTargets: { project, user }`（只能是项目根目录 / home 之下的相对路径段；含 `..`、绝对路径或段内分隔符的目标会被忽略）与 `translator`（`claude`、`zcode` 或 `generic`；缺失或未知值按 `generic`）。
 
 ## 内核保证什么
 
@@ -533,13 +533,13 @@ nebis remote provider doctor
 
 | 包名 | 当前版本 | 职责 |
 |---|---|---|
-| `@nebis/nebis` | `0.6.8` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
-| `@nebis/cli` | `0.6.8` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
+| `@nebis/nebis` | `0.6.9` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
+| `@nebis/cli` | `0.6.9` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
 | `@nebis/skill` | `0.6.7` | 面向 Agent Skills 生态的 `nebis` 技能 |
-| `@nebis/dsh` | `0.6.5` | DeepSeek Harness Cordis 插件 |
+| `@nebis/dsh` | `0.6.6` | DeepSeek Harness Cordis 插件 |
 | `@nebis/opencode` | `0.6.3` | opencode 插件 |
-| `@nebis/registry` | `0.6.5` | 离线团队知识分发与聚合工具 |
-| `@nebis/provider-gbrain` | `0.6.5` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
+| `@nebis/registry` | `0.6.6` | 离线团队知识分发与聚合工具 |
+| `@nebis/provider-gbrain` | `0.6.6` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
 
 ## 发布
 
@@ -551,7 +551,7 @@ nebis remote provider doctor
 
 ## 开发
 
-需要 Node.js ≥ 20。在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证当前源码（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `client-parts/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。离线效果基准跑 `npm run eval:offline`，离线回归底线门禁跑 `npm run eval:gate`，汇总质量报告跑 `npm run quality`。修改 `client-parts/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
+需要 Node.js ≥ 20。先运行 `npm ci && npm run build`；在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证构建后的 `dist/` 产物（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`（含构建前置）。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `src/client/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。类型检查跑 `npm run typecheck`，离线效果基准跑 `npm run eval:offline`，离线回归底线门禁跑 `npm run eval:gate`，汇总质量报告跑 `npm run quality`。修改 `src/client/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
 
 ## 许可
 

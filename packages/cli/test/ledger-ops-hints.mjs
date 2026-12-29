@@ -10,8 +10,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { errorCodeFor } from '../src/cli-core.mjs'
-import { beginStoreTx, initScope, layout } from '../src/store.mjs'
+import { errorCodeFor } from '../dist/cli-core.js'
+import { beginStoreTx, initScope, layout } from '../dist/store.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 

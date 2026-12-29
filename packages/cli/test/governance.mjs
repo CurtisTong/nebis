@@ -5,10 +5,10 @@ import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { environmentReader } from '../../dsh/index.js'
-import { createShortcuts } from '../../dsh/shortcuts.js'
-import { governanceReview } from '../src/governance.mjs'
-import { memoryHash } from '../src/store.mjs'
+import { environmentReader } from '../../dsh/dist/index.js'
+import { createShortcuts } from '../../dsh/dist/shortcuts.js'
+import { governanceReview } from '../dist/governance.js'
+import { memoryHash } from '../dist/store.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 function sandbox(t) {

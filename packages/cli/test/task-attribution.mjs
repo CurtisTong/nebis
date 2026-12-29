@@ -3,12 +3,13 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { observeTask, taskDirectory, taskFile, turnDigest } from '../src/boundaries.mjs'
-import { appendExposure, buildEffects, exposureKey } from '../src/exposure.mjs'
-import { normalize } from '../src/record.mjs'
-import { appendQueue, appendUsage } from '../src/store.mjs'
-import { buildTasks } from '../src/tasks.mjs'
-import { appendJsonl } from '../src/util.mjs'
+import { observeTask, taskDirectory, taskFile, turnDigest } from '../dist/boundaries.js'
+import { appendExposure, buildEffects, exposureKey } from '../dist/exposure.js'
+import { normalize } from '../dist/record.js'
+import { appendQueue, appendUsage } from '../dist/store.js'
+import { buildTasks } from '../dist/tasks.js'
+import { reworkOf, summarize as summarizeTasks, wallDurationMs } from '../dist/task-summary.js'
+import { appendJsonl } from '../dist/util.js'
 
 const now = Date.now() - 1000
 const iso = (delta) => new Date(now + delta).toISOString()
@@ -310,4 +311,117 @@ test('任务边界不设宿主白名单：形状合法的第三方工具 id（�
   const found = report.find((entry) => entry.id === a.id)
   assert.ok(found, 'the boundary row is readable again')
   assert.equal(found.corrected, true, 'queue events for dotted third-party tool ids attach to the task')
+})
+
+test('task-summary: 基于事件时间戳的自动壁钟耗时与一等返工率统计', (t) => {
+  // 1. 纯函数边界测试：wallDurationMs / reworkOf / summarize
+  assert.equal(wallDurationMs({ durationMs: 1250 }), 1250)
+  assert.equal(
+    wallDurationMs({ startedAt: '2026-12-20T10:00:00.000Z', endedAt: '2026-12-20T10:00:12.500Z' }),
+    12500,
+  )
+  assert.equal(
+    wallDurationMs({
+      startedAt: '2026-12-20T10:00:00.000Z',
+      events: [{ ts: '2026-12-20T10:00:05.000Z' }, { ts: '2026-12-20T10:00:20.000Z' }],
+    }),
+    20000,
+  )
+  // 单点事件或倒流时间戳无法证明壁钟耗时，返回 null
+  assert.equal(wallDurationMs({ startedAt: '2026-12-20T10:00:00.000Z' }), null)
+  assert.equal(
+    wallDurationMs({ startedAt: '2026-12-20T10:00:10.000Z', endedAt: '2026-12-20T10:00:05.000Z' }),
+    null,
+  )
+
+  assert.equal(reworkOf({ corrected: true, firstPass: false }), true)
+  assert.equal(reworkOf({ corrected: false, firstPass: false }), true)
+  assert.equal(reworkOf({ corrected: false, firstPass: null }), false)
+  assert.equal(reworkOf({ corrected: null, firstPass: null }), null)
+
+  const summary = summarizeTasks([
+    {
+      startedAt: '2026-12-20T10:00:00.000Z',
+      endedAt: '2026-12-20T10:00:10.000Z',
+      corrected: false,
+      corrections: 0,
+      firstPass: true,
+      accepted: true,
+      failed: false,
+      outcome: 'success',
+      tokens: 100,
+      humanMinutes: null,
+      turns: 1,
+    },
+    {
+      startedAt: '2026-12-20T10:01:00.000Z',
+      events: [{ ts: '2026-12-20T10:01:30.000Z' }],
+      corrected: true,
+      corrections: 2,
+      firstPass: false,
+      accepted: true,
+      failed: false,
+      outcome: 'success',
+      tokens: 200,
+      humanMinutes: null,
+      turns: 3,
+    },
+    {
+      startedAt: '2026-12-20T10:02:00.000Z',
+      corrected: null,
+      corrections: null,
+      firstPass: null,
+      accepted: null,
+      failed: false,
+      outcome: 'unknown',
+      tokens: null,
+      humanMinutes: null,
+      turns: null,
+    },
+  ])
+  assert.deepEqual(summary.wallTime, {
+    known: 2,
+    unknown: 1,
+    coverage: 0.6667,
+    totalMs: 40000,
+    averageMs: 20000,
+    medianMs: 20000,
+  })
+  assert.deepEqual(summary.rework, {
+    known: 2,
+    reworked: 1,
+    clean: 1,
+    unknown: 1,
+    coverage: 0.6667,
+    rate: 0.5,
+    totalCorrections: 2,
+    averageCorrections: 1,
+  })
+
+  // 2. 端到端通过 buildTasks 自动推算 endedAt、durationMs、wallTime 与 rework
+  const { cwd, prompt, event } = sandbox(t)
+  const taskA = prompt(-10000, '实现导出接口', 'A')
+  event(-4000, { taskId: taskA.id, outcome: 'success', signals: [] })
+  const taskB = prompt(-3000, '修复登录校验', 'B')
+  event(-1000, { taskId: taskB.id, outcome: 'partial', signals: [correction] })
+  // 单点任务（仅有 prompt 无后续事件），壁钟耗时应保持未知
+  prompt(-500, '只提了一句尚未结束', 'C')
+
+  const built = buildTasks('project', cwd, { now })
+  const builtA = built.tasks.find((row) => row.id === taskA.id)
+  const builtB = built.tasks.find((row) => row.id === taskB.id)
+  const builtC = built.tasks.find((row) => row.id !== taskA.id && row.id !== taskB.id)
+  assert.equal(builtA.durationMs, 6000)
+  assert.equal(builtB.durationMs, 2000)
+  assert.equal(builtC.endedAt, null)
+  assert.equal(builtC.durationMs, null)
+  assert.equal(built.summary.wallTime.known, 2)
+  assert.equal(built.summary.wallTime.unknown, 1)
+  assert.equal(built.summary.wallTime.totalMs, 8000)
+  assert.equal(built.summary.wallTime.averageMs, 4000)
+  assert.equal(built.summary.wallTime.medianMs, 4000)
+  assert.equal(built.summary.rework.known, 3)
+  assert.equal(built.summary.rework.reworked, 1)
+  assert.equal(built.summary.rework.clean, 2)
+  assert.equal(built.summary.rework.rate, 0.3333)
 })

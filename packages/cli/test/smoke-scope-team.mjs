@@ -10,10 +10,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { correctionCategory, looksLikeCorrection, translateHook } from '../src/hook.mjs'
-import { getAdapter } from '../src/adapters.mjs'
+import { correctionCategory, looksLikeCorrection, translateHook } from '../dist/hook.js'
+import { getAdapter } from '../dist/adapters.js'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
-import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
+import { DEFAULTS, passesGate, validateBudget } from '../dist/risk.js'
 import {
   MAX_CLAIM_CHARS,
   MAX_MEMORY_ENTRIES,
@@ -23,13 +23,13 @@ import {
   planExport,
   selectTargets,
   skillTargets,
-} from '../src/export.mjs'
-import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
-import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
-import { applyPlan } from '../src/wire.mjs'
-import { combinedSigma } from '../src/replay.mjs'
-import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../src/replay.mjs'
-import { confidenceOf, lifecycleOf, lifecycleSummary } from '../src/lifecycle.mjs'
+} from '../dist/export.js'
+import { planExport as planExportForRace, applyExport as applyExportForRace } from '../dist/export.js'
+import { acquireFileLock, writeJsonAtomic } from '../dist/util.js'
+import { applyPlan } from '../dist/wire.js'
+import { combinedSigma } from '../dist/replay.js'
+import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../dist/replay.js'
+import { confidenceOf, lifecycleOf, lifecycleSummary } from '../dist/lifecycle.js'
 
 import {
   BIN, REPO, sandbox, work, run, runAny, observe, wireQuote, check, checkAsync, runAsync, runAnyAsync, rec, finish,
@@ -2173,7 +2173,7 @@ check('replay runs its command through a shell that exists on this platform', ()
     throw new Error(`a run failed to execute: ${JSON.stringify(out.baseline.results)}`)
   }
 
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'replay.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'replay.ts'), 'utf8')
   if (/spawnSync\('\/bin\/sh'/.test(source)) throw new Error("the shell path is hard-coded to '/bin/sh'")
   if (!/process\.platform === 'win32'/.test(source)) throw new Error('no Windows branch for the shell')
 })
@@ -2284,7 +2284,7 @@ check('an atomic write leaves no temp file behind', () => {
 })
 
 check('export uses a link type the platform can actually create', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export.ts'), 'utf8')
   // A directory symlink on Windows needs Developer Mode or elevation, which
   // would make `export` unusable there; a junction needs neither but needs an
   // absolute target.
@@ -2326,7 +2326,7 @@ check('a hook command survives a path the shell would expand', () => {
     scripts.push(file)
   }
 
-  const wire = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.mjs'), 'utf8')
+  const wire = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'wire.ts'), 'utf8')
   if (!/[^\\]\$|backtick/.test(wire) && !/quoteCommand/.test(wire)) throw new Error('quoteCommand is gone')
 
   // Round-trip each path through the real shell: the old quoting left `$` and
@@ -2380,7 +2380,7 @@ check('a redirect is recognised even when lstat calls it a directory', () => {
   // `isSymbolicLink()` is not enough on Windows: whether a directory junction is
   // reported as a symlink has varied, and if it is reported as a directory then
   // nebis calls its own link a conflict and refuses to remove it.
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export-primitives.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'export-primitives.ts'), 'utf8')
   if (!/function isLink\(/.test(source)) throw new Error('no redirect-aware check')
   if (!/realOrSelf\(dest\) !== directPath\(dest\)/.test(source)) {
     throw new Error('the redirect check must resolve the parent without following the last component')

@@ -13,10 +13,10 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { callMcpTool } from '../src/mcp.mjs'
-import { eligibilityOf, readPolicy } from '../src/publish.mjs'
-import { ambiguousApprovalClaim, classify, hasRuleBypassText, RiskError, secondControlLayer } from '../src/risk.mjs'
-import { findSecrets, scanProposalSecrets } from '../src/secrets.mjs'
+import { callMcpTool } from '../dist/mcp.js'
+import { eligibilityOf, readPolicy } from '../dist/publish.js'
+import { ambiguousApprovalClaim, classify, hasRuleBypassText, RiskError, secondControlLayer } from '../dist/risk.js'
+import { findSecrets, scanProposalSecrets } from '../dist/secrets.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

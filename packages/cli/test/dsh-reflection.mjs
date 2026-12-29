@@ -4,10 +4,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { summarizeTurn } from '../../dsh/index.js'
-import { createReflector } from '../../dsh/reflection.js'
-import { confidenceWordOf } from '../src/lifecycle.mjs'
-import { assertProposalShape } from '../src/validate.mjs'
+import { summarizeTurn } from '../../dsh/dist/index.js'
+import { createReflector } from '../../dsh/dist/reflection.js'
+import { confidenceWordOf } from '../dist/lifecycle.js'
+import { assertProposalShape } from '../dist/validate.js'
 
 const stop = { type: 'finish', reason: { kind: 'stop' } }
 const delta = (text) => ({ type: 'text-delta', index: 1, text })

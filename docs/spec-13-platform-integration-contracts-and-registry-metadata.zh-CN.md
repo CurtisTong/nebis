@@ -49,7 +49,7 @@
 
 ### 3.1 三大集成面 v1 稳定契约
 
-所有 JSON 成功响应输出到 stdout；失败时若请求 `--json`（或 MCP 工具调用）输出统一错误信封 `{ "error": "<message>", "code": <number> }`，退出码与 `code` 一致。通用退出码沿用 `cli-core.mjs EXIT_CODES`：
+所有 JSON 成功响应输出到 stdout；失败时若请求 `--json`（或 MCP 工具调用）输出统一错误信封 `{ "error": "<message>", "code": <number> }`，退出码与 `code` 一致。通用退出码沿用 `cli-core.ts EXIT_CODES`：
 
 | 退出码 | 名称 | 语义 |
 | :---: | --- | --- |
@@ -159,7 +159,7 @@
 
 - 新增 `packages/cli/test/platform-contracts.mjs`（加入根 `package.json` 的 `npm test` 命令），使用临时目录与隔离 `HOME`/env，至少覆盖：
   1. **Git+CI**：构造合规团队仓库与含违规策略/页面的仓库，断言 `policy-hash --json`、`validate --json` 字段类型、`errors[].code/file/detail`、退出码 `0`/`1`/`2`，无效参数时 `{error, code}` 信封；
-  2. **MCP/宿主**：直接导入 `mcp.mjs`（或通过 stdio JSON-RPC）断言 `initialize` 协议协商、`tools/list` 恰为 `recall`/`capture`/`list_assets` 且 schema 关键属性（`when`/`notWhen`/`tags`/`aliases`/`validUntil`/`write`）存在；`recall` 与 `list_assets` 调用前后存储文件字节完全不变（只读）；`capture` 默认不落盘、`write: true` 进入 pending 且未合并；未知工具/缺参数返回 `isError: true`；`export --json` 顶层字段校验；
+  2. **MCP/宿主**：直接导入 `mcp.ts`（或通过 stdio JSON-RPC）断言 `initialize` 协议协商、`tools/list` 恰为 `recall`/`capture`/`list_assets` 且 schema 关键属性（`when`/`notWhen`/`tags`/`aliases`/`validUntil`/`write`）存在；`recall` 与 `list_assets` 调用前后存储文件字节完全不变（只读）；`capture` 默认不落盘、`write: true` 进入 pending 且未合并；未知工具/缺参数返回 `isError: true`；`export --json` 顶层字段校验；
   3. **数据消费**：在隔离仓库执行 `knowledge`、`health`、`conflicts`、`audit`、`benchmarks/run-all.mjs --json`，断言顶层字段及类型（含 SPEC-10 `versions[].decay`、`audit.governance`、SPEC-12 `schema: 1` / `projects` / `baselineDiff`）；`nebis-registry status --json` 校验 `owner` 透传与 `--from` 收据聚合 `consumers` 字段；
   4. **文档守卫**：检查 `docs/platform-integration.zh-CN.md` 存在、包含三条契约名与退出码表、且不含常见内部域名/路径模式（沿用 disclose 检查思路）与死链。
 - 扩展 `packages/registry/test/registry.mjs` / `governance.mjs`：`--owner` 写入/保留/非法值、`status --from` 与 `feedback` 的 `skillConsumers` 聚合、收据冲突拒绝、`schema: 1` 向后兼容（旧 manifest 无 owner/consumers 仍可 verify/status）。
@@ -171,9 +171,9 @@
 - 新增 `docs/platform-integration.zh-CN.md`：三大集成面 v1 契约规范与脱敏对接示例。
 - [docs/README.md](./README.md)：索引补充 `platform-integration.zh-CN.md`。
 - 新增 `packages/cli/test/platform-contracts.mjs`：端到端契约守卫测试，并登记到根 `package.json` `test` 脚本。
-- [packages/registry/src/store.mjs](../packages/registry/src/store.mjs)：元数据读取补充 `owner` 等字段的 schema 兼容（若需要）。
+- [packages/registry/src/store.ts](../packages/registry/src/store.ts)：元数据读取补充 `owner` 等字段的 schema 兼容（若需要）。
 - [packages/registry/src/plan.mjs](../packages/registry/src/plan.mjs)：`buildManifest` / `previousGovernance` 保留与写出可选 `owner`，兼容 `schema: 1` 旧清单。
-- [packages/registry/src/cli.mjs](../packages/registry/src/cli.mjs)：解析 `--owner <skill=owner>`（`plan`/`publish`）与 `status --from <receipts>`，输出 `owner` 与 `consumers`，校验失败退出码 `2`/`3`。
+- [packages/registry/src/cli.ts](../packages/registry/src/cli.ts)：解析 `--owner <skill=owner>`（`plan`/`publish`）与 `status --from <receipts>`，输出 `owner` 与 `consumers`，校验失败退出码 `2`/`3`。
 - [packages/registry/src/governance.mjs](../packages/registry/src/governance.mjs)：导出技能级 `skillConsumers(release, receipts)` 聚合函数并在 `feedback` / `status` 复用。
 - [packages/registry/README.md](../packages/registry/README.md) & [packages/registry/README.zh-CN.md](../packages/registry/README.zh-CN.md)：补充 `owner`、`status --from` 与 `skillConsumers` 说明。
 - [packages/cli/test/json-contract.mjs](../packages/cli/test/json-contract.mjs)：同步 SPEC-10/12 新增字段（如尚未登记）。

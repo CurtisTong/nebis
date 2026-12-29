@@ -515,3 +515,73 @@ test('P1-02: plan, guides, README and docs index record the lifecycle closure an
   }
   assert.ok(readJson('package.json').scripts.test.includes('packages/cli/test/knowledge-lifecycle.mjs'))
 })
+
+test('audit --rollback forwards --reason to proposal rollbacks and standalone memory retirements', (t) => {
+  const fx = fixture(t)
+  fx.init()
+
+  // Without --rollback, --reason must be rejected by flag validation.
+  const withoutRollback = fx.run(['audit', '--reason', 'should-fail', '--json'], { status: 2 })
+  assert.match(withoutRollback.stderr, /--reason is only for proposal, audit --rollback or knowledge govern/)
+
+  // Create one merged proposal and one standalone memory entry, then age both past T+7.
+  fx.record({ session: 'audit-reason-s1' })
+  const day = dayStamp()
+  const proposalId = `p-${day}-701`
+  const file = fx.writeProposal('audit-reason-proposal.json', {
+    id: proposalId,
+    scope: 'memory',
+    action: 'add',
+    target: 'memory.jsonl',
+    confidence: 'high',
+    claim: 'Always check audit reason propagation.',
+    evidence: [{ session: 'audit-reason-s1', step: 1, signal: 'S1' }],
+  })
+  fx.json(['propose', '--file', file, '--json'])
+  fx.json(['proposal', 'accept', proposalId, '--json'])
+
+  const mergedPath = path.join(fx.store, 'proposals/merged', `${proposalId}.json`)
+  const merged = JSON.parse(fs.readFileSync(mergedPath, 'utf8'))
+  const oldTs = new Date(Date.now() - 10 * 86400000).toISOString()
+  merged.appliedAt = oldTs
+  fs.writeFileSync(mergedPath, JSON.stringify(merged))
+
+  const standaloneId = 'm-audit-reason-standalone'
+  const memoryPath = path.join(fx.store, 'memory.jsonl')
+  fs.appendFileSync(
+    memoryPath,
+    `${JSON.stringify({
+      id: standaloneId,
+      ts: oldTs,
+      status: 'merged',
+      claim: 'Standalone rule retired with custom audit reason.',
+      confidence: 'high',
+      source: 'human',
+    })}\n`,
+  )
+
+  const customReason = 'quarterly-cleanup: unused after 10d'
+  const result = fx.json(['audit', '--rollback', '--reason', customReason, '--json'])
+  assert.equal(result.rows.find((row) => row.id === proposalId)?.rolledBack, true)
+  assert.equal(result.rows.find((row) => row.id === standaloneId)?.retired, true)
+
+  const rolledBackProposal = JSON.parse(
+    fs.readFileSync(path.join(fx.store, 'proposals/rolled_back', `${proposalId}.json`), 'utf8'),
+  )
+  assert.equal(rolledBackProposal.reason, customReason)
+
+  const memoryRows = fs.readFileSync(memoryPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line))
+  const retiredStandalone = memoryRows.find((row) => row.id === standaloneId)
+  assert.equal(retiredStandalone?.status, 'retired')
+  assert.equal(retiredStandalone?.retiredReason, customReason)
+
+  const events = fx.ledgerEvents()
+  assert.ok(
+    events.some((event) => event.event === 'proposal:rolled_back' && event.id === proposalId && event.reason === customReason),
+    'ledger proposal:rolled_back must record the --reason passed to audit --rollback',
+  )
+  assert.ok(
+    events.some((event) => event.event === 'memory:retire' && event.id === standaloneId && event.reason === customReason),
+    'ledger memory:retire must record the --reason passed to audit --rollback',
+  )
+})

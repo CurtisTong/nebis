@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | TEAM-MULTI-GOVERNANCE-2026-12-28 |
 | **状态** | Active（P1-06 文档与样例仓库演练完成；真实多团队试点反馈尚未收集） |
-| **适用版本** | CLI 0.6.8 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.6.9 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **样例演练** | `node scripts/verify-team-governance.mjs --json`（2026-12-28，27 步全部通过） |
 | **相关文档** | [团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md) · [SPEC-06 团队清单与策略](./spec-06-team-manifest-and-policy.zh-CN.md) · [SPEC-07 发布与技能门禁](./spec-07-team-publish-and-skill-gates.zh-CN.md) · [SPEC-08 CI 校验](./spec-08-team-repo-ci-validation.zh-CN.md) · [SPEC-15 逐技能信任报告](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16 企业内化治理](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [SPEC-17 整包完整性与审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) · [P1 任务拆解](./plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 

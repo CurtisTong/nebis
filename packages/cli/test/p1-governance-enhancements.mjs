@@ -12,8 +12,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createHybridRecallProvider, resolveRecallProvider } from '../src/recall-hybrid.mjs'
-import { generateSigningKeyPair, signRelease, verifyReleaseSignature } from '../../registry/src/sign.mjs'
+import { createHybridRecallProvider, resolveRecallProvider } from '../dist/recall-hybrid.js'
+import { generateSigningKeyPair, signRelease, verifyReleaseSignature } from '../../registry/dist/sign.js'
 import { buildReleaseManifest } from '../../../.github/scripts/release.mjs'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))

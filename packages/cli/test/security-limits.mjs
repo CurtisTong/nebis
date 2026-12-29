@@ -12,7 +12,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { isStrictCorrection, looksLikeCorrection } from '../src/correction.mjs'
+import { isStrictCorrection, looksLikeCorrection } from '../dist/correction.js'
 import {
   FUTURE_TOLERANCE_MS,
   MAX_CLAIM_CHARS,
@@ -32,10 +32,10 @@ import {
   MAX_TRANSCRIPT_BYTES,
   TOOL_ID_PATTERN,
   isValidToolId,
-} from '../src/limits.mjs'
-import { normalize } from '../src/record.mjs'
-import { validTool } from '../src/task-log.mjs'
-import { sha256, shortSessionId } from '../src/util.mjs'
+} from '../dist/limits.js'
+import { normalize } from '../dist/record.js'
+import { validTool } from '../dist/task-log.js'
+import { sha256, shortSessionId } from '../dist/util.js'
 
 const srcDir = fileURLToPath(new URL('../src/', import.meta.url))
 const readSrc = (name) => fs.readFileSync(path.join(srcDir, name), 'utf8')
@@ -129,26 +129,26 @@ test('limits: correction detection rejects text over the shared 2000-char cap', 
 
 test('limits: untrusted-input modules import the shared leaf instead of local copies', () => {
   const expected = {
-    'hook.mjs': ['MAX_TRANSCRIPT_BYTES', 'MAX_SIGNAL_REFS', 'MAX_DETAIL_SNIPPET_CHARS', 'MAX_REF_SNIPPET_CHARS'],
-    'import.mjs': ['MAX_IMPORT_BYTES', 'MAX_IMPORT_ITEMS', 'MAX_CLAIM_CHARS', 'MAX_REF_CHARS', 'MAX_SESSION_ID_LENGTH', 'TOOL_ID_PATTERN'],
-    'record.mjs': ['MAX_SIGNAL_NAME_LENGTH', 'MAX_SIGNAL_REFS', 'MAX_REF_LENGTH', 'MAX_TOOL_NAME_LENGTH', 'FUTURE_TOLERANCE_MS'],
-    'task-log.mjs': ['isValidToolId'],
-    'exposure-key.mjs': ['isValidToolId'],
-    'correction.mjs': ['MAX_CORRECTION_CHARS'],
-    'util.mjs': ['MAX_SESSION_ID_LENGTH'],
+    'hook.ts': ['MAX_TRANSCRIPT_BYTES', 'MAX_SIGNAL_REFS', 'MAX_DETAIL_SNIPPET_CHARS', 'MAX_REF_SNIPPET_CHARS'],
+    'import.ts': ['MAX_IMPORT_BYTES', 'MAX_IMPORT_ITEMS', 'MAX_CLAIM_CHARS', 'MAX_REF_CHARS', 'MAX_SESSION_ID_LENGTH', 'TOOL_ID_PATTERN'],
+    'record.ts': ['MAX_SIGNAL_NAME_LENGTH', 'MAX_SIGNAL_REFS', 'MAX_REF_LENGTH', 'MAX_TOOL_NAME_LENGTH', 'FUTURE_TOLERANCE_MS'],
+    'task-log.ts': ['isValidToolId'],
+    'exposure-key.ts': ['isValidToolId'],
+    'correction.ts': ['MAX_CORRECTION_CHARS'],
+    'util.ts': ['MAX_SESSION_ID_LENGTH'],
   }
   for (const [file, names] of Object.entries(expected)) {
     const source = readSrc(file)
-    assert.match(source, /from '\.\/limits\.mjs'/, `${file} imports limits.mjs`)
+    assert.match(source, /from '\.\/limits\.js'/, `${file} imports limits.js`)
     for (const name of names) assert.match(source, new RegExp(`\\b${name}\\b`), `${file} uses ${name}`)
   }
-  const hook = readSrc('hook.mjs')
+  const hook = readSrc('hook.ts')
   assert.doesNotMatch(hook, /const MAX_TRANSCRIPT_BYTES =/, 'hook no longer keeps a private transcript bound')
-  const importer = readSrc('import.mjs')
+  const importer = readSrc('import.ts')
   assert.doesNotMatch(importer, /const (?:MAX_IMPORT_BYTES|MAX_ITEMS|MAX_CLAIM|MAX_REF|SAFE_TOOL) =/, 'import no longer keeps private bounds')
-  const record = readSrc('record.mjs')
+  const record = readSrc('record.ts')
   assert.doesNotMatch(record, /const FUTURE_TOLERANCE_MS =/, 'record no longer keeps a private tolerance')
-  for (const file of ['task-log.mjs', 'exposure-key.mjs']) {
+  for (const file of ['task-log.ts', 'exposure-key.ts']) {
     assert.doesNotMatch(readSrc(file), /const toolId = \/\^/, `${file} no longer duplicates the tool id regex`)
   }
 })

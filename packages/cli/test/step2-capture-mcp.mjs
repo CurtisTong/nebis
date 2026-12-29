@@ -6,12 +6,12 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { translateHook } from '../src/hook.mjs'
-import { fingerprintsFor } from '../src/observations.mjs'
-import { parseImportInput } from '../src/import.mjs'
-import { callMcpTool, handleMcpMessage } from '../src/mcp.mjs'
-import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
-import { ValidationError, assertProposalShape, hasValidBeforeAfter } from '../src/validate.mjs'
+import { translateHook } from '../dist/hook.js'
+import { fingerprintsFor } from '../dist/observations.js'
+import { parseImportInput } from '../dist/import.js'
+import { callMcpTool, handleMcpMessage } from '../dist/mcp.js'
+import { checkConfigValues, classify, passesGate } from '../dist/risk.js'
+import { ValidationError, assertProposalShape, hasValidBeforeAfter } from '../dist/validate.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

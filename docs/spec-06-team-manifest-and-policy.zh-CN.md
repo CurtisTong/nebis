@@ -13,10 +13,10 @@
 
 ## 1. 背景与问题
 
-当前 [packages/cli/src/team.mjs](../packages/cli/src/team.mjs) 仅从 `nebis-team.json` 读取 `schema`、`id`、`name` 与 `skills` 状态（`published`/`deprecated`/`revoked`），不包含任何安全或发布策略。所有关键安全开关（`REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`AUTO_MERGE_MEMORY_ADD`、`PUBLISH_ALLOW_SKILLS`、`PUBLISH_DENY_PROJECTS`）均来自本机 `.nebis/config.json`，且存在三处短板：
+当前 [packages/cli/src/team.ts](../packages/cli/src/team.ts) 仅从 `nebis-team.json` 读取 `schema`、`id`、`name` 与 `skills` 状态（`published`/`deprecated`/`revoked`），不包含任何安全或发布策略。所有关键安全开关（`REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`AUTO_MERGE_MEMORY_ADD`、`PUBLISH_ALLOW_SKILLS`、`PUBLISH_DENY_PROJECTS`）均来自本机 `.nebis/config.json`，且存在三处短板：
 
 1. **普通成员可在本地关闭安全闸门**：在团队协作中修改本机 `config.json` 即可关闭容器隔离或开启自动合入；
-2. **`reflect-submit` 绕过配置**：[commands-reflect.mjs](../packages/cli/src/commands-reflect.mjs#L250) 中 `submission.auto` 直接覆盖 `config.AUTO_MERGE_MEMORY_ADD`；
+2. **`reflect-submit` 绕过配置**：[commands-reflect.ts](../packages/cli/src/commands-reflect.ts#L250) 中 `submission.auto` 直接覆盖 `config.AUTO_MERGE_MEMORY_ADD`；
 3. **目录入口不统一**：`NEBIS_TEAM_DIR` 指向团队仓库根，而 [remote-provider-dir.mjs](../packages/cli/examples/remote-provider-dir.mjs) 直接写 `NEBIS_REMOTE_DIR` 根目录，未适配 `<team-repo>/assets/` 单仓结构。
 
 ---
@@ -122,7 +122,7 @@
   - 若 `policy.skills` 声明 `verification`，`SKILL_VERIFICATION` 由团队策略覆盖；`requireDigest` / `requireMandatoryDigest` 映射为 `TEAM_REQUIRE_SKILL_DIGEST` / `TEAM_REQUIRE_MANDATORY_SKILL_DIGEST`；`policy.skills.trustedPublicKeys` 是 `requireSignature` 的唯一信任来源，本地环境变量或本地配置不得追加信任公钥。
   - 本地 `SKILL_VERIFICATION_RULES` 不可放宽团队规则：合并时团队规则排在本地规则之前（团队规则先命中），总数不超过 32 条。
 - 当 `teamState.teamMode === true && teamState.valid === false`：强制设置最严格值（`REPLAY_REQUIRE_ISOLATION: true`、`REPLAY_REQUIRE_IMAGE_DIGEST: true`、`AUTO_MERGE_MEMORY_ADD: false`、`PUBLISH_ENABLED: false`、`PUBLISH_ALLOW_SKILLS: false`），并附带 `teamPolicyInvalid: true` 标记供门禁明确报错。
-- **`reflect-submit` 拦截**：[commands-reflect.mjs](../packages/cli/src/commands-reflect.mjs) 的 `autoMergeMemoryAdds` 在团队模式下（`teamMode === true` 且 `effectiveConfig.AUTO_MERGE_MEMORY_ADD !== true`）强制 `enabled = false`，即使用户/插件传入 `submission.auto = true` 也必须跳过自动合入。
+- **`reflect-submit` 拦截**：[commands-reflect.ts](../packages/cli/src/commands-reflect.ts) 的 `autoMergeMemoryAdds` 在团队模式下（`teamMode === true` 且 `effectiveConfig.AUTO_MERGE_MEMORY_ADD !== true`）强制 `enabled = false`，即使用户/插件传入 `submission.auto = true` 也必须跳过自动合入。
 
 ### 3.5 规范化策略摘要（Canonical Policy Hash）
 
@@ -159,10 +159,10 @@
 
 ## 4. 涉及文件
 
-- [packages/cli/src/team.mjs](../packages/cli/src/team.mjs)（`readManifest` 扩展 `policy` 校验、`canonicalTeamPolicy`、`teamPolicyHash`、`resolveTeamMode`、`applyTeamPolicy`）
-- [packages/cli/src/cli-core.mjs](../packages/cli/src/cli-core.mjs)（`loadConfig` / `resolveContext` 接入团队模式与策略覆盖）
-- [packages/cli/src/commands-reflect.mjs](../packages/cli/src/commands-reflect.mjs)（`autoMergeMemoryAdds` 拦截 `submission.auto`）
-- [packages/cli/src/reflect-submit.mjs](../packages/cli/src/reflect-submit.mjs)（透传有效配置）
+- [packages/cli/src/team.ts](../packages/cli/src/team.ts)（`readManifest` 扩展 `policy` 校验、`canonicalTeamPolicy`、`teamPolicyHash`、`resolveTeamMode`、`applyTeamPolicy`）
+- [packages/cli/src/cli-core.ts](../packages/cli/src/cli-core.ts)（`loadConfig` / `resolveContext` 接入团队模式与策略覆盖）
+- [packages/cli/src/commands-reflect.ts](../packages/cli/src/commands-reflect.ts)（`autoMergeMemoryAdds` 拦截 `submission.auto`）
+- [packages/cli/src/reflect-submit.ts](../packages/cli/src/reflect-submit.ts)（透传有效配置）
 - [packages/cli/examples/remote-provider-dir.mjs](../packages/cli/examples/remote-provider-dir.mjs)（识别 `nebis-team.json` 自动读写 `assets/`）
 - `packages/cli/test/spec-06-team-policy.mjs`（新增单测）
 

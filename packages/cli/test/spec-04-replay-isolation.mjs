@@ -11,8 +11,8 @@ import {
   resolveExecutor,
   runReplay,
   validateReplayTask,
-} from '../src/replay.mjs'
-import { checkConfigValues, classify, passesGate } from '../src/risk.mjs'
+} from '../dist/replay.js'
+import { checkConfigValues, classify, passesGate } from '../dist/risk.js'
 
 delete process.env.NEBIS_REMOTE_DIR
 

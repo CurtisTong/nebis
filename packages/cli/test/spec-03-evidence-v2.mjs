@@ -6,8 +6,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { normalize } from '../src/record.mjs'
-import { assertProposalShape, ValidationError } from '../src/validate.mjs'
+import { normalize } from '../dist/record.js'
+import { assertProposalShape, ValidationError } from '../dist/validate.js'
 import nebisPlugin from '../../opencode/nebis.js'
 
 const { summarize } = nebisPlugin.detectors

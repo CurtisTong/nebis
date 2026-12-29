@@ -20,7 +20,7 @@ import path from 'node:path'
 import { spawn, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
-import { bodyHashOf, eligibilityOf, planItem, readPolicy, renderBody, replayEvidenceOf, titleOf } from '../src/publish.mjs'
+import { bodyHashOf, eligibilityOf, planItem, readPolicy, renderBody, replayEvidenceOf, titleOf } from '../dist/publish.js'
 
 const BIN = path.resolve(fileURLToPath(new URL('..', import.meta.url)), 'bin', 'nebis.mjs')
 

@@ -1,9 +1,7 @@
 /**
- * Phase 3 Knowledge Trust & Provenance Tests:
+ * Knowledge Provenance Tests:
  * - NEBIS-013: Record project provenance (trusted runtimeCwd vs untrusted payloadCwd,
  *   symlinks, subdirs, git worktrees, user-scope anti-spoofing, legacy compatibility)
- * - NEBIS-012: Signal lifecycle stages (Detected -> Observed -> Reviewed -> Corroborated -> Adopted)
- * - NEBIS-011: Evidence levels (E0-E4)
  */
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
@@ -13,16 +11,11 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import {
-  EVIDENCE_LEVELS,
-  SIGNAL_LIFECYCLE,
-  evidenceLevelOf,
-  normalize,
-  signalLifecycleOf,
-} from '../src/record.mjs'
-import { translateHook } from '../src/hook.mjs'
-import { initScope, readQueue } from '../src/store.mjs'
-import { today } from '../src/util.mjs'
+import * as recordModule from '../dist/record.js'
+const { normalize } = recordModule
+import { translateHook } from '../dist/hook.js'
+import { initScope, readQueue } from '../dist/store.js'
+import { today } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 
@@ -109,19 +102,8 @@ test('NEBIS-013: user-scope record tags project from trusted runtimeCwd (includi
   assert.equal(queued[0].payloadCwd, repoB)
 })
 
-test('NEBIS-012 & NEBIS-011: signal lifecycle and evidence levels E0-E4 classify accurately', () => {
-  assert.deepEqual(SIGNAL_LIFECYCLE, ['Detected', 'Observed', 'Reviewed', 'Corroborated', 'Adopted'])
-  assert.ok(EVIDENCE_LEVELS.E0 && EVIDENCE_LEVELS.E4)
-
-  assert.equal(signalLifecycleOf({ source: 'agent' }), 'Detected')
-  assert.equal(signalLifecycleOf({ id: 'obs-1', source: 'native-hook' }), 'Observed')
-  assert.equal(signalLifecycleOf({ id: 'obs-1', source: 'native-hook' }, { reviewed: true }), 'Reviewed')
-  assert.equal(signalLifecycleOf({ id: 'obs-1', source: 'native-hook' }, { corroboratedCount: 2 }), 'Corroborated')
-  assert.equal(signalLifecycleOf({ id: 'obs-1', source: 'native-hook' }, { adopted: true }), 'Adopted')
-
-  assert.equal(evidenceLevelOf({ evidence: [{ signal: 'S0' }] }), 'E0')
-  assert.equal(evidenceLevelOf({ evidence: [] }), 'E1')
-  assert.equal(evidenceLevelOf({ evidence: [{ session: 's1', signal: 'S2' }] }), 'E2')
-  assert.equal(evidenceLevelOf({ evidence: [{ session: 's1', signal: 'S2' }, { session: 's2', signal: 'S2' }] }), 'E3')
-  assert.equal(evidenceLevelOf({ evidence: [{ session: 's1', signal: 'S1' }] }, { replayVerified: true }), 'E4')
+test('record.mjs does not expose unreferenced E0-E4 or SIGNAL_LIFECYCLE orphan definitions', () => {
+  for (const orphan of ['EVIDENCE_LEVELS', 'SIGNAL_LIFECYCLE', 'evidenceLevelOf', 'signalLifecycleOf']) {
+    assert.equal(Object.hasOwn(recordModule, orphan), false, `orphan export ${orphan} should stay removed`)
+  }
 })

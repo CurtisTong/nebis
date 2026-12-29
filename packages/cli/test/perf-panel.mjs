@@ -5,7 +5,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { createPanel } from '../../dsh/panel.js'
+import { createPanel } from '../../dsh/dist/panel.js'
 
 const POLLS = 500
 const BUDGET_MS = 500

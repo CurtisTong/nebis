@@ -4,11 +4,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { prepareCorrectionProposal, resolveCorrectionVersion } from '../src/correction-proposal.mjs'
-import { projectDigest } from '../src/exposure.mjs'
-import { appendQueue, initScope, layout, listProposals, memoryHash, readMemory, readSkill, withStoreLock, writeProposal } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
-import { assertProposalShape } from '../src/validate.mjs'
+import { prepareCorrectionProposal, resolveCorrectionVersion } from '../dist/correction-proposal.js'
+import { projectDigest } from '../dist/exposure.js'
+import { appendQueue, initScope, layout, listProposals, memoryHash, readMemory, readSkill, withStoreLock, writeProposal } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
+import { assertProposalShape } from '../dist/validate.js'
 
 const tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-correction-proposal-')))
 const cwd = path.join(tmp, 'repo')

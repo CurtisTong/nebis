@@ -11,9 +11,9 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { runReplay, validateReplayTask, verifyReplayContract } from '../src/replay.mjs'
-import { evaluateSemanticScore, validateSemanticScore } from '../src/replay-semantic.mjs'
-import { initScope } from '../src/store.mjs'
+import { runReplay, validateReplayTask, verifyReplayContract } from '../dist/replay.js'
+import { evaluateSemanticScore, validateSemanticScore } from '../dist/replay-semantic.js'
+import { initScope } from '../dist/store.js'
 
 function makeProject(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-sem-')))

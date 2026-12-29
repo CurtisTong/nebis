@@ -5,7 +5,7 @@
 | **文档编号** | PRODUCT-VALIDATION |
 | **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对；P1-04 跨 Agent 复用证据见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)） |
 | **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界与后续复核清单 |
-| **单一事实源** | `packages/cli/src/adapters.mjs`（元数据在 `adapters-catalog.mjs`） |
+| **单一事实源** | `packages/cli/src/adapters.ts`（元数据在 `adapters-catalog.ts`） |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **一句话口径**：`T0 / T0* / T1` 只说明宿主**能做什么**；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
@@ -124,7 +124,7 @@ node scripts/verify-host-e2e.mjs all --json
 
 ### 3.4 结构化元数据中的证据
 
-同样的版本、日期、命令与脱敏结果保存在 `packages/cli/src/adapters-catalog.mjs` 的 `VERIFICATION[host].evidence[]` 中，并随 `nebis adapters --json` / `nebis doctor --json` 的 `supportLevel`、`supportEvidence` 字段暴露；`packages/cli/test/rfc-guards.mjs` 与 `packages/cli/test/host-support.mjs` 会校验正式承诺宿主必须有完整、脱敏的证据记录。
+同样的版本、日期、命令与脱敏结果保存在 `packages/cli/src/adapters-catalog.ts` 的 `VERIFICATION[host].evidence[]` 中，并随 `nebis adapters --json` / `nebis doctor --json` 的 `supportLevel`、`supportEvidence` 字段暴露；`packages/cli/test/rfc-guards.mjs` 与 `packages/cli/test/host-support.mjs` 会校验正式承诺宿主必须有完整、脱敏的证据记录。
 
 本文档保留真实宿主 E2E 的证据细节；跨 Agent 知识复用（同一本地 store 迁移、导出、召回与不回退）的真实三宿主证据、opencode 2.x 能力差异和失败诊断见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)（2026-12-28，脚本 `scripts/verify-cross-agent-reuse.mjs`）。包版本关系、全部宿主（含预览/未验证项）与 Node.js 基线的集中索引见[版本兼容矩阵](./version-compatibility.zh-CN.md)，三份文档由 `host-support.mjs`、`version-compatibility.mjs` 与 `cross-agent-reuse.mjs` 测试共同守卫。
 
@@ -147,7 +147,7 @@ node scripts/verify-host-e2e.mjs all --json
 3. **执行真实链路**：运行 `node scripts/verify-host-e2e.mjs <host> --json`（或按下文手工步骤）。脚本必须同时通过 trigger、capture、process、return 四项检查；失败时如实记录失败原因，不得改成“已验证”。
 4. **核对返回结果**：确认宿主真实返回模型响应；Claude/Codex 还需确认种子召回标记进入模型请求并影响响应。opencode 2.x 若仍不支持自动召回，需在证据中注明 `recallInjection: not-supported-on-opencode-2.x`。
 5. **脱敏并落档**：只记录宿主版本、日期、命令、隔离方式与脱敏后的结果；禁止提交真实路径、用户名、API Key、私有会话正文或完整对话转录。更新 `VERIFICATION` 的 `testedVersion`、`testedAt`、`verifiedOn`、`evidence` 与 `supportLevel`。
-6. **同步所有矩阵**：同步 `packages/cli/src/adapters-catalog.mjs`、`README.md`、`README.zh-CN.md`、本文件与 `docs/README.md` 索引；必要时更新 [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) 的修订记录。
+6. **同步所有矩阵**：同步 `packages/cli/src/adapters-catalog.ts`、`README.md`、`README.zh-CN.md`、本文件与 `docs/README.md` 索引；必要时更新 [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) 的修订记录。
 7. **测试守卫**：运行受影响 adapter 测试与 `npm test`，确保 `rfc-guards.mjs`、`host-support.mjs`、`smoke.mjs`、`smoke-adapters.mjs` 通过。
 8. **失败即降级**：无法运行或无法观察到完整四段证据时，将支持等级降为 `preview` 或 `unverified`，补齐 `gaps` 与文档说明；不得保留“正式承诺”或未经验证的 T0 展示。
 9. **跨 Agent 复用**：需要验证同一 store 规则在三宿主间迁移/导出/召回/不回退时，运行 `node scripts/verify-cross-agent-reuse.mjs all --json`；按[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)记录实际版本、opencode 2.x 仅记录轮次与手动召回验证的能力差异，以及回环模型桩的证据边界。

@@ -22,8 +22,8 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { DEFAULT_LOCALE, LOCALES, normalizeLocale, resolveLocale } from '../src/locale.mjs'
-import { adviceFor, categoryLabel, REFUSAL_ADVICE, REFUSAL_CATEGORIES } from '../src/refusal.mjs'
+import { DEFAULT_LOCALE, LOCALES, normalizeLocale, resolveLocale } from '../dist/locale.js'
+import { adviceFor, categoryLabel, REFUSAL_ADVICE, REFUSAL_CATEGORIES } from '../dist/refusal.js'
 
 const ROOT = path.resolve(fileURLToPath(new URL('..', import.meta.url)))
 const BIN = path.join(ROOT, 'bin', 'nebis.mjs')

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { main } from '../src/cli.mjs'
+import { main } from '../dist/cli.js'
 
 /**
  * A closed pipe is not a failure.

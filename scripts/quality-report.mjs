@@ -24,10 +24,12 @@ import { parseArgs } from 'node:util'
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const REPO_ROOT = path.resolve(__dirname, '..')
 const PACKAGES_DIR = path.join(REPO_ROOT, 'packages')
-const CODE_EXTS = new Set(['.mjs', '.js', '.cjs'])
+const CODE_EXTS = new Set(['.mjs', '.js', '.cjs', '.ts'])
+// Node can syntax-check JS, but not TypeScript; `.ts` is checked by `npm run typecheck`.
+const SYNTAX_EXTS = new Set(['.mjs', '.js', '.cjs'])
 const WARN_LINES = 500
 const CRITICAL_LINES = 1000
-// Assembled by packages/dsh/tools/build-client.mjs from client-parts/. Counting
+// Assembled by packages/dsh/tools/build-client.mjs from src/client/. Counting
 // the generated bundle as hand-maintained source both inflates the numbers and
 // points reviewers at a file they must not edit.
 const GENERATED_SOURCES = ['packages/dsh/client.js']
@@ -53,7 +55,7 @@ function countLines(file) {
 
 function checkSyntax(files) {
   const failures = []
-  for (const file of files) {
+  for (const file of files.filter((candidate) => SYNTAX_EXTS.has(path.extname(candidate)))) {
     const res = spawnSync(process.execPath, ['--check', file], { encoding: 'utf8', timeout: 10000 })
     if (res.status !== 0) {
       failures.push({
@@ -125,9 +127,9 @@ export function buildQualityReport({ coverage = false } = {}) {
   for (const name of pkgNames) {
     const pkgDir = path.join(PACKAGES_DIR, name)
     const pkgJson = JSON.parse(fs.readFileSync(path.join(pkgDir, 'package.json'), 'utf8'))
-    const srcDirs = ['src', 'bin', 'ui', 'tools', 'client-parts'].map((sub) => path.join(pkgDir, sub))
+    const srcDirs = ['src', 'bin', 'ui', 'tools'].map((sub) => path.join(pkgDir, sub))
     const srcFiles = srcDirs.flatMap((dir) => walkCodeFiles(dir))
-    // Include top-level .js/.mjs entry files (e.g. packages/dsh/index.js, packages/opencode/nebis.js)
+    // Include top-level .js/.mjs entry files (e.g. packages/opencode/nebis.js)
     for (const entry of fs.readdirSync(pkgDir, { withFileTypes: true })) {
       if (entry.isFile() && CODE_EXTS.has(path.extname(entry.name))) {
         srcFiles.push(path.join(pkgDir, entry.name))
@@ -142,11 +144,9 @@ export function buildQualityReport({ coverage = false } = {}) {
       const lines = countLines(file)
       srcLines += lines
       allSrcFiles.push(file)
-      // client-parts are fragments assembled inside a function wrapper, not
-      // standalone programs. Check their emitted bundle instead (below).
-      if (!path.relative(REPO_ROOT, file).startsWith(`packages${path.sep}dsh${path.sep}client-parts${path.sep}`)) {
-        allSyntaxFiles.push(file)
-      }
+      // TypeScript sources are checked by `npm run typecheck`; only emitted JS
+      // and the assembled client bundle are checked with `node --check` below.
+      allSyntaxFiles.push(file)
       if (lines > WARN_LINES) {
         oversized.push({
           file: path.relative(REPO_ROOT, file),
@@ -154,6 +154,9 @@ export function buildQualityReport({ coverage = false } = {}) {
           severity: lines > CRITICAL_LINES ? 'critical' : 'warning',
         })
       }
+    }
+    for (const emitted of walkCodeFiles(path.join(pkgDir, 'dist'))) {
+      allSyntaxFiles.push(emitted)
     }
     let testLines = 0
     for (const file of testFiles) testLines += countLines(file)

@@ -9,7 +9,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { runReplay, validateReplayTask, verifyReplayContract } from '../src/replay.mjs'
+import { runReplay, validateReplayTask, verifyReplayContract } from '../dist/replay.js'
 
 const CLI = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 

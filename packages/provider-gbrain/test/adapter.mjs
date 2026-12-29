@@ -22,7 +22,7 @@ import {
   readCredentials,
   readRouting,
   verify,
-} from '../src/gbrain.mjs'
+} from '../dist/gbrain.js'
 
 const sandbox = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-provider-gbrain-'))
 process.on('exit', () => fs.rmSync(sandbox, { recursive: true, force: true }))

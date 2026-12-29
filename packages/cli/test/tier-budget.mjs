@@ -5,7 +5,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { applyExport } from '../src/export.mjs'
+import { applyExport } from '../dist/export.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const body = (name, tier, description = name) =>

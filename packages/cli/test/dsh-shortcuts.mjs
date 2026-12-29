@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createShortcuts } from '../../dsh/shortcuts.js'
+import { createShortcuts } from '../../dsh/dist/shortcuts.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const temp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-shortcuts-')))

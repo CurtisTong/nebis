@@ -4,9 +4,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { createPanel, runKernelJson } from '../../dsh/panel.js'
-import { createAssistant } from '../../dsh/assistant.js'
-import { createReflector } from '../../dsh/reflection.js'
+import { createPanel, runKernelJson } from '../../dsh/dist/panel.js'
+import { createAssistant } from '../../dsh/dist/assistant.js'
+import { createReflector } from '../../dsh/dist/reflection.js'
 
 const cli = fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url))
 const auto = { mode: 'auto', confirmed: true }

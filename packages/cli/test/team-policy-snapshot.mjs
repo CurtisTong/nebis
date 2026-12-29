@@ -9,14 +9,14 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildAssetView } from '../src/assets-ui-view.mjs'
-import { loadConfig } from '../src/cli-core.mjs'
-import { promptContext } from '../src/recall.mjs'
-import { runReplay, validateReplayTask } from '../src/replay.mjs'
-import { TeamPolicyError, createPolicySnapshot, loadTeam, replayPolicyHash, resolveTeamMode, teamPolicyHash } from '../src/team.mjs'
-import { validateTeamRepo } from '../src/team-validate.mjs'
-import { beginStoreTx, initScope, writeProposal, writeReplayRun } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { buildAssetView } from '../dist/assets-ui-view.js'
+import { loadConfig } from '../dist/cli-core.js'
+import { promptContext } from '../dist/recall.js'
+import { runReplay, validateReplayTask } from '../dist/replay.js'
+import { TeamPolicyError, createPolicySnapshot, loadTeam, replayPolicyHash, resolveTeamMode, teamPolicyHash } from '../dist/team.js'
+import { validateTeamRepo } from '../dist/team-validate.js'
+import { beginStoreTx, initScope, writeProposal, writeReplayRun } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 

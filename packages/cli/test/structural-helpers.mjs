@@ -4,10 +4,10 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 
-import { EXIT_CODES, finish, resolveContext } from '../src/cli-core.mjs'
-import { parseImportInput } from '../src/import.mjs'
-import { observedSessionMembership, observedSessionSet } from '../src/observed.mjs'
-import { layout, readQueueSince } from '../src/store.mjs'
+import { EXIT_CODES, finish, resolveContext } from '../dist/cli-core.js'
+import { parseImportInput } from '../dist/import.js'
+import { observedSessionMembership, observedSessionSet } from '../dist/observed.js'
+import { layout, readQueueSince } from '../dist/store.js'
 
 test('resolveContext resolves scope, root and merged config from one place', (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-context-'))
@@ -123,8 +123,8 @@ test('finish leaves success payloads untouched and clears no prior state', () =>
 })
 
 test('export facade keeps the primitive API after its module split', async () => {
-  const facade = await import('../src/export.mjs')
-  const primitives = await import('../src/export-primitives.mjs')
+  const facade = await import('../dist/export.js')
+  const primitives = await import('../dist/export-primitives.js')
   for (const name of [
     'DEFAULT_KERNEL_ROOT', 'realOrSelf', 'sameTarget', 'linkTarget', 'directPath',
     'linksToSource', 'isLink', 'isDir', 'lstat',

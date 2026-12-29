@@ -12,7 +12,7 @@
 
 ## 1. 背景与问题
 
-当前 [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs#L69) 中 `SKILL_VERIFICATION` 是**全存储库二选一**开关：
+当前 [packages/cli/src/risk.ts](../packages/cli/src/risk.ts#L69) 中 `SKILL_VERIFICATION` 是**全存储库二选一**开关：
 
 - 设为 `"before-after"`（默认）时，所有技能（含构建、修复、安全、支付规则）都可仅凭两段不同样例通过 T2 门禁；
 - 设为 `"replay"` 时，所有普通业务 SOP、文档模板也都被迫编写回放脚本，摩擦过高。
@@ -27,7 +27,7 @@
 
 - 在 `config.json` 中引入可选的声明式策略 `SKILL_VERIFICATION_RULES`，允许按技能名称前缀、分类或标签指定核验级别（`"before-after"` 或 `"replay"`）。
 - 100% 保持既有 `SKILL_VERIFICATION` 配置的向后兼容。
-- 为策略拒绝提供独立稳定拒绝码与中英文可执行建议，接入 `refusal.mjs` 与 `nebis explain`。
+- 为策略拒绝提供独立稳定拒绝码与中英文可执行建议，接入 `refusal.ts` 与 `nebis explain`。
 
 ### 非目标
 
@@ -41,7 +41,7 @@
 
 ### 3.1 配置格式（`config.json` & `DEFAULTS`）
 
-在 `risk.mjs` 的 `DEFAULTS` 中新增：
+在 `risk.ts` 的 `DEFAULTS` 中新增：
 
 ```json
 {
@@ -75,7 +75,7 @@
 - 拒绝空 `match` 对象、未知 `match` 键、非法 `require` 值、含控制字符或超长（> 64 字符）的模式串；
 - 非法配置在 `checkConfigValues()` 报错，遵循现有“配置错误不静默吞掉”原则。
 
-### 3.3 闸门判定（`risk.mjs`）
+### 3.3 闸门判定（`risk.ts`）
 
 在 `classify(proposal, config, usage, opts)` 处理 `proposal.scope === 'skill'` 时：
 
@@ -86,9 +86,9 @@
    - 若有 `proposal.replay`，沿用现有全部 replay 校验（`verdict`、`stale`、`candidateVerified`、`taskChanged`、`REPLAY_REQUIRE_ISOLATION`、`selection`）。
 3. 当 `required === 'before-after'`：保持现有逻辑不变。
 
-### 3.4 拒绝码与可观测性（`refusal.mjs` / `proposal.mjs`）
+### 3.4 拒绝码与可观测性（`refusal.ts` / `proposal.ts`）
 
-- 在 [packages/cli/src/refusal.mjs](../packages/cli/src/refusal.mjs) 注册 `replay-required-by-policy`：
+- 在 [packages/cli/src/refusal.ts](../packages/cli/src/refusal.ts) 注册 `replay-required-by-policy`：
   - 分类：`evidence` 或 `policy`（明确：该升级项仍可通过人类显式 `--force` 覆盖并留痕，因此应归类为需要补充证据/回放的门禁项，而不是结构性不可覆盖项）；
   - 附中英文可执行建议：说明命中了哪条核验策略，需运行 `nebis replay run` 并绑定回放结果，或由人工核对后显式决策。
 - `nebis proposal show <id>` 输出当前命中的核验要求（`verification required: replay (rule #1)`），让审阅者一眼看清为什么要求回放。
@@ -97,9 +97,9 @@
 
 ## 4. 涉及文件
 
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs)
-- [packages/cli/src/refusal.mjs](../packages/cli/src/refusal.mjs)
-- [packages/cli/src/proposal.mjs](../packages/cli/src/proposal.mjs)
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts)
+- [packages/cli/src/refusal.ts](../packages/cli/src/refusal.ts)
+- [packages/cli/src/proposal.ts](../packages/cli/src/proposal.ts)
 - `packages/cli/builtin/defaults.json`
 - 中英文 `README` 与 `packages/skill/skills/nebis/references/risk-rules.md`
 - 对应单元测试（`packages/cli/test/`）

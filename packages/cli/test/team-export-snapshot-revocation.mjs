@@ -9,10 +9,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { computeSkillPackage } from '../src/skill-package.mjs'
-import { sha256 } from '../src/util.mjs'
-import { initScope, writeSkill } from '../src/store.mjs'
-import { inspectPackManifestRevocations } from '../src/export-pack.mjs'
+import { computeSkillPackage } from '../dist/skill-package.js'
+import { sha256 } from '../dist/util.js'
+import { initScope, writeSkill } from '../dist/store.js'
+import { inspectPackManifestRevocations } from '../dist/export-pack.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')

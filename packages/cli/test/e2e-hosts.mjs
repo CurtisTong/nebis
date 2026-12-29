@@ -13,7 +13,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
-import { initScope, readQueueSince, writeSkill } from '../src/store.mjs'
+import { initScope, readQueueSince, writeSkill } from '../dist/store.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')

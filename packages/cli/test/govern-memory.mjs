@@ -5,11 +5,11 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { generateMemorySkill } from '../src/export.mjs'
-import { governMemory, memoryHistory } from '../src/govern-memory.mjs'
-import { promptContext } from '../src/recall.mjs'
-import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, rollbackMemoryProposal, writeProposal, writeSkill } from '../src/store.mjs'
-import { rollbackMergedProposal } from '../src/views.mjs'
+import { generateMemorySkill } from '../dist/export.js'
+import { governMemory, memoryHistory } from '../dist/govern-memory.js'
+import { promptContext } from '../dist/recall.js'
+import { amendMemory, appendMemory, appendQueue, initScope, layout, memoryHash, moveProposal, readMemory, rollbackMemoryProposal, writeProposal, writeSkill } from '../dist/store.js'
+import { rollbackMergedProposal } from '../dist/views.js'
 
 const now = Date.parse('2026-12-16T10:00:00Z')
 const version = (row) => `memory:${row.id}@${memoryHash(row)}`

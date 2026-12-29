@@ -4,14 +4,14 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
-import { observeTask, taskDirectory, taskFile } from '../src/boundaries.mjs'
-import { observationSource } from '../src/adapters.mjs'
-import { recordDecision } from '../src/decisions.mjs'
-import { appendExposure, exposureKey } from '../src/exposure.mjs'
-import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
-import { buildToday } from '../src/today.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { appendJsonl, sha256 } from '../src/util.mjs'
+import { observeTask, taskDirectory, taskFile } from '../dist/boundaries.js'
+import { observationSource } from '../dist/adapters.js'
+import { recordDecision } from '../dist/decisions.js'
+import { appendExposure, exposureKey } from '../dist/exposure.js'
+import { buildKnowledgeReview } from '../dist/knowledge-review.js'
+import { buildToday } from '../dist/today.js'
+import { memoryHash } from '../dist/store.js'
+import { appendJsonl, sha256 } from '../dist/util.js'
 
 const now = Date.UTC(2026, 10, 18)
 const at = (days) => new Date(now - days * 86400000).toISOString()
@@ -46,7 +46,7 @@ function sandbox(t) {
     ids.map((knowledgeId) => ({ knowledgeId, bytes: 20, estimatedTokens: 5 })), Date.parse(at(days)))
   const report = async (options) => buildKnowledgeReview('project', cwd, { now, ...options })
   function run(opts = {}, args = [], status = 0) {
-    const script = `import { main } from '${new URL('../src/cli.mjs', import.meta.url)}'
+    const script = `import { main } from '${new URL('../dist/cli.js', import.meta.url)}'
       Date.now = () => ${now}
       await main(process.argv.slice(1))`
     const flags = Object.entries({ json: true, scope: 'project', ...opts }).flatMap(([name, value]) =>

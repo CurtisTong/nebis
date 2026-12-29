@@ -22,7 +22,7 @@ import {
   SUPPORT_LEVELS,
   VERIFICATION,
   allAdapters,
-} from '../src/adapters.mjs'
+} from '../dist/adapters.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const cliBin = path.join(repoRoot, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -285,7 +285,7 @@ test('P0-07: README, docs index, validation record, SPEC-01 and plan stay in syn
   for (const [name, text] of [['README.md', readmeEn], ['README.zh-CN.md', readmeZh]]) {
     assert.ok(text.includes(MATRIX_DOC), `${name} links the version compatibility matrix`)
     assert.ok(text.includes('>=20'), `${name} states Node >=20`)
-    assert.ok(text.includes('0.6.8'), `${name} lists the current core version`)
+    assert.ok(text.includes(readJson('packages/cli/package.json').version), `${name} lists the current core version`)
     for (const version of [VERIFICATION['claude-code'].testedVersion, VERIFICATION.codex.testedVersion, VERIFICATION.opencode.testedVersion]) {
       assert.ok(text.includes(version), `${name} names committed host version ${version}`)
     }

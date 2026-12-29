@@ -14,9 +14,9 @@ import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildKnowledgeReview } from '../src/knowledge-review.mjs'
-import { verificationStatusOf } from '../src/proposal.mjs'
-import { buildToday } from '../src/today.mjs'
+import { buildKnowledgeReview } from '../dist/knowledge-review.js'
+import { verificationStatusOf } from '../dist/proposal.js'
+import { buildToday } from '../dist/today.js'
 
 const cliRoot = fileURLToPath(new URL('../', import.meta.url))
 const cliBin = path.join(cliRoot, 'bin', 'nebis.mjs')

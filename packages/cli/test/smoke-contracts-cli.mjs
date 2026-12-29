@@ -10,10 +10,10 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { correctionCategory, looksLikeCorrection, translateHook } from '../src/hook.mjs'
-import { getAdapter } from '../src/adapters.mjs'
+import { correctionCategory, looksLikeCorrection, translateHook } from '../dist/hook.js'
+import { getAdapter } from '../dist/adapters.js'
 import { JSON_CONTRACT, probePayload } from './json-contract.mjs'
-import { DEFAULTS, passesGate, validateBudget } from '../src/risk.mjs'
+import { DEFAULTS, passesGate, validateBudget } from '../dist/risk.js'
 import {
   MAX_CLAIM_CHARS,
   MAX_MEMORY_ENTRIES,
@@ -23,13 +23,13 @@ import {
   planExport,
   selectTargets,
   skillTargets,
-} from '../src/export.mjs'
-import { planExport as planExportForRace, applyExport as applyExportForRace } from '../src/export.mjs'
-import { acquireFileLock, writeJsonAtomic } from '../src/util.mjs'
-import { applyPlan } from '../src/wire.mjs'
-import { combinedSigma } from '../src/replay.mjs'
-import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../src/replay.mjs'
-import { confidenceOf, lifecycleOf, lifecycleSummary } from '../src/lifecycle.mjs'
+} from '../dist/export.js'
+import { planExport as planExportForRace, applyExport as applyExportForRace } from '../dist/export.js'
+import { acquireFileLock, writeJsonAtomic } from '../dist/util.js'
+import { applyPlan } from '../dist/wire.js'
+import { combinedSigma } from '../dist/replay.js'
+import { exitVerdict, intervalOf, standardError, stats, verdictOf } from '../dist/replay.js'
+import { confidenceOf, lifecycleOf, lifecycleSummary } from '../dist/lifecycle.js'
 
 import {
   BIN, REPO, sandbox, work, run, runAny, observe, wireQuote, check, checkAsync, runAsync, runAnyAsync, rec, finish, parserOptions,
@@ -629,8 +629,8 @@ check('ids generated in one burst are distinct', () => {
 })
 
 check('batch and run ids do not depend on the clock alone', () => {
-  const batchSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.mjs'), 'utf8')
-  const replaySource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-replay.mjs'), 'utf8')
+  const batchSource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-reflect.ts'), 'utf8')
+  const replaySource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-replay.ts'), 'utf8')
   // A batch id is de-duplicated by `doctor` across live and pruned verdicts, so a
   // recycled id would merge two batches; a run id is resolved by `replay show`.
   const batchTimed = /function newBatchId\(\) \{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(batchSource)
@@ -662,7 +662,7 @@ check('batch and run ids do not depend on the clock alone', () => {
 })
 
 check('help lists every command the dispatcher accepts', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.ts'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const handled = [...new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))].sort()
   if (handled.length < 15) throw new Error(`parsed only ${handled.length} commands`)
@@ -687,7 +687,7 @@ check('help lists every command the dispatcher accepts', () => {
 })
 
 check('help documents every option the parser accepts', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.ts'), 'utf8')
   const declared = [...parserOptions(source)]
 
   const help = run(['--help', '--all']).stdout
@@ -734,11 +734,11 @@ check('one torn queue file does not stop the loop', () => {
 })
 
 check('one predicate decides what a skill directory is', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'store.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'store.ts'), 'utf8')
   // `listSkills` and `orphanSkillDirs` were two copies of the same walk —
   // including the symlink-following rule — and could drift apart.
   const copies = [...source.matchAll(/withFileTypes: true/g)].length
-  if (!/function skillDirNames\(scope, opts\)/.test(source)) throw new Error('no shared walk')
+  if (!/function skillDirNames\(scope/.test(source)) throw new Error('no shared walk')
   if (!/export function listSkills[\s\S]{0,200}skillDirNames\(scope, opts\)/.test(source)) {
     throw new Error('listSkills does not use the shared walk')
   }
@@ -1627,7 +1627,7 @@ check('a refusal is a document when --json was asked for', () => {
 })
 
 check('every command has a JSON contract entry', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'cli.ts'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = [...new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))]
   if (commands.length < 15) throw new Error(`parsed only ${commands.length} commands`)
@@ -2394,7 +2394,7 @@ check('a proposal says which store it is in, not just what kind it is', () => {
 
 check('every rule name the kernel emits is named in the reference', () => {
   const root = path.join(REPO, 'packages')
-  const risk = fs.readFileSync(path.join(root, 'cli', 'src', 'risk.mjs'), 'utf8')
+  const risk = fs.readFileSync(path.join(root, 'cli', 'src', 'risk.ts'), 'utf8')
   const doc = fs.readFileSync(path.join(root, 'skill', 'skills', 'nebis', 'references', 'risk-rules.md'), 'utf8')
 
   // Labels the kernel writes into a proposal (`escalate`) and into a gate refusal.
@@ -2478,7 +2478,7 @@ check('the Chinese README stays a translation of the English one', () => {
 
 check('the two READMEs list every command, and --force is described as it behaves', () => {
   const root = path.join(REPO, 'packages')
-  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(root, 'cli', 'src', 'cli.ts'), 'utf8')
   const body = /switch \(command\) \{([\s\S]*?)\n  \}/.exec(source)?.[1] ?? ''
   const commands = new Set([...body.matchAll(/case '([a-z][a-z-]*)'/g)].map((match) => match[1]))
 
@@ -3470,8 +3470,8 @@ check('every `nebis:` line comes from the one writer that sanitises it', () => {
   // rule — so the list is asserted rather than remembered.
   const root = path.join(REPO, 'packages')
   const allowed = [
-    'packages/cli/src/cli-core.mjs', // die / dieBlock / reportCrash, since the split
-    'packages/cli/src/commands-hook.mjs', // the debug skip (moved out of cli.mjs)
+    'packages/cli/src/cli-core.ts', // die / dieBlock / reportCrash, since the split
+    'packages/cli/src/commands-hook.ts', // the debug skip (moved out of cli.ts)
     'packages/cli/bin/nebis.mjs', // the last-resort catch for an escaped throw
   ]
   const offenders = []
@@ -3495,9 +3495,10 @@ check('every `nebis:` line comes from the one writer that sanitises it', () => {
   const walk = (dir) => {
     const found = []
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.name === 'dist' || entry.name === 'node_modules' || entry.name === 'test') continue
       const full = path.join(dir, entry.name)
       if (entry.isDirectory()) found.push(...walk(full))
-      else if (entry.name.endsWith('.mjs')) found.push(full)
+      else if (['.mjs', '.js', '.ts'].includes(path.extname(entry.name)) && !entry.name.endsWith('.d.ts')) found.push(full)
     }
     return found
   }
@@ -3518,9 +3519,9 @@ check('the trust table states the bounds the code enforces', () => {
   if (start < 0) throw new Error('the trust section is gone')
   const section = readme.slice(start, readme.indexOf('\n## ', start + 5))
 
-  const validate = fs.readFileSync(path.join(root, 'cli', 'src', 'validate.mjs'), 'utf8')
-  const exportSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'export.mjs'), 'utf8')
-  const limitsSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'limits.mjs'), 'utf8')
+  const validate = fs.readFileSync(path.join(root, 'cli', 'src', 'validate.ts'), 'utf8')
+  const exportSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'export.ts'), 'utf8')
+  const limitsSrc = fs.readFileSync(path.join(root, 'cli', 'src', 'limits.ts'), 'utf8')
   const grab = (src, re) => Number((re.exec(src) ?? [])[1])
 
   const bounds = {
@@ -3551,4 +3552,3 @@ check('the trust table states the bounds the code enforces', () => {
 })
 
 finish()
-

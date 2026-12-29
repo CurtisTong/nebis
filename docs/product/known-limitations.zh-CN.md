@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | KNOWN-LIMITATIONS |
 | **状态** | Active（2026-12-27 建立，对应 P0-09） |
-| **适用版本** | CLI 0.6.8 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.6.9 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **适用范围** | 能力边界、宿主支持等级、`静态发现 / 运行时观测` 区别、本地账本与备份边界，以及未实现或未验证事项 |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [问题场景与采用路径](./problem-scenarios.zh-CN.md) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 

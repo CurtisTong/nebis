@@ -16,11 +16,11 @@
 
 | 改动 | 位置 | 作用 |
 | --- | --- | --- |
-| `when` / `notWhen` 词面适用性 | `packages/cli/src/recall-hybrid.mjs` `evaluateApplicationNotes` + `recall.mjs` lookup | 强 `notWhen` 反例（完整短语或高覆盖内容词）过滤候选；`when` 命中给 1.1 倍小幅加权；不改变默认排序字段。 |
-| 目录型 `applicability.paths` | `recall-hybrid.mjs` `globToRegExp` | `packages/web/**` 也匹配只提到 `packages/web` 的查询，不再误过滤。 |
-| 双语概念桥扩展 | `recall-hybrid.mjs` 内置概念组 | 补齐本地监听/仪表盘、报价/价格明细/必填条款、故障复盘/根因等中英桥接并微调双语权重。 |
-| 重复/暂停/冲突/过期提示 | `recall.mjs` + `recall-contract.mjs` | `details.notices` 输出 `conflict` / `duplicate` / `paused` / `expiring-soon` / `low-confidence`；精确重复主张去重并在存活条目上保留 `duplicate` 提示。 |
-| 生命周期过滤 | `recall.mjs` | 过期/未生效/退役/回滚记忆与暂停项不进入自动召回；手动 `recall` 保留冲突/暂停项供人工复核并带提示；非活跃技能跳过。 |
+| `when` / `notWhen` 词面适用性 | `packages/cli/src/recall-hybrid.ts` `evaluateApplicationNotes` + `recall.ts` lookup | 强 `notWhen` 反例（完整短语或高覆盖内容词）过滤候选；`when` 命中给 1.1 倍小幅加权；不改变默认排序字段。 |
+| 目录型 `applicability.paths` | `recall-hybrid.ts` `globToRegExp` | `packages/web/**` 也匹配只提到 `packages/web` 的查询，不再误过滤。 |
+| 双语概念桥扩展 | `recall-hybrid.ts` 内置概念组 | 补齐本地监听/仪表盘、报价/价格明细/必填条款、故障复盘/根因等中英桥接并微调双语权重。 |
+| 重复/暂停/冲突/过期提示 | `recall.ts` + `recall-contract.ts` | `details.notices` 输出 `conflict` / `duplicate` / `paused` / `expiring-soon` / `low-confidence`；精确重复主张去重并在存活条目上保留 `duplicate` 提示。 |
+| 生命周期过滤 | `recall.ts` | 过期/未生效/退役/回滚记忆与暂停项不进入自动召回；手动 `recall` 保留冲突/暂停项供人工复核并带提示；非活跃技能跳过。 |
 | 离线门禁 | `benchmarks/gates.mjs`、`scripts/check-eval-regression.mjs`、`benchmarks/run-all.mjs`、`benchmarks/cli-runner.mjs` | 单一阈值源；`recallEffectiveness` 纳入 baseline diff 与 CI floor；`cli-runner` 仅对宿主侧 `spawnSync` 的 `ETIMEDOUT` 做有限重试（真实命令失败不重试）。 |
 
 `recall --preview` 不写曝光、不改变默认文本/预算/排序字段。

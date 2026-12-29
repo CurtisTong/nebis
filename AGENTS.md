@@ -3,16 +3,16 @@
 ## 先分清怎么用
 
 - **使用 nebis**（复盘、召回、审阅提案、诊断等）：读取 [nebis 技能](packages/skill/skills/nebis/SKILL.md)。
-- **修改本仓库代码或文档**：要求 Node.js ≥ 20；从根目录运行 `node packages/cli/bin/nebis.mjs` 验证当前源码，避免误用全局旧版本。
+- **修改本仓库代码或文档**：要求 Node.js ≥ 20；先运行 `npm ci && npm run build`，再从根目录运行 `node packages/cli/bin/nebis.mjs` 验证构建后的 `dist/` 产物，避免误用全局旧版本；类型检查用 `npm run typecheck`。
 
 ## 目录速查
 
 | 方向 | 主要位置 |
 | --- | --- |
-| CLI 与命令输出 | `packages/cli/src/cli.mjs`（入口/分发与 help）、`cli-core.mjs`、`cli-flags.mjs`、`api.mjs`、`cli-stdin.mjs`、`commands-*.mjs`（按命令族拆出的实现）、`assets-ui*.mjs`（离线资产页与 Diff/审计视图）、`zip.mjs`（零依赖打包）、`days.mjs` / `task-log.mjs` / `task-summary.mjs` / `ranking-policy.mjs` / `exposure-key.mjs`（L1 共享原语）、`packages/cli/ui/server.mjs`（`nebis-ui` 本机写回桥接） |
-| 信号、批次与存储 | `packages/cli/src/hook.mjs`、`correction.mjs`、`limits.mjs`、`record.mjs`、`scope.mjs`、`store*.mjs`、`ledger.mjs` |
-| 提案、风险、治理与回放 | `packages/cli/src/proposal*.mjs`、`risk*.mjs`、`replay*.mjs`、`governance.mjs`、`govern-*.mjs`、`knowledge-review.mjs`、`team.mjs`、`team-validate.mjs`、`publish*.mjs` |
-| 宿主接入 | `packages/cli/src/adapters.mjs`、`wire*.mjs`、`export*.mjs`、`packages/cli/builtin/hosts/`，`packages/dsh/`（`index.js`、`panel.js`、`panel-validation.js`、`client-parts/`），`packages/opencode/nebis.js` |
+| CLI 与命令输出 | `packages/cli/src/cli.ts`（入口/分发与 help）、`cli-core.ts`、`cli-flags.ts`、`api.ts`、`cli-stdin.ts`、`commands-*.ts`（按命令族拆出的实现）、`assets-ui*.ts`（离线资产页与 Diff/审计视图）、`zip.ts`（零依赖打包）、`days.ts` / `task-log.ts` / `task-summary.ts` / `ranking-policy.ts` / `exposure-key.ts`（L1 共享原语）、`packages/cli/ui/server.mjs`（`nebis-ui` 本机写回桥接） |
+| 信号、批次与存储 | `packages/cli/src/hook.ts`、`correction.ts`、`limits.ts`、`record.ts`、`scope.ts`、`store*.ts`、`ledger.ts` |
+| 提案、风险、治理与回放 | `packages/cli/src/proposal*.ts`、`risk*.ts`、`replay*.ts`、`governance.ts`、`govern-*.ts`、`knowledge-review.ts`、`team.ts`、`team-validate.ts`、`publish*.ts` |
+| 宿主接入 | `packages/cli/src/adapters.ts`、`wire*.ts`、`export*.ts`、`packages/cli/builtin/hosts/`，`packages/dsh/`（`src/*.ts`、`src/client/`、`dist/`），`packages/opencode/nebis.js` |
 | 技能正文 | `packages/skill/skills/nebis/`（根目录 `skills/nebis` 是它的符号链接，只改这一份） |
 | 分发与外围包 | `packages/nebis/`、`packages/provider-gbrain/`、`packages/registry/` |
 
@@ -28,6 +28,6 @@
 按改动范围选择，不必每次全量跑：
 
 - 局部改动：跑对应测试（如 `node packages/cli/test/plugins.mjs`）或 `npm run smoke`（拆分后的契约/团队子套件：`smoke-contracts-cli.mjs`、`smoke-scope-team.mjs`）
-- 修改 DSH 前端片段（`packages/dsh/client-parts/`）：跑 `npm run client:build && npm run client:check`
+- 修改 DSH 前端（`packages/dsh/src/client/`）：跑 `npm run client:build && npm run client:check` 与 `npm run typecheck:client`
 - 基准与质量报告：跑 `npm run eval:offline` 或 `npm run quality`
 - 跨包或公共行为改动：在根目录跑 `npm test`

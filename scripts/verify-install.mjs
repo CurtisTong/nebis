@@ -107,8 +107,31 @@ function main() {
     })
     .map((dir) => `./${path.join('packages', dir)}`)
   assert.ok(packageDirs.length > 0, 'no publishable package found')
-  const packed = run(npm, ['pack', ...packageDirs], { cwd: ROOT, env: packEnv })
+  const distRequiredByPkg = new Map()
+  for (const rel of packageDirs) {
+    const dir = path.join(ROOT, rel)
+    const manifest = JSON.parse(fs.readFileSync(path.join(dir, 'package.json'), 'utf8'))
+    const files = Array.isArray(manifest.files) ? manifest.files : []
+    const requiresDist = files.some((entry) => entry === 'dist' || entry === 'dist/')
+    distRequiredByPkg.set(manifest.name, requiresDist)
+    if (requiresDist) {
+      const distDir = path.join(dir, 'dist')
+      if (!fs.existsSync(distDir) || !fs.readdirSync(distDir).some((entry) => entry.endsWith('.js'))) {
+        throw new Error(`${manifest.name} 的 files 包含 dist/，但 ${rel}/dist 缺失或为空；请先运行 npm run build`)
+      }
+    }
+  }
+  const packed = run(npm, ['pack', '--json', ...packageDirs], { cwd: ROOT, env: packEnv })
   if (packed.stderr && !/notice/i.test(packed.stderr)) process.stderr.write(packed.stderr)
+  const packReports = JSON.parse(packed.stdout)
+  assert.equal(packReports.length, packageDirs.length, 'every publishable package should produce one tarball report')
+  for (const report of packReports) {
+    const filePaths = (report.files ?? []).map((item) => item.path)
+    assert.ok(!filePaths.some((filePath) => filePath.endsWith('.tsbuildinfo')), `${report.name} tarball must not contain .tsbuildinfo`)
+    if (distRequiredByPkg.get(report.name)) {
+      assert.ok(filePaths.some((filePath) => filePath.startsWith('dist/') && filePath.endsWith('.js')), `${report.name} tarball must include dist/*.js`)
+    }
+  }
   const tarballs = fs.readdirSync(packDir).filter((file) => file.endsWith('.tgz')).map((file) => path.join(packDir, file))
   assert.equal(tarballs.length, packageDirs.length, 'every publishable package should produce one tarball')
   const cliVersion = JSON.parse(fs.readFileSync(path.join(ROOT, 'packages/cli/package.json'), 'utf8')).version
@@ -147,6 +170,38 @@ function main() {
   assert.equal(demo.format, 'nebis.demo')
   assert.equal(demo.cleaned, true)
   assert.ok(Array.isArray(demo.steps) && demo.steps.length > 0, 'demo should report its steps')
+
+  // 1b. Smoke-test the other packaged bins (nebis-registry, nebis-mcp, nebis-provider-gbrain).
+  const registryVer = run('nebis-registry', ['--version'], { cwd: globalProject, env: globalEnv }).stdout.trim()
+  assert.match(registryVer, /^\d+\.\d+\.\d+/, 'nebis-registry --version should return semver')
+  const mcpInit = spawnSync(
+    'nebis-mcp',
+    ['--scope', 'project'],
+    {
+      cwd: globalProject,
+      env: globalEnv,
+      input: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize', params: { protocolVersion: '2024-11-05', capabilities: {}, clientInfo: { name: 'verify-install', version: '1.0' } } }) + '\n',
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  )
+  assert.equal(mcpInit.status, 0, `nebis-mcp smoke failed: ${mcpInit.stderr}`)
+  const mcpReply = JSON.parse(mcpInit.stdout.trim().split('\n')[0])
+  assert.equal(mcpReply.id, 1, 'nebis-mcp initialize should reply with matching id')
+  const gbrainDetect = spawnSync(
+    'nebis-provider-gbrain',
+    [],
+    {
+      cwd: globalProject,
+      env: globalEnv,
+      input: JSON.stringify({ action: 'detect', cwd: globalProject }) + '\n',
+      encoding: 'utf8',
+      timeout: 15_000,
+    },
+  )
+  assert.equal(gbrainDetect.status, 0, `nebis-provider-gbrain smoke failed: ${gbrainDetect.stderr}`)
+  const gbrainReply = JSON.parse(gbrainDetect.stdout.trim().split('\n')[0])
+  assert.equal(typeof gbrainReply.ok, 'boolean', 'nebis-provider-gbrain detect should return JSON reply')
 
   // 2. npx path: `npx @nebis/nebis ...` with an explicit hook command.
   const npxProject = path.join(temp, 'npx-project')

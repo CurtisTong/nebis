@@ -8,9 +8,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { classify, RiskError } from '../src/risk.mjs'
-import { judgeProposal } from '../src/proposal-validate.mjs'
-import { initScope, writeProposal } from '../src/store.mjs'
+import { classify, RiskError } from '../dist/risk.js'
+import { judgeProposal } from '../dist/proposal-validate.js'
+import { initScope, writeProposal } from '../dist/store.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const defaults = JSON.parse(

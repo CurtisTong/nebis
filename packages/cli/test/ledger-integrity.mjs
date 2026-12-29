@@ -6,9 +6,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail } from '../src/ledger.mjs'
-import { appendLedger, initScope, layout, withStoreLock } from '../src/store.mjs'
-import { readJsonl } from '../src/util.mjs'
+import { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail } from '../dist/ledger.js'
+import { appendLedger, initScope, layout, withStoreLock } from '../dist/store.js'
+import { readJsonl } from '../dist/util.js'
 
 const cliBin = path.resolve(fileURLToPath(new URL('../bin/nebis.mjs', import.meta.url)))
 

@@ -5,9 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 
-import { detectConflicts } from '../src/conflicts.mjs'
+import { detectConflicts } from '../dist/conflicts.js'
 
-const moduleUrl = new URL('../src/conflicts.mjs', import.meta.url).href
+const moduleUrl = new URL('../dist/conflicts.js', import.meta.url).href
 
 test('直接检测召回候选，私有工具名不进入冲突键', () => {
   const rows = ['使用内部构建器', '禁止使用内部构建器', '禁止使用其他工具'].map((text, i) => ({

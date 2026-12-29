@@ -37,9 +37,9 @@ import {
   skillVersions,
   writeProposal,
   writeSkill,
-} from '../src/store.mjs'
-import { verifyLedgerIntegrity } from '../src/ledger.mjs'
-import { readJsonl } from '../src/util.mjs'
+} from '../dist/store.js'
+import { verifyLedgerIntegrity } from '../dist/ledger.js'
+import { readJsonl } from '../dist/util.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')

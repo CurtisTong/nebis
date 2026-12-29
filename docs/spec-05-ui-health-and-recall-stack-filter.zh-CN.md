@@ -12,8 +12,8 @@
 
 ## 1. 背景与问题
 
-1. **UI 缺少健康与冲突闭环**：[packages/cli/src/assets-ui.mjs](../packages/cli/src/assets-ui.mjs) 与 [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs) 已支持资产库浏览、待审提案审批、手动录入与导出，但尚未展示 [health.mjs](../packages/cli/src/health.mjs)（读后仍失败/被纠正的技能）和 [conflicts.mjs](../packages/cli/src/conflicts.mjs)（互相矛盾的主张/规则），小团队维护者仍需切回 CLI 逐条排查。
-2. **跨技术栈误召回风险**：[packages/cli/src/recall.mjs](../packages/cli/src/recall.mjs) 已具备项目隔离、有效期与冲突过滤，但在 Java + React 混合团队复用个人/团队库时，通用关键词（如 `build`、`test`、`dependency`）仍可能把 Java 规则注入前端任务或反之。
+1. **UI 缺少健康与冲突闭环**：[packages/cli/src/assets-ui.ts](../packages/cli/src/assets-ui.ts) 与 [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs) 已支持资产库浏览、待审提案审批、手动录入与导出，但尚未展示 [health.ts](../packages/cli/src/health.ts)（读后仍失败/被纠正的技能）和 [conflicts.ts](../packages/cli/src/conflicts.ts)（互相矛盾的主张/规则），小团队维护者仍需切回 CLI 逐条排查。
+2. **跨技术栈误召回风险**：[packages/cli/src/recall.ts](../packages/cli/src/recall.ts) 已具备项目隔离、有效期与冲突过滤，但在 Java + React 混合团队复用个人/团队库时，通用关键词（如 `build`、`test`、`dependency`）仍可能把 Java 规则注入前端任务或反之。
 
 ---
 
@@ -22,7 +22,7 @@
 ### 目标
 
 - 在 `nebis ui` / `nebis-ui` 中新增轻量的「健康与冲突」面板，直接复用 `health` 与 `conflicts` 的核心分析结果。
-- 在 `recall.mjs` 中支持按项目配置的技术栈标签过滤（`RECALL_STACK_TAGS`），在不引入向量数据库的前提下降低跨栈噪声。
+- 在 `recall.ts` 中支持按项目配置的技术栈标签过滤（`RECALL_STACK_TAGS`），在不引入向量数据库的前提下降低跨栈噪声。
 
 ### 非目标
 
@@ -36,15 +36,15 @@
 
 ### 3.1 `nebis ui` / `nebis-ui` 健康与冲突视图
 
-- **数据层**：从 `health.mjs` 与 `conflicts.mjs` 导出纯数据构建函数（不直接写 stdout），供 `assets-ui.mjs` 在构建页面 JSON payload 时复用：
+- **数据层**：从 `health.ts` 与 `conflicts.ts` 导出纯数据构建函数（不直接写 stdout），供 `assets-ui.ts` 在构建页面 JSON payload 时复用：
   - `healthSummary`：列出高风险/低健康技能（读取次数、失败/纠正次数、告警原因、建议下一步 CLI 命令如 `nebis asset improve <name>`）；
   - `conflictsSummary`：列出检测到的规则冲突对（双方来源 scope、id、冲突片段摘要）。
-- **视图层（`assets-ui.mjs`）**：
+- **视图层（`assets-ui.ts`）**：
   - 在现有离线单页 HTML 中新增轻量 Tab 或折叠区「健康与冲突（Health & Conflicts）」；
   - 显示异常数量角标（0 条时展示“当前无已知冲突或失效技能”）；
   - 离线模式提供可复制的修复/治理命令；本机写回模式（`nebis-ui`）保持只读展示或跳转到已有提案审阅，不新增绕过门禁的写接口。
 
-### 3.2 Recall 技术栈标签过滤（`recall.mjs` & `risk.mjs`）
+### 3.2 Recall 技术栈标签过滤（`recall.ts` & `risk.ts`）
 
 - 在 `config.json` 与 `DEFAULTS` 中新增可选配置：
   - `RECALL_STACK_TAGS: []`（字符串数组，最多 16 项，均为小写短 slug，如 `["java", "maven", "spring-boot"]` 或 `["react", "webpack", "typescript"]`）。
@@ -57,12 +57,12 @@
 
 ## 4. 涉及文件
 
-- [packages/cli/src/health.mjs](../packages/cli/src/health.mjs)
-- [packages/cli/src/conflicts.mjs](../packages/cli/src/conflicts.mjs)
-- [packages/cli/src/assets-ui.mjs](../packages/cli/src/assets-ui.mjs)
+- [packages/cli/src/health.ts](../packages/cli/src/health.ts)
+- [packages/cli/src/conflicts.ts](../packages/cli/src/conflicts.ts)
+- [packages/cli/src/assets-ui.ts](../packages/cli/src/assets-ui.ts)
 - [packages/cli/ui/server.mjs](../packages/cli/ui/server.mjs)（确认 `/api/data` 透传新字段）
-- [packages/cli/src/recall.mjs](../packages/cli/src/recall.mjs)
-- [packages/cli/src/risk.mjs](../packages/cli/src/risk.mjs)
+- [packages/cli/src/recall.ts](../packages/cli/src/recall.ts)
+- [packages/cli/src/risk.ts](../packages/cli/src/risk.ts)
 - 对应单元测试与中英文 `README`
 
 ---

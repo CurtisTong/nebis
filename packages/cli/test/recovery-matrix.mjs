@@ -9,8 +9,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { defectDiagnosis } from '../src/doctor-diagnosis.mjs'
-import { beginStoreTx, layout } from '../src/store.mjs'
+import { defectDiagnosis } from '../dist/doctor-diagnosis.js'
+import { beginStoreTx, layout } from '../dist/store.js'
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const BIN = path.join(ROOT, 'packages/cli/bin/nebis.mjs')

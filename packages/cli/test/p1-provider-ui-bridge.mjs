@@ -7,9 +7,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { createExternalProvider } from '../src/remote-provider.mjs'
-import { memoryHash } from '../src/store.mjs'
-import { sha256 } from '../src/util.mjs'
+import { createExternalProvider } from '../dist/remote-provider.js'
+import { memoryHash } from '../dist/store.js'
+import { sha256 } from '../dist/util.js'
 import { createUiServer } from '../ui/server.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -120,7 +120,7 @@ test('remote-provider/v1 contract exposes publish and not put', () => {
   }
 
   // Both protocol action enums name publish and not put.
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'remote-provider.mjs'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'remote-provider.ts'), 'utf8')
   const sourceEnum = source.split('\n').find((line) => line.includes('"action"'))
   assertActionEnum(sourceEnum)
   const doc = fs.readFileSync(path.join(REPO, 'packages', 'skill', 'skills', 'nebis', 'references', 'team-provider.md'), 'utf8')

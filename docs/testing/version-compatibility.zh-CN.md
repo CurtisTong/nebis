@@ -5,7 +5,7 @@
 | **文档编号** | VERSION-COMPATIBILITY |
 | **状态** | Active（2026-12-27 建立，对应 P0-07） |
 | **适用范围** | 工作区 7 个包的版本关系、7 个宿主的支持等级与实测版本、Node.js 基线、已知限制 |
-| **单一事实源** | 包版本与 Node engines：`package.json`、`packages/*/package.json`、`package-lock.json`；宿主元数据：`packages/cli/src/adapters-catalog.mjs`（经 `adapters.mjs` 暴露）；本文档是集中可核对的矩阵视图，由测试校验不得漂移 |
+| **单一事实源** | 包版本与 Node engines：`package.json`、`packages/*/package.json`、`package-lock.json`；宿主元数据：`packages/cli/src/adapters-catalog.ts`（经 `adapters.ts` 暴露）；本文档是集中可核对的矩阵视图，由测试校验不得漂移 |
 | **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **口径**：本矩阵只记录可追溯的验证与配置事实。每个正式支持组合都带版本、日期和证据来源；没有证据的宿主或版本只标注为 `preview` / `unverified`（未验证），不得写成已验证、已实测或正式承诺。真实宿主证据使用本地回环模型桩，证明链路触发/采集/处理/返回，不证明真实模型质量或供应商网络。
@@ -24,13 +24,13 @@
 
 | 包 | 版本 | 版本关系 | Node engines | 验证日期 | 证据 / 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `@nebis/cli` | `0.6.8` | 核心绑定（lockstep） | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖。 |
-| `@nebis/nebis` | `0.6.8` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2026-12-27` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装。 |
+| `@nebis/cli` | `0.6.9` | 核心绑定（lockstep） | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖。 |
+| `@nebis/nebis` | `0.6.9` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2026-12-27` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装。 |
 | `@nebis/skill` | `0.6.7` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。 |
-| `@nebis/dsh` | `0.6.5` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。 |
+| `@nebis/dsh` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。 |
 | `@nebis/opencode` | `0.6.3` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。 |
-| `@nebis/registry` | `0.6.5` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。 |
-| `@nebis/provider-gbrain` | `0.6.5` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。 |
+| `@nebis/registry` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。 |
+| `@nebis/provider-gbrain` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。 |
 
 > 版本关系与 `package-lock.json` 工作区记录一致；`@nebis/cli`、`@nebis/nebis` 与根 `package.json` 版本必须相等，其余五个外围包允许独立版本号。
 
@@ -81,7 +81,7 @@
 ## 6. 更新与验证清单
 
 1. 升版时先更新目标 `packages/<dir>/package.json` 与 `package-lock.json`；发布内核时同步 `@nebis/cli`、`@nebis/nebis`、根 `package.json` 与 `@nebis/nebis` 对 `@nebis/cli` 的精确依赖。
-2. 更新宿主证据时同步 `packages/cli/src/adapters-catalog.mjs` 的 `VERIFICATION`（`supportLevel`、`testedVersion`、`testedAt`、`evidence[]`）、[产品验证记录](./product-validation.zh-CN.md)、根中英文 README、`nebis-adapter.json`（若宿主是插件包）与本矩阵。
+2. 更新宿主证据时同步 `packages/cli/src/adapters-catalog.ts` 的 `VERIFICATION`（`supportLevel`、`testedVersion`、`testedAt`、`evidence[]`）、[产品验证记录](./product-validation.zh-CN.md)、根中英文 README、`nebis-adapter.json`（若宿主是插件包）与本矩阵。
 3. 更新 Node 基线或 CI 矩阵时同步所有 `package.json` 的 `engines`、`.github/workflows/test.yml` / `release.yml`、`.github/scripts/release.mjs` 与本矩阵。
 4. 运行 `node --test packages/cli/test/version-compatibility.mjs` 与根目录 `npm test`；一致性测试会校验本矩阵、`package.json`/`package-lock.json`、适配器元数据、README 与文档索引同步，并断言预览/未验证项没有被写成已验证。
 5. 命令面保持不变：本矩阵不新增顶层命令，也不改变既有 `--json` 输出契约。

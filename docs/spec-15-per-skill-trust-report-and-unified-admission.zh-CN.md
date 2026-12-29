@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **编号** | SPEC-15 |
-| **状态** | 已完成（2026-12-26；实现与测试见 `packages/cli/src/skill-trust.mjs`、`packages/cli/test/spec-15-skill-trust-report.mjs`） |
+| **状态** | 已完成（2026-12-26；实现与测试见 `packages/cli/src/skill-trust.ts`、`packages/cli/test/spec-15-skill-trust-report.mjs`） |
 | **优先级** | P0 |
 | **所属计划** | [RFC-0003 阶段 1：可验证的托管目录](./rfc-0003-agent-skills-trust-positioning.zh-CN.md#阶段-1可验证的托管目录0-3-个月) |
 | **依赖** | [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)、[SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)、[SPEC-07](./spec-07-team-publish-and-skill-gates.zh-CN.md)、[SPEC-08](./spec-08-team-repo-ci-validation.zh-CN.md) |
@@ -17,18 +17,18 @@
 
 RFC-0003 已 Accepted，阶段 0 文档切换已完成，阶段 1 尚未实施。当前代码里团队技能相关检查分散在三个入口，结论容易漂移：
 
-1. **`nebis doctor`**（[inspect-doctor.mjs](../packages/cli/src/inspect-doctor.mjs)）只输出团队整体 `team` 摘要、`team.problems`，以及本地 skill 的 `defects.unusableSkills`；没有逐技能的签名、摘要、策略、frontmatter、静态发现与运行时符合性字段。
-2. **`nebis remote team validate`**（[team-validate.mjs](../packages/cli/src/team-validate.mjs)）通过 `readTeamSkills` 收集 `skill-*` 错误，另外单独对 `skills/*/SKILL.md` 扫描 `localPathIn` / `findSecrets`；它不产出统一诊断结构，也没有接入绕过短语与 `second-control-layer` 诊断。
-3. **`nebis export --write`**（[commands-export.mjs](../packages/cli/src/commands-export.mjs)）通过 `teamForConfig` / `loadTeam` 加载团队技能，依赖 `team.revoked` / `team.blocked` 跳过或修剪链接，但不会像 `remote team validate` 那样对“技能目录内容违规”给出统一拒绝结论；例如策略要求摘要而技能被篡改时，当前测试期望 `export --write` 返回 `0` 并静默修剪链接。
+1. **`nebis doctor`**（[inspect-doctor.ts](../packages/cli/src/inspect-doctor.ts)）只输出团队整体 `team` 摘要、`team.problems`，以及本地 skill 的 `defects.unusableSkills`；没有逐技能的签名、摘要、策略、frontmatter、静态发现与运行时符合性字段。
+2. **`nebis remote team validate`**（[team-validate.ts](../packages/cli/src/team-validate.ts)）通过 `readTeamSkills` 收集 `skill-*` 错误，另外单独对 `skills/*/SKILL.md` 扫描 `localPathIn` / `findSecrets`；它不产出统一诊断结构，也没有接入绕过短语与 `second-control-layer` 诊断。
+3. **`nebis export --write`**（[commands-export.ts](../packages/cli/src/commands-export.ts)）通过 `teamForConfig` / `loadTeam` 加载团队技能，依赖 `team.revoked` / `team.blocked` 跳过或修剪链接，但不会像 `remote team validate` 那样对“技能目录内容违规”给出统一拒绝结论；例如策略要求摘要而技能被篡改时，当前测试期望 `export --write` 返回 `0` 并静默修剪链接。
 
 现有可复用能力已经足够，本 SPEC 不重新实现密码学或扫描器，而是把它们收敛到一个诊断模块：
 
-- 签名 / 摘要：`verifyManifest`、`verifyTeamNodeSignature`、`canonicalReleaseDigest`（[team-signature.mjs](../packages/cli/src/team-signature.mjs)）；
-- 团队清单、继承策略、技能读取与撤销/废弃/摘要策略：`readManifest`、`loadTeamNode`、`readTeamSkills`、`teamPolicyHash`（[team.mjs](../packages/cli/src/team.mjs)）；
-- 本地技能结构检查：`skillFileIssues`（[inspect-shared.mjs](../packages/cli/src/inspect-shared.mjs)）；
-- frontmatter 强制校验：`assertSkillFrontmatter`（[validate.mjs](../packages/cli/src/validate.mjs)）；
-- 静态启发式规则：`hasRuleBypassText` / `secondControlLayer`（[risk.mjs](../packages/cli/src/risk.mjs)、[risk-gates.mjs](../packages/cli/src/risk-gates.mjs)）、`findSecrets`（[secrets.mjs](../packages/cli/src/secrets.mjs)）、`localPathIn`（[publish-gates.mjs](../packages/cli/src/publish-gates.mjs)）；
-- 审计账本：`appendLedger`（[store-lock.mjs](../packages/cli/src/store-lock.mjs)）、`ledger.jsonl` 追加与尾部完整性（[ledger.mjs](../packages/cli/src/ledger.mjs)）。
+- 签名 / 摘要：`verifyManifest`、`verifyTeamNodeSignature`、`canonicalReleaseDigest`（[team-signature.ts](../packages/cli/src/team-signature.ts)）；
+- 团队清单、继承策略、技能读取与撤销/废弃/摘要策略：`readManifest`、`loadTeamNode`、`readTeamSkills`、`teamPolicyHash`（[team.ts](../packages/cli/src/team.ts)）；
+- 本地技能结构检查：`skillFileIssues`（[inspect-shared.ts](../packages/cli/src/inspect-shared.ts)）；
+- frontmatter 强制校验：`assertSkillFrontmatter`（[validate.ts](../packages/cli/src/validate.ts)）；
+- 静态启发式规则：`hasRuleBypassText` / `secondControlLayer`（[risk.ts](../packages/cli/src/risk.ts)、[risk-gates.ts](../packages/cli/src/risk-gates.ts)）、`findSecrets`（[secrets.ts](../packages/cli/src/secrets.ts)）、`localPathIn`（[publish-gates.ts](../packages/cli/src/publish-gates.ts)）；
+- 审计账本：`appendLedger`（[store-lock.ts](../packages/cli/src/store-lock.ts)）、`ledger.jsonl` 追加与尾部完整性（[ledger.ts](../packages/cli/src/ledger.ts)）。
 
 ---
 
@@ -61,7 +61,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换已完成，阶段 1 尚未实施�
 
 ### 3.1 信任诊断模块与职责边界
 
-新增 `packages/cli/src/skill-trust.mjs`，作为唯一诊断实现。它只做文件读取、规则调用与结果聚合，不写文件、不修改配置、不调用网络或模型。
+新增 `packages/cli/src/skill-trust.ts`，作为唯一诊断实现。它只做文件读取、规则调用与结果聚合，不写文件、不修改配置、不调用网络或模型。
 
 导出建议（名称可按实现微调，但职责与边界不得拆散）：
 
@@ -91,7 +91,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 | 静态启发式发现 | `hasRuleBypassText` / `secondControlLayer` / `findSecrets` / `localPathIn` | 每一项必须带 `source: 'heuristic'`；不泄露密钥原文 |
 | 运行时符合性 | 无 | 固定输出 `runtimeConformance: "unobserved"` |
 
-**边界约束**：`skill-trust.mjs` 不得引入任何“安全评分”“权限合规”“注入已检测”字段；所有人类可读详情与机器可读枚举分离。
+**边界约束**：`skill-trust.ts` 不得引入任何“安全评分”“权限合规”“注入已检测”字段；所有人类可读详情与机器可读枚举分离。
 
 ### 3.2 统一诊断数据模型（Schema v1）
 
@@ -271,7 +271,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
   nebis doctor --skills [--json] [--locale <en|zh>] [--scope project|user]
   nebis ops doctor --skills [--json]
   ```
-- 不新增顶层命令或分组；`doctor` 仍在 `ops` 分组。`--skills` 通过 `cli.mjs` 的解析选项、`assertNoRepeatedFlags` 布尔白名单与 `cli-flags.mjs` 的 doctor 归属注册；其它命令传入 `--skills` 以退出码 `2` 报 `--skills is only for doctor`。
+- 不新增顶层命令或分组；`doctor` 仍在 `ops` 分组。`--skills` 通过 `cli.ts` 的解析选项、`assertNoRepeatedFlags` 布尔白名单与 `cli-flags.ts` 的 doctor 归属注册；其它命令传入 `--skills` 以退出码 `2` 报 `--skills is only for doctor`。
 - 不加 `--dir`、`--write` 或 `--force` 语义；团队目录仍通过 `NEBIS_TEAM_DIR` / `config.TEAM_DIR` / `NEBIS_REMOTE_DIR` 解析（复用 `loadConfig` 的 `__teamState` 快照，保证与其它命令同一 `policyHash`）。
 - 退出码：`doctor --skills` 仍是只读诊断命令，成功输出返回 `0`（有 `denied`/`unknown` 也返回 `0`，机器消费者读取 `skillTrust.ok`；需要 CI 阻断时用 `remote team validate`）；参数/用法错误返回 `2`。不改变既有 `doctor --repair-ledger` / `--recover-tx` 行为。
 
@@ -342,7 +342,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
   - 返回退出码 `3`（`EXIT_CODES.REFUSED`），通过 `finish()` 输出 `error` 与 `code`（`--json` 同样有 `{ error, code }`）；错误摘要包含阻断技能与原因码（如 `skill-digest-mismatch`、`signature-invalid`、`static-finding-blocked`）。
   - **不创建/不更新**任何团队技能链接，不生成/更新 `nebis-memory` / `nebis-index` 等 store 文件；
   - **仍允许清理**：移除当前宿主链接中指向 `denied` / `excluded(revoked)` / `blocked` 团队技能的既有符号链接（只做 remove，不做 create/retarget），避免旧的不合规链接残留。该清理不改变退出码，仍返回 `3`。
-  - `export` 没有 `--force` 参数（现有 `cli-flags.mjs` 也不允许 export 使用 `--force`）；本 SPEC 明确**不新增** `--force`，未来若为其它用途引入也不得绕过本诊断门禁。
+  - `export` 没有 `--force` 参数（现有 `cli-flags.ts` 也不允许 export 使用 `--force`）；本 SPEC 明确**不新增** `--force`，未来若为其它用途引入也不得绕过本诊断门禁。
 - 当报告 `ok === true`：
   - 沿用现有导出流程，只链接 `admission === 'admitted'` 的团队技能（`excluded` revoked 不链接，并可按现有行为清理链接）；
   - `deprecated` 仍在报告中 `admitted`，保持当前“仍加载”的行为；
@@ -429,7 +429,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 - `nebis --help` 的 12 核心命令与 3 分组保持不变；不新增顶层命令、不改分组名、不把 `doctor --skills` 提升为 `skills trust` 等新命令。
 - 唯一 CLI 面变化是 `doctor` 的布尔开关 `--skills`；`export` 与 `remote team validate` 的参数列表不变（`remote team validate` 仅新增输出字段）。
 - `remote team validate` 新增 `warnings` / `skillTrust`、`export` 新增 `skillTrust`、`doctor --skills` 新增 `skillTrust` 都必须在 `packages/cli/test/json-contract.mjs` 中登记为允许字段，并补充嵌套 `probes`（枚举字段类型、`runtimeConformance`、`staticFindings[].source`）。
-- 修改 `packages/cli/src/cli.mjs`、`packages/cli/src/cli-flags.mjs` 时同步更新 help 文本（短 help 不新增命令行；`--help --all` 可注明 `doctor --skills`）。
+- 修改 `packages/cli/src/cli.ts`、`packages/cli/src/cli-flags.ts` 时同步更新 help 文本（短 help 不新增命令行；`--help --all` 可注明 `doctor --skills`）。
 
 ---
 
@@ -437,14 +437,14 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 
 实现阶段预计涉及（本 SPEC 阶段不改代码）：
 
-- 新增：`packages/cli/src/skill-trust.mjs`（统一诊断与报告构造、结论函数、声明字段解析与静态发现聚合）
-- 修改：[inspect-doctor.mjs](../packages/cli/src/inspect-doctor.mjs)、`inspect-doctor-text.mjs`、`inspect-text.mjs`（`--skills`、`skillTrust` 输出与本地化文本）
-- 修改：[cli.mjs](../packages/cli/src/cli.mjs)、[cli-flags.mjs](../packages/cli/src/cli-flags.mjs)（`--skills` 解析与归属、help）
-- 修改：[team-validate.mjs](../packages/cli/src/team-validate.mjs)（消费诊断模块、映射既有错误码、新增 warnings / skillTrust）
-- 修改：[commands-export.mjs](../packages/cli/src/commands-export.mjs)（团队准入门禁、拒绝清理、退出码 3、`skillTrust` 输出、ledger 事件）
-- 修改：[team-policy.mjs](../packages/cli/src/team-policy.mjs)（`policy.skills.staticFindings` 校验、规范摘要与继承合并）
-- 修改：[team.mjs](../packages/cli/src/team.mjs) 如 `normalizePolicy` 调用点需要透传字段；保持 `readTeamSkills` 现有导出行为，必要时增加只读辅助而非复制规则
-- 修改：[store-lock.mjs](../packages/cli/src/store-lock.mjs) / `store.mjs` 仅复用既有 `appendLedger`，不新增存储文件
+- 新增：`packages/cli/src/skill-trust.ts`（统一诊断与报告构造、结论函数、声明字段解析与静态发现聚合）
+- 修改：[inspect-doctor.ts](../packages/cli/src/inspect-doctor.ts)、`inspect-doctor-text.ts`、`inspect-text.ts`（`--skills`、`skillTrust` 输出与本地化文本）
+- 修改：[cli.ts](../packages/cli/src/cli.ts)、[cli-flags.ts](../packages/cli/src/cli-flags.ts)（`--skills` 解析与归属、help）
+- 修改：[team-validate.ts](../packages/cli/src/team-validate.ts)（消费诊断模块、映射既有错误码、新增 warnings / skillTrust）
+- 修改：[commands-export.ts](../packages/cli/src/commands-export.ts)（团队准入门禁、拒绝清理、退出码 3、`skillTrust` 输出、ledger 事件）
+- 修改：[team-policy.ts](../packages/cli/src/team-policy.ts)（`policy.skills.staticFindings` 校验、规范摘要与继承合并）
+- 修改：[team.ts](../packages/cli/src/team.ts) 如 `normalizePolicy` 调用点需要透传字段；保持 `readTeamSkills` 现有导出行为，必要时增加只读辅助而非复制规则
+- 修改：[store-lock.ts](../packages/cli/src/store-lock.ts) / `store.ts` 仅复用既有 `appendLedger`，不新增存储文件
 - 修改：[json-contract.mjs](../packages/cli/test/json-contract.mjs)（doctor / export / remote team validate 字段与 probes）
 - 新增测试：`packages/cli/test/spec-15-skill-trust-report.mjs`
 - 更新测试：`packages/cli/test/security-malicious-skills.mjs`（旧 export 退出码 0 → 3 的契约更新）、`spec-08-team-ci-validate.mjs`（warnings / skillTrust 断言）、`team-signature.mjs` 或多密钥用例、`spec-06-team-policy.mjs`（策略摘要兼容）
@@ -459,7 +459,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 3. **旧 `remote team validate --json` 兼容**：既有键与错误码不变；新增 `warnings` / `skillTrust` 为追加字段；默认静态 warning 不改变 `ok` 与退出码。
 4. **export 行为收紧（有意）**：团队模式下诊断 `ok === false` 时，`export --write` 由原来的部分静默修剪/成功改为退出 `3`，同时仍清理既有不合规/撤销链接；需要更新一条既有测试断言并在发布说明中注明“团队源不合规时导出硬拒绝”。
 5. **无新状态迁移**：不迁移 `ledger.jsonl`，不迁移存储目录，不新增配置键；已有 ledger 读取器忽略新事件 `skill:admission` 即可。
-6. **回滚**：`skill-trust.mjs` 与新增字段为纯增量；如需回滚运行时代码，已有 manifest/policy 与 ledger 仍可被旧版本解析（旧版本忽略未知 ledger 事件）。
+6. **回滚**：`skill-trust.ts` 与新增字段为纯增量；如需回滚运行时代码，已有 manifest/policy 与 ledger 仍可被旧版本解析（旧版本忽略未知 ledger 事件）。
 
 ---
 

@@ -9,7 +9,7 @@ import {
   canonicalReleaseDigest,
   verifyManifest,
   verifyTeamNodeSignature,
-} from '../src/team-signature.mjs'
+} from '../dist/team-signature.js'
 
 function baseManifest() {
   return {

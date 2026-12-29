@@ -6,9 +6,9 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { buildAssetView } from '../src/assets-ui.mjs'
-import { checkConfigValues } from '../src/risk.mjs'
-import { assertProposalShape } from '../src/validate.mjs'
+import { buildAssetView } from '../dist/assets-ui.js'
+import { checkConfigValues } from '../dist/risk.js'
+import { assertProposalShape } from '../dist/validate.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')

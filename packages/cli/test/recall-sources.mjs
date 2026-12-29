@@ -5,9 +5,9 @@ import os from 'node:os'
 import path from 'node:path'
 import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
-import { buildEffects, exposureKey } from '../src/exposure.mjs'
-import { promptContext } from '../src/recall.mjs'
-import { checkConfigValues } from '../src/risk.mjs'
+import { buildEffects, exposureKey } from '../dist/exposure.js'
+import { promptContext } from '../dist/recall.js'
+import { checkConfigValues } from '../dist/risk.js'
 
 const cli = fileURLToPath(new URL('..', import.meta.url))
 const promoted = { project: null, promotedFrom: ['/first', '/second'] }
@@ -29,7 +29,7 @@ function lab(t, builtin = false) {
   // 使用临时 CLI 副本构造内置技能，不修改仓库中的只读来源。
   const kernel = builtin ? path.join(root, 'cli') : cli
   if (builtin) {
-    for (const name of ['src', 'bin', 'builtin/defaults.json']) {
+    for (const name of ['dist', 'bin', 'builtin', 'package.json']) {
       fs.cpSync(path.join(cli, name), path.join(kernel, name), { recursive: true })
     }
   }

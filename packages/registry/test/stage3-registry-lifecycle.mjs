@@ -16,10 +16,10 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { applyTeamPolicy, loadTeam, resolveTeamMode } from '../../cli/src/team.mjs'
-import { verifyRelease } from '../src/governance.mjs'
-import { revokeSkill, rollbackSkill } from '../src/publish.mjs'
-import { skillHash } from '../src/store.mjs'
+import { applyTeamPolicy, loadTeam, resolveTeamMode } from '../../cli/dist/team.js'
+import { verifyRelease } from '../dist/governance.js'
+import { revokeSkill, rollbackSkill } from '../dist/publish.js'
+import { skillHash } from '../dist/store.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
 const registryBin = path.join(repoRoot, 'packages', 'registry', 'bin', 'nebis-registry.mjs')
