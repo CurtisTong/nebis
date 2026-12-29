@@ -13,8 +13,43 @@ import { nowIso, oneLine, shortSessionId } from './util.js'
 import { EXIT_CODES, die, finish, out, resolveContext } from './cli-core.js'
 import { projectDigest } from './exposure-key.js'
 import { adoptionItemId } from './feedback-ids.js'
+import type { CliFlags } from './types.js'
 
-function countUnreadableMemory(scope: any, cwd: any) {
+interface UsageReadRecord {
+  ts: string
+  scope: string
+  kind: string
+  name: string
+  session: string | null
+  version?: string
+  projectHash?: string
+  tool?: string
+  source?: string
+  taskHash?: string
+  turn?: string
+  [key: string]: unknown
+}
+
+interface UsageSummaryRow {
+  kind: string
+  name: string
+  count: number
+  last: string | null
+  itemId: string
+  feedbackKind: string
+  review: {
+    action: string
+    command: string
+    trace: string
+  }
+}
+
+interface UnreadableUsage {
+  file: string
+  message: string
+}
+
+function countUnreadableMemory(scope: string, cwd: string): number {
   let broken = 0
   readMemory(scope, { cwd, onError: () => (broken += 1) })
   return broken
@@ -39,14 +74,14 @@ function countUnreadableMemory(scope: any, cwd: any) {
  * ("it is in user") and `usage --any-scope` (record it where it lives) ask the
  * same question and must not answer it three ways.
  */
-function hasItem(kind: any, name: any, scope: any, cwd: any) {
+function hasItem(kind: string, name: string, scope: string, cwd: string): boolean {
   return kind === 'skill'
     ? readSkill(scope, name, { cwd }) !== null
     : kind === 'memory'
       ? readMemory(scope, { cwd, onError: () => {} }).some(
-          (entry: any) => entry && entry.id === name && entry.status === 'merged',
+          (entry) => entry && entry.id === name && entry.status === 'merged',
         )
-      : listProposals(scope, 'merged', { cwd }).some((proposal: any) => proposal?.id === name)
+      : listProposals(scope, 'merged', { cwd }).some((proposal) => proposal?.id === name)
 }
 
 /**
@@ -56,8 +91,8 @@ function hasItem(kind: any, name: any, scope: any, cwd: any) {
  * said only `no skill uonly`, which sends the reader looking for a missing item
  * instead of a missing flag. The lookup is the same shape for all three kinds.
  */
-function elsewhereFor(kind: any, name: any, scope: any, cwd: any) {
-  const others = ['project', 'user', 'builtin'].filter((other: any) => other !== scope)
+function elsewhereFor(kind: string, name: string, scope: string, cwd: string): string | null {
+  const others = ['project', 'user', 'builtin'].filter((other) => other !== scope)
   for (const other of others) {
     if (hasItem(kind, name, other, cwd)) return other
   }
@@ -71,7 +106,7 @@ function elsewhereFor(kind: any, name: any, scope: any, cwd: any) {
  * name one; folding and cutting here keeps a usage row from carrying an id no
  * reader could ever join it to.
  */
-function usageSession(flags: any) {
+function usageSession(flags: CliFlags): string | null {
   if (typeof flags.session !== 'string') return null
   const value = shortSessionId(oneLine(flags.session))
   return value === '' ? null : value
@@ -92,16 +127,16 @@ function usageSession(flags: any) {
  * belong. A name that fails validation is reported as `invalid` and does not
  * take the valid names down with it — a turn's reads are independent facts.
  */
-function usageAnyScope(flags: any, names: any, scope: any, cwd: any) {
+function usageAnyScope(flags: CliFlags, names: string[], scope: string, cwd: string): void {
   const fallback = flags.scope === undefined ? (scope === 'project' ? 'user' : 'project') : null
   const session = usageSession(flags)
-  const invalid: any[] = []
-  const unknown: any[] = []
-  const groups = new Map()
+  const invalid: string[] = []
+  const unknown: string[] = []
+  const groups = new Map<string, string[]>()
   for (const name of names) {
     try {
       assertSkillName(name)
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof ValidationError) {
         invalid.push(name)
         continue
@@ -122,20 +157,20 @@ function usageAnyScope(flags: any, names: any, scope: any, cwd: any) {
     groups.set(target, list)
   }
 
-  const recorded: any[] = []
+  const recorded: UsageReadRecord[] = []
   for (const [target, list] of groups) {
     const release = acquireStoreLock(target, { cwd })
     try {
       try {
         assertNoPendingStoreTx(target, { cwd })
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof StoreRecoveryError) die(err.message, 3)
         throw err
       }
       for (const name of list) {
         const skill = readSkill(target, name, { cwd })
         if (!skill) { unknown.push(name); continue }
-        const record: any = { ts: nowIso(), scope: target, kind: 'skill', name, session,
+        const record: UsageReadRecord = { ts: nowIso(), scope: target, kind: 'skill', name, session,
           version: skill.hash.slice(0, 12), projectHash: projectDigest(cwd) }
         // 宿主插件每次都带 --tool/--source：没有这两项，读取永远进不了采纳证据，
         // 只能让 Knowledge impact 一直报“缺少版本或宿主证据”。
@@ -159,9 +194,9 @@ function usageAnyScope(flags: any, names: any, scope: any, cwd: any) {
     payload,
     flags.json,
     [
-      ...recorded.map((record: any) => `skill:${record.name} used (${record.scope})`),
-      ...unknown.map((name: any) => `skill:${oneLine(name)} is not a store skill in ${where}; skipped`),
-      ...invalid.map((name: any) => `skill:${oneLine(name)} is not a valid skill name; skipped`),
+      ...recorded.map((record) => `skill:${record.name} used (${record.scope})`),
+      ...unknown.map((name) => `skill:${oneLine(name)} is not a store skill in ${where}; skipped`),
+      ...invalid.map((name) => `skill:${oneLine(name)} is not a valid skill name; skipped`),
     ].join('\n'),
     recorded.length === 0
       ? {
@@ -172,7 +207,7 @@ function usageAnyScope(flags: any, names: any, scope: any, cwd: any) {
   )
 }
 
-export function cmdUsage(flags: any, args: any, cwd: any) {
+export function cmdUsage(flags: CliFlags, args: string[], cwd: string): void {
   if (flags.delivery !== undefined && (!flags['any-scope'] || !flags.session || args[0] !== 'skill' ||
       !/^(task|turn)-[a-f0-9]{24}$/.test(flags.delivery))) die('Invalid DSH skill delivery reference', 2)
   // 读取来源决定这条记录能不能作为采纳证据。`native-hook` 只能由 `nebis hook` 写，
@@ -184,9 +219,9 @@ export function cmdUsage(flags: any, args: any, cwd: any) {
   const home = os.homedir()
 
   if (args.length === 0 || args[0] === 'list') {
-    const broken: any[] = []
-    const usage = readUsage(scope, { cwd, home, onError: (err: any) => broken.push(err) })
-    const summary = new Map()
+    const broken: UnreadableUsage[] = []
+    const usage = readUsage(scope, { cwd, home, onError: (err) => broken.push(err) })
+    const summary = new Map<string, UsageSummaryRow>()
     for (const record of usage) {
       const key = `${record.kind}:${record.name}`
       const current = summary.get(key) ?? {
@@ -217,10 +252,10 @@ export function cmdUsage(flags: any, args: any, cwd: any) {
       : 180
     const usageNote = `counts cover the last ${usageWindowDays}d; older records are pruned by gc`
     const lines = rows.length > 0
-      ? [...rows.map((row: any) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`), '', usageNote].join('\n')
+      ? [...rows.map((row) => `${row.kind}:${row.name}  ${row.count}  ${row.last ?? ''}`), '', usageNote].join('\n')
       : `no usage recorded in the retained window (${usageWindowDays}d)`
     // The JSON says what the warning means, not only which file it is about.
-    const unreadable = broken.map((err: any) => ({ file: err.file, detail: 'has unreadable lines; counts may be incomplete' }))
+    const unreadable = broken.map((err) => ({ file: err.file, detail: 'has unreadable lines; counts may be incomplete' }))
     out(
       // `retentionDays`, not `windowDays`: in `audit` the same key means the
       // *audit* window (`AUTO_MERGE_ROLLBACK_DAYS`), and two commands answering
@@ -236,7 +271,7 @@ export function cmdUsage(flags: any, args: any, cwd: any) {
 
   const kind = args[0]
   const names = args.slice(1)
-  if (!['skill', 'memory', 'proposal'].includes(kind)) die(`usage kind must be skill, memory or proposal`, 2)
+  if (kind === undefined || !['skill', 'memory', 'proposal'].includes(kind)) die(`usage kind must be skill, memory or proposal`, 2)
   if (names.length === 0) die(`usage ${kind} needs a name/id`, 2)
 
   if (flags['any-scope']) {
@@ -250,33 +285,36 @@ export function cmdUsage(flags: any, args: any, cwd: any) {
   try {
     try {
       assertNoPendingStoreTx(scope, { cwd })
-    } catch (err: any) {
+    } catch (err: unknown) {
       if (err instanceof StoreRecoveryError) die(err.message, 3)
       throw err
     }
     // Every "not here" names the scope that has it, like `versions` does.
-    const missing = (message: any): never => {
+    const missing = (message: string): never => {
       const other = elsewhereFor(kind, name, scope, cwd)
       die(other ? `${message} in ${scope} scope; it is in ${other} — re-run with --scope ${other}` : `${message}`, 2)
     }
-    let version: any
+    let version: string | undefined
     if (kind === 'skill') {
       // `readSkill` validates the name and throws; unmapped, that reached the
       // crash path — `usage skill ../../x` exited 1 while `usage memory ../../x`
       // exited 2. A malformed name on the command line is a bad invocation.
       try {
         assertSkillName(name)
-      } catch (err: any) {
+      } catch (err: unknown) {
         if (err instanceof ValidationError) die(err.message, 2)
         throw err
       }
       const skill = readSkill(scope, name, { cwd })
-      if (!skill) missing(`no skill ${name}`)
-      version = skill!.hash.slice(0, 12)
+      if (!skill) {
+        missing(`no skill ${name}`)
+        return
+      }
+      version = skill.hash.slice(0, 12)
     }
     if (kind === 'memory') {
-      const problems: any[] = []
-      const entries = readMemory(scope, { cwd, onError: (err: any) => problems.push(err) })
+      const problems: UnreadableUsage[] = []
+      const entries = readMemory(scope, { cwd, onError: (err) => problems.push(err) })
       if (problems.length > 0) {
         // Cannot verify the id, so do not claim it does not exist.
         die(
@@ -285,11 +323,14 @@ export function cmdUsage(flags: any, args: any, cwd: any) {
           3,
         )
       }
-      const memory = entries.find((entry: any) => entry?.id === name && entry.status === 'merged')
-      if (!memory) missing(`no merged memory entry ${name}`)
+      const memory = entries.find((entry) => entry?.id === name && entry.status === 'merged')
+      if (!memory) {
+        missing(`no merged memory entry ${name}`)
+        return
+      }
       version = memoryHash(memory)
     }
-    if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal: any) => proposal.id === name)) {
+    if (kind === 'proposal' && !listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === name)) {
       missing(`no merged proposal ${name}`)
     }
     const session = usageSession(flags)

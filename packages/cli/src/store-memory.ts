@@ -6,7 +6,145 @@ import path from 'node:path'
 
 import { appendJsonl, exists, nowIso, readJson, readJsonl, sha256, writeJson, writeJsonl } from './util.js'
 import { assertProposalId, ValidationError } from './validate.js'
-import { appendLedger, layout, writeMode } from './store-lock.js'
+import { appendLedger, layout, writeMode, type StoreScopeOptions } from './store-lock.js'
+
+export interface MemoryLifecycleFields {
+  validFrom?: string | null
+  validUntil?: string | null
+  tags?: string[]
+  when?: string | null
+  notWhen?: string | null
+  aliases?: string[] | null
+  applicability?: Record<string, string[]> | null
+  confidence?: string
+  verificationTier?: string
+}
+
+export interface MemoryRecord extends MemoryLifecycleFields {
+  id: string
+  ts: string
+  scope?: string
+  hashVersion?: number
+  kind?: string
+  claim?: string
+  project?: string | null
+  evidence?: unknown[]
+  status?: string
+  proposal?: string
+  proposalHash?: string
+  txId?: string
+  opSeq?: number
+  supersedes?: string
+  supersededBy?: string | null
+  supersededAt?: string | null
+  retiredBy?: string | null
+  retirementHash?: string
+  retiredAt?: string | null
+  retiredReason?: string
+  rolledBackAt?: string | null
+  governedBy?: string
+  promotedFrom?: string[]
+  [key: string]: unknown
+}
+
+export interface MemoryProposalInput extends MemoryLifecycleFields {
+  id: string
+  ts?: string
+  scope?: string
+  action?: string
+  target?: string
+  memoryId?: string | null
+  sourceMemoryId?: string | null
+  baseHash?: string | null
+  claim?: string
+  kind?: string
+  project?: string | null
+  evidence?: unknown[]
+  memoryRollback?: { before?: string; after?: string } | null
+  [key: string]: unknown
+}
+
+export interface MemoryStoreOptions extends StoreScopeOptions {
+  txId?: string
+  opSeq?: number
+  reason?: string
+  sinceMs?: number
+  onError?: (err: { file: string; message: string }) => void
+}
+
+export interface DroppedTurnInput {
+  tool?: unknown
+  reason?: string
+  detail?: unknown
+}
+
+export interface DroppedTurnRecord {
+  ts: string
+  tool: string | null
+  reason: string
+}
+
+export interface DroppedTurnsOptions extends StoreScopeOptions {
+  days?: number
+  now?: number
+}
+
+export interface ReplayMeasurementSummary {
+  task: string | null
+  taskHash: string
+  candidateHash: string | null
+  targetHash: string | null
+  runs: number
+  first: string | null
+  last: string | null
+}
+
+export interface ReplayLedgerSummary {
+  runs: number
+  unplaced: number
+  measurements: ReplayMeasurementSummary[]
+}
+
+export interface UsageRecord {
+  ts: string
+  scope?: string
+  session?: string
+  tool?: string | null
+  source: string
+  kind: string
+  name: string
+  version?: string
+  projectHash?: string
+  [key: string]: unknown
+}
+
+export type AmendMemoryResult =
+  | { error: string; amended?: undefined; id?: undefined; superseded?: undefined }
+  | { error?: undefined; amended: true; id: string; superseded: string }
+
+export type RetireMemoryResult =
+  | { error: string; retired?: undefined; id?: undefined }
+  | { error?: undefined; retired: true; id: string }
+
+export type MemoryFenceResult =
+  | { error: string; target: MemoryRecord | null }
+  | { error: null; target: MemoryRecord }
+
+const LIFECYCLE_FIELDS = [
+  'validFrom',
+  'validUntil',
+  'tags',
+  'when',
+  'notWhen',
+  'aliases',
+  'applicability',
+  'confidence',
+  'verificationTier',
+] as const
+
+function errMsg(err: unknown): string {
+  return err instanceof Error ? err.message : String(err)
+}
 
 /* ---------------------------------------------------------------- memory */
 
@@ -19,7 +157,7 @@ import { appendLedger, layout, writeMode } from './store-lock.js'
  * claim and then acts on the whole set, so one amend would have superseded all
  * five. The random suffix makes a collision need two machines to agree on both.
  */
-function newMemoryId() {
+function newMemoryId(): string {
   return `m-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 }
 
@@ -37,7 +175,11 @@ function newMemoryId() {
  * Each record is a single append of one short line, which appended-write semantics
  * keep atomic between processes.
  */
-export function recordDroppedTurn(scope: any, { tool = null, reason, detail = null }: any = {}, opts: any = {}) {
+export function recordDroppedTurn(
+  scope: string,
+  { tool = null, reason, detail = null }: DroppedTurnInput = {},
+  opts: StoreScopeOptions = {},
+): boolean {
   try {
     // Including `layout`: a drop can be reported *because* the scope was
     // unusable, so resolving the path must be inside the guard too.
@@ -64,14 +206,22 @@ export function recordDroppedTurn(scope: any, { tool = null, reason, detail = nu
  * Read tolerantly: the ledger is shared with everything else and may hold a torn
  * line from an interrupted write.
  */
-export function droppedTurns(scope: any, { cwd, home, days = 7, now = Date.now() }: any = {}) {
-  const rows: any[] = []
+export function droppedTurns(
+  scope: string,
+  { cwd, home, days = 7, now = Date.now() }: DroppedTurnsOptions = {},
+): DroppedTurnRecord[] {
+  const rows: DroppedTurnRecord[] = []
   try {
-    for (const entry of readJsonl(layout(scope, { cwd, home }).ledger)) {
-      if (entry?.event !== 'hook:dropped') continue
-      const when = Date.parse(entry.ts ?? '')
+    for (const entry of readJsonl<Record<string, unknown>>(layout(scope, { cwd, home }).ledger)) {
+      if (!entry || entry.event !== 'hook:dropped') continue
+      const ts = typeof entry.ts === 'string' ? entry.ts : ''
+      const when = Date.parse(ts)
       if (!Number.isFinite(when) || when < now - days * 86400000) continue
-      rows.push({ ts: entry.ts, tool: entry.tool ?? null, reason: entry.reason ?? 'unknown' })
+      rows.push({
+        ts,
+        tool: typeof entry.tool === 'string' ? entry.tool : null,
+        reason: typeof entry.reason === 'string' ? entry.reason : 'unknown',
+      })
     }
   } catch {
     /* an unreadable ledger already has its own warning elsewhere */
@@ -80,7 +230,7 @@ export function droppedTurns(scope: any, { cwd, home, days = 7, now = Date.now()
 }
 
 // 读取报告时可以跳过残行，写入时既不能把新记录拼在残行后，也不能静默截去它。
-function assertMemoryComplete(file: any) {
+function assertMemoryComplete(file: string): void {
   if (!exists(file)) return
   const fd = fs.openSync(file, 'r')
   try {
@@ -95,8 +245,8 @@ function assertMemoryComplete(file: any) {
 }
 
 // 项目记忆可跨副本同步，提案目录却是本机的。绑定原提案，排除审阅时重算的风险字段。
-function memoryProposalHash(p: any) {
-  const fields = [p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
+function memoryProposalHash(p: MemoryProposalInput): string {
+  const fields: unknown[] = [p.id, p.ts, p.scope, p.action, p.target, p.memoryId, p.baseHash,
     p.claim, p.kind, p.project, p.evidence, p.tags, p.validFrom, p.validUntil]
   if (p.when !== undefined || p.notWhen !== undefined) fields.push(p.when, p.notWhen)
   if (p.aliases !== undefined) fields.push(p.aliases)
@@ -104,7 +254,12 @@ function memoryProposalHash(p: any) {
   return sha256(JSON.stringify(fields))
 }
 
-export function appendProposalMemory(scope: any, proposal: any, project: any, opts: any = {}) {
+export function appendProposalMemory(
+  scope: string,
+  proposal: MemoryProposalInput,
+  project: string | null,
+  opts: MemoryStoreOptions = {},
+): MemoryRecord {
   return appendMemory(scope, {
     claim: proposal.claim, evidence: proposal.evidence, status: 'merged', proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal), kind: proposal.kind ?? 'fact', project,
@@ -114,9 +269,13 @@ export function appendProposalMemory(scope: any, proposal: any, project: any, op
   }, opts)
 }
 
-export function appendMemory(scope: any, entry: any, opts: any = {}) {
+export function appendMemory(
+  scope: string,
+  entry: Partial<MemoryRecord>,
+  opts: StoreScopeOptions = {},
+): MemoryRecord {
   const paths = layout(scope, opts)
-  const record = {
+  const record: MemoryRecord = {
     id: entry.id ?? newMemoryId(),
     ts: entry.ts ?? nowIso(),
     scope,
@@ -133,35 +292,39 @@ export function appendMemory(scope: any, entry: any, opts: any = {}) {
   return record
 }
 
-export function readUsage(scope: any, opts: any = {}) {
+export function readUsage(scope: string, opts: MemoryStoreOptions = {}): UsageRecord[] {
   const file = layout(scope, opts).usage
   try {
-    return readJsonl(file, { sinceMs: opts.sinceMs })
-  } catch (err: any) {
+    return readJsonl<UsageRecord>(file, { sinceMs: opts.sinceMs })
+  } catch (err: unknown) {
     // The usage log is machine-local telemetry: one torn append must not take
     // down `audit`, `usage` and `gc` together. Callers get the readable rows
     // plus the reason the rest are missing.
-    if (typeof opts.onError === 'function') opts.onError({ file, message: err.message })
+    if (typeof opts.onError === 'function') opts.onError({ file, message: errMsg(err) })
     return []
   }
 }
 
-export function appendUsage(scope: any, record: any, opts: any = {}) {
+export function appendUsage<T extends Record<string, unknown>>(
+  scope: string,
+  record: T,
+  opts: StoreScopeOptions = {},
+): T {
   const paths = layout(scope, opts)
   appendJsonl(paths.usage, record, writeMode(scope))
   return record
 }
 
-export function readMemory(scope: any, opts: any = {}) {
+export function readMemory(scope: string, opts: MemoryStoreOptions = {}): MemoryRecord[] {
   const file = layout(scope, opts).memory
   try {
-    return readJsonl(file)
-  } catch (err: any) {
+    return readJsonl<MemoryRecord>(file)
+  } catch (err: unknown) {
     // Memory is the product, so a caller that *generates* from it must refuse
     // (see generateMemorySkill); callers that only report can keep working with
     // the rows that parse, provided they pass `onError` and say so.
     if (typeof opts.onError === 'function') {
-      opts.onError({ file, message: err.message })
+      opts.onError({ file, message: errMsg(err) })
       return []
     }
     throw err
@@ -169,23 +332,24 @@ export function readMemory(scope: any, opts: any = {}) {
 }
 
 /** Stable 12-char hash of the fields an amend/retire is allowed to replace. */
-export function memoryHash(entry: any) {
+export function memoryHash(entry: Partial<MemoryRecord>): string {
   // Lifecycle fields are part of what an amend fences, but only when they are
   // set: an entry written before they existed must keep hashing to the value a
   // pending proposal already recorded, or every in-flight amend would fail the
   // fence for a reason the reader cannot see. `aliases` entered the hash in
   // hashVersion 2; unmarked rows keep their historical hash so existing
   // governance IDs and usage records stay valid.
-  const payload: any = {
+  const payload: Record<string, unknown> = {
     claim: entry.claim ?? '',
     kind: entry.kind ?? 'fact',
     evidence: entry.evidence ?? [],
-  };
+  }
   const fields = entry.hashVersion === 2
-    ? ['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases', 'applicability', 'confidence', 'verificationTier']
-    : ['tags', 'validFrom', 'validUntil', 'when', 'notWhen']
+    ? (['tags', 'validFrom', 'validUntil', 'when', 'notWhen', 'aliases', 'applicability', 'confidence', 'verificationTier'] as const)
+    : (['tags', 'validFrom', 'validUntil', 'when', 'notWhen'] as const)
   for (const field of fields) {
-    if (entry[field] !== undefined && entry[field] !== null) payload[field] = entry[field]
+    const val = entry[field]
+    if (val !== undefined && val !== null) payload[field] = val
   }
   return sha256(JSON.stringify(payload)).slice(0, 12)
 }
@@ -208,8 +372,11 @@ export function memoryHash(entry: any) {
  * building a proposal. Which proposals it applies to is the caller's question:
  * `judgeProposal` asks it for memory amends and retires only.
  */
-export function memoryFence(proposal: any, entries: any) {
-  const target = entries.find((entry: any) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
+export function memoryFence(
+  proposal: Pick<MemoryProposalInput, 'memoryId' | 'baseHash'>,
+  entries: readonly MemoryRecord[],
+): MemoryFenceResult {
+  const target = entries.find((entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged')
   if (!target) {
     return { error: `memory entry not found or not merged: ${proposal.memoryId ?? 'missing'}`, target: null }
   }
@@ -223,20 +390,27 @@ export function memoryFence(proposal: any, entries: any) {
   return { error: null, target }
 }
 
-export function memoryWrites(entries: any, id: any) {
-  return entries.filter((row: any) => row?.proposal === id || row?.retiredBy === id)
+export function memoryWrites(entries: readonly MemoryRecord[], id: string): MemoryRecord[] {
+  return entries.filter((row) => row?.proposal === id || row?.retiredBy === id)
 }
 
 // 旧库未记录 scope 时沿用所在存储的作用域，显式冲突始终拒绝。
-function memoryScopeMatches(row: any, scope: any) {
-  return row.scope === scope || (row.scope === undefined && row.proposalHash === undefined)
+function memoryScopeMatches(row: MemoryRecord | undefined, scope: string): row is MemoryRecord {
+  return Boolean(row && (row.scope === scope || (row.scope === undefined && row.proposalHash === undefined)))
 }
 
 // 只认领本提案唯一且仍处于链尾的写入。相同正文可能来自另一条独立提案。
-export function appliedMemory(scope: any, proposal: any, entries: any, writes: any, { allowLegacy = false }: any = {}) {
+export function appliedMemory(
+  scope: string,
+  proposal: MemoryProposalInput,
+  entries: readonly MemoryRecord[],
+  writes: readonly MemoryRecord[],
+  { allowLegacy = false }: { allowLegacy?: boolean } = {},
+): string | null {
   const [row] = writes
-  const unique = (id: any) => typeof id === 'string' && id && entries.filter((item: any) => item?.id === id).length === 1
-  if (writes.length !== 1 || !unique(row.id) || !memoryScopeMatches(row, scope) || row.governedBy || row.supersededBy) return null
+  const unique = (id: unknown): id is string =>
+    typeof id === 'string' && Boolean(id) && entries.filter((item) => item?.id === id).length === 1
+  if (writes.length !== 1 || !row || !unique(row.id) || !memoryScopeMatches(row, scope) || row.governedBy || row.supersededBy) return null
   const hash = proposal.action === 'retire' ? row.retirementHash : row.proposalHash
   if (hash === undefined ? !allowLegacy : hash !== memoryProposalHash(proposal)) return null
   if (proposal.action === 'retire') {
@@ -244,14 +418,14 @@ export function appliedMemory(scope: any, proposal: any, entries: any, writes: a
       memoryHash(row) === proposal.baseHash ? row.id : null
   }
   if (row.proposal !== proposal.id || row.status !== 'merged' || row.retiredBy) return null
-  let previous: any
+  let previous: MemoryRecord | undefined
   if (proposal.action === 'amend') {
     if (row.supersedes !== proposal.memoryId || !unique(row.supersedes)) return null
-    previous = entries.find((item: any) => item?.id === row.supersedes)
+    previous = entries.find((item) => item?.id === row.supersedes)
     if (!memoryScopeMatches(previous, scope) || previous.retiredBy || previous.status !== 'superseded' || previous.supersededBy !== row.id || previous.governedBy ||
         memoryHash(previous) !== proposal.baseHash) return null
   } else if (proposal.action !== 'add' || row.supersedes) return null
-  const expected = {
+  const expected: Partial<MemoryRecord> = {
     hashVersion: 2,
     claim: proposal.claim, kind: proposal.kind ?? previous?.kind ?? 'fact', evidence: proposal.evidence,
     ...inheritedLifecycle(proposal, previous ?? {}),
@@ -260,7 +434,11 @@ export function appliedMemory(scope: any, proposal: any, entries: any, writes: a
   return memoryHash(row) === memoryHash(expected) ? row.id : null
 }
 
-export function amendMemory(scope: any, proposal: any, opts: any = {}) {
+export function amendMemory(
+  scope: string,
+  proposal: MemoryProposalInput,
+  opts: MemoryStoreOptions = {},
+): AmendMemoryResult {
   const paths = layout(scope, opts)
   const entries = readMemory(scope, opts)
   const fence = memoryFence(proposal, entries)
@@ -272,7 +450,7 @@ export function amendMemory(scope: any, proposal: any, opts: any = {}) {
   // same millisecond as everything else that command writes, and a plain
   // timestamp put them back in the collision the burst fix removed.
   const newId = newMemoryId()
-  const replacement = {
+  const replacement: MemoryRecord = {
     id: newId,
     ts: now,
     scope,
@@ -295,7 +473,7 @@ export function amendMemory(scope: any, proposal: any, opts: any = {}) {
     // JDK-8 rule, reworded" must not silently make an expiring claim permanent.
     ...inheritedLifecycle(proposal, target),
   }
-  const next = entries.map((entry: any) =>
+  const next = entries.map((entry) =>
     entry && entry.id === target.id
       ? { ...entry, status: 'superseded', supersededBy: newId, supersededAt: now }
       : entry,
@@ -315,7 +493,11 @@ export function amendMemory(scope: any, proposal: any, opts: any = {}) {
   return { amended: true, id: newId, superseded: target.id }
 }
 
-export function retireMemory(scope: any, proposal: any, opts: any = {}) {
+export function retireMemory(
+  scope: string,
+  proposal: MemoryProposalInput,
+  opts: MemoryStoreOptions = {},
+): RetireMemoryResult {
   const paths = layout(scope, opts)
   const entries = readMemory(scope, opts)
   const fence = memoryFence(proposal, entries)
@@ -323,7 +505,7 @@ export function retireMemory(scope: any, proposal: any, opts: any = {}) {
   const target = fence.target
   const now = nowIso()
   const reason = typeof opts.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : null
-  const next = entries.map((entry: any) =>
+  const next = entries.map((entry) =>
     entry && entry.id === target.id
       ? {
           ...entry,
@@ -369,21 +551,21 @@ export function retireMemory(scope: any, proposal: any, opts: any = {}) {
  * measured the same thing (card, candidate body, target body). Two runs with the
  * same triple are the same measurement however they are named.
  */
-export function replayLedger(scope: any, opts: any = {}) {
+export function replayLedger(scope: string, opts: MemoryStoreOptions = {}): ReplayLedgerSummary | null {
   const paths = layout(scope, opts)
-  let rows: any
+  let rows: Record<string, unknown>[]
   try {
-    rows = readJsonl(paths.ledger)
-  } catch (err: any) {
+    rows = readJsonl<Record<string, unknown>>(paths.ledger)
+  } catch (err: unknown) {
     // An unreadable ledger is not "no history": say so, and let the caller
     // decide. The replay listing shows the files it could read either way.
     if (typeof opts.onError === 'function') {
-      opts.onError({ file: paths.ledger, message: err.message })
+      opts.onError({ file: paths.ledger, message: errMsg(err) })
       return null
     }
     throw err
   }
-  const measurements = new Map()
+  const measurements = new Map<string, ReplayMeasurementSummary>()
   let runs = 0
   let unplaced = 0
   for (const row of rows) {
@@ -402,7 +584,7 @@ export function replayLedger(scope: any, opts: any = {}) {
       continue
     }
     const key = `${taskHash}:${candidateHash ?? 'none'}:${targetHash ?? 'none'}`
-    const entry = measurements.get(key) ?? {
+    const entry: ReplayMeasurementSummary = measurements.get(key) ?? {
       task: typeof row.task === 'string' ? row.task : null,
       taskHash,
       candidateHash,
@@ -421,7 +603,9 @@ export function replayLedger(scope: any, opts: any = {}) {
     // Every `replay:run` line, including the ones that cannot be placed.
     runs,
     unplaced,
-    measurements: [...measurements.values()].sort((a: any, b: any) => b.runs - a.runs || String(a.task ?? '').localeCompare(String(b.task ?? ''))),
+    measurements: [...measurements.values()].sort(
+      (a, b) => b.runs - a.runs || String(a.task ?? '').localeCompare(String(b.task ?? '')),
+    ),
   }
 }
 
@@ -431,13 +615,16 @@ export function replayLedger(scope: any, opts: any = {}) {
  * An amend that *does* set a field wins, including setting it to null
  * (`validUntil: null` lifts an expiry). Only absent fields are inherited.
  */
-function inheritedLifecycle(proposal: any, target: any) {
-  const out: any = {}
-  for (const field of ['validFrom', 'validUntil', 'tags', 'when', 'notWhen', 'aliases', 'applicability', 'confidence', 'verificationTier']) {
+function inheritedLifecycle(
+  proposal: MemoryLifecycleFields,
+  target: MemoryLifecycleFields,
+): MemoryLifecycleFields {
+  const out: Record<string, unknown> = {}
+  for (const field of LIFECYCLE_FIELDS) {
     if (proposal[field] !== undefined) out[field] = proposal[field]
     else if (target[field] !== undefined) out[field] = target[field]
   }
-  return out
+  return out as MemoryLifecycleFields
 }
 
 /**
@@ -445,17 +632,21 @@ function inheritedLifecycle(proposal: any, target: any) {
  * history. The generated nebis-memory skill only reads status=merged, so the
  * claim disappears from consumption while memory.jsonl remains auditable.
  */
-export function rollbackMemoryProposal(scope: any, { memoryRollback, ...merged }: any, opts: any = {}) {
+export function rollbackMemoryProposal(
+  scope: string,
+  { memoryRollback, ...merged }: MemoryProposalInput,
+  opts: StoreScopeOptions = {},
+): number {
   const { id, action, memoryId } = merged
   assertProposalId(id)
   const paths = layout(scope, opts)
   const file = path.join(paths.merged, `${id}.json`)
-  if (readJson(file)?.id !== id) throw new ValidationError('cannot verify merged proposal')
+  if (readJson<{ id?: string } | null>(file)?.id !== id) throw new ValidationError('cannot verify merged proposal')
   assertMemoryComplete(paths.memory)
-  const entries = readJsonl(paths.memory)
+  const entries = readJsonl<MemoryRecord>(paths.memory)
   const matches = memoryWrites(entries, id)
-  const unique = (key: any) => {
-    const rows = entries.filter((row: any) => row?.id === key)
+  const unique = (key: unknown): MemoryRecord => {
+    const rows = entries.filter((row) => row?.id === key)
     if (!key || rows.length !== 1 || !memoryScopeMatches(rows[0], scope)) throw new ValidationError('ambiguous memory proposal history')
     return rows[0]
   }
@@ -474,11 +665,11 @@ export function rollbackMemoryProposal(scope: any, { memoryRollback, ...merged }
   if (done) {
     // `current` is the post-rollback digest on a retry; legacy rows have no
     // content digest, so a row for this proposal id is already the settlement.
-    if (readJsonl(paths.ledger).some((row: any) => row?.event === 'memory:rollback' && row.proposal === id &&
+    if (readJsonl<Record<string, unknown>>(paths.ledger).some((row) => row?.event === 'memory:rollback' && row.proposal === id &&
       (row.memoryRollbackHash === current || row.memoryRollbackHash === undefined))) return count
   } else {
     // 合并时 add 才得到编号，amend 则以替代行编号覆盖原编号。旧库从双向链恢复原目标。
-    const original = { ...merged, memoryId: retiring ? memoryId : previous ? merged.sourceMemoryId ?? previous.id : null }
+    const original: MemoryProposalInput = { ...merged, memoryId: retiring ? memoryId : previous ? merged.sourceMemoryId ?? previous.id : null }
     if ((memoryRollback && memoryRollback.before !== current) ||
         appliedMemory(scope, original, entries, matches, { allowLegacy: true }) !== memoryId) {
       throw new ValidationError('memory changed since merge, undo later changes first')

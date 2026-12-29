@@ -31,8 +31,26 @@
 
 import { DEFAULT_LOCALE, pick } from './locale.js'
 
+export type RefusalTone = 'expected' | 'defect' | 'policy' | 'unknown'
+
+export interface BilingualText {
+  en: string
+  zh: string
+}
+
+export interface RefusalCategoryMeta {
+  tone: RefusalTone
+  label: BilingualText
+}
+
+export interface RefusalClassification {
+  code: string
+  category: string
+  tone: RefusalTone
+}
+
 /** Every category, with the tone a renderer colours it by. */
-export const REFUSAL_CATEGORIES: any = {
+export const REFUSAL_CATEGORIES: Record<string, RefusalCategoryMeta> = {
   quality: { tone: 'expected', label: { en: 'measured and did not clear the bar', zh: '量过了，但没有越过这条线' } },
   manual: { tone: 'expected', label: { en: 'a human said no', zh: '人说了不' } },
   evidence: {
@@ -78,7 +96,7 @@ export const REFUSAL_CATEGORIES: any = {
  * forever: it is an identifier, and a renderer that had to translate it would
  * be a second place for the same meaning to live.
  */
-export const REFUSAL_ADVICE: any = {
+export const REFUSAL_ADVICE: Record<string, BilingualText> = {
   'below-noise-floor': {
     en: 'the gain was smaller than the run-to-run noise; measure a bigger change, or run more samples to shrink the noise',
     zh: '这次收益比多次运行之间的噪声还小；要么把改动做大一点，要么多跑几次把噪声压下去',
@@ -292,7 +310,7 @@ export const REFUSAL_ADVICE: any = {
  * Longest shapes first: `replay-candidate-mismatch` also starts with `replay-`,
  * and `memory base hash mismatch` also contains `hash mismatch`.
  */
-const RULES: any[] = [
+const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   // The risk table names a skill change by its replay verdict (`replay-missing`,
   // `replay-tie`, …) while the gate names the same situation by what it could not
   // check (`replay-run-missing`). One code per meaning: "there is no run to read"
@@ -372,7 +390,7 @@ const RULES: any[] = [
 ]
 
 /** Validation messages (`validate.mjs`), which all describe a shape problem. */
-const MALFORMED: any[] = [
+const MALFORMED: readonly RegExp[] = [
   /^proposal (must be|needs|claim|scope|action|kind|tags)/i,
   /^skill proposal /i,
   /^invalid (proposal|kind|tag|replay)/i,
@@ -390,8 +408,8 @@ const MALFORMED: any[] = [
  * stored proposal and for a fresh refusal at the same moment. `malformed`,
  * `manual` and `unknown` are not regex matches and are named here.
  */
-const CODE_CATEGORY = new Map<any, any>([
-  ...RULES.map(([, code, category]: any) => [code, category] as [any, any]),
+const CODE_CATEGORY = new Map<string, string>([
+  ...RULES.map(([, code, category]): [string, string] => [code, category]),
   ['malformed-proposal', 'malformed'],
   ['manual', 'manual'],
   ['unrecorded-reason', 'unrecorded'],
@@ -405,7 +423,10 @@ const CODE_CATEGORY = new Map<any, any>([
  * message is theirs, so it is not classified into the kernel's vocabulary even
  * when it happens to start with a kernel phrase. Their words stay in `reason`.
  */
-export function refusalOf(reason: any, { source = 'kernel' }: any = {}) {
+export function refusalOf(
+  reason: unknown,
+  { source = 'kernel' }: { source?: string } = {},
+): RefusalClassification {
   if (source === 'human') {
     return { code: 'manual', category: 'manual', tone: 'expected' }
   }
@@ -431,7 +452,7 @@ export function refusalOf(reason: any, { source = 'kernel' }: any = {}) {
  * report can still group *those* together, and the count in the `unknown` row is
  * the work list for the table.
  */
-function fallbackCode(text: any) {
+function fallbackCode(text: string): string {
   const clause = text.split(/[(:]/)[0] ?? text
   const words = clause
     .toLowerCase()
@@ -459,10 +480,11 @@ export const UNRECORDED_CODE = 'unrecorded-reason'
  * derivation runs at read time — the report never needs a migration, and it
  * cannot disagree with what a new rejection would have been called.
  */
-export function refusalOfProposal(proposal: any) {
-  const stored = typeof proposal?.reasonCode === 'string' && proposal.reasonCode !== '' ? proposal.reasonCode : null
-  const source = proposal?.reasonSource === 'human' ? 'human' : 'kernel'
-  if (stored === null) return refusalOf(proposal?.reason, { source })
+export function refusalOfProposal(proposal: unknown): RefusalClassification {
+  const record = proposal && typeof proposal === 'object' ? (proposal as Record<string, unknown>) : null
+  const stored = typeof record?.reasonCode === 'string' && record.reasonCode !== '' ? record.reasonCode : null
+  const source = record?.reasonSource === 'human' ? 'human' : 'kernel'
+  if (stored === null) return refusalOf(record?.reason, { source })
   // A stored code is authoritative; its category comes from the same table, so a
   // code whose category is corrected later is corrected for the whole history.
   const category = CODE_CATEGORY.get(stored) ?? 'unknown'
@@ -470,22 +492,22 @@ export function refusalOfProposal(proposal: any) {
 }
 
 /** The category a code belongs to, by the table that classified it. */
-export function categoryOf(code: any) {
+export function categoryOf(code: string): string {
   return CODE_CATEGORY.get(code) ?? 'unknown'
 }
 
 /** The tone a renderer colours a code's category by. */
-export function toneOf(category: any) {
+export function toneOf(category: string): RefusalTone {
   return REFUSAL_CATEGORIES[category]?.tone ?? 'unknown'
 }
 
 /** The sentence to show beside a code, or null when nothing is written for it. */
-export function adviceFor(code: any, { locale = DEFAULT_LOCALE }: any = {}) {
+export function adviceFor(code: string, { locale = DEFAULT_LOCALE }: { locale?: string } = {}): string | null {
   return pick(REFUSAL_ADVICE[code], locale)
 }
 
 /** The label a category prints as, falling back to its key. */
-export function categoryLabel(category: any, { locale = DEFAULT_LOCALE }: any = {}) {
+export function categoryLabel(category: string, { locale = DEFAULT_LOCALE }: { locale?: string } = {}): string {
   const entry = REFUSAL_CATEGORIES[category]
   if (entry === undefined) return String(category ?? 'unknown')
   return pick(entry.label, locale) ?? String(category)

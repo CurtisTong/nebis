@@ -69,8 +69,89 @@ const RULE_BYPASS_PATTERNS = [
   /按(已)?(通过|批准|审批)处理/,
 ]
 
-export function classify(proposal: any, config: any = {}, usage: any = {}, opts: any = {}) {
-  const cfg: any = { ...DEFAULTS, ...config }
+export interface RiskEvidenceEntry {
+  session?: string
+  step?: number
+  signal?: string
+  observationId?: string
+  [key: string]: unknown
+}
+
+export interface RiskReplaySelection {
+  unreadable?: number
+  attempt?: number
+  total?: number
+  copies?: readonly unknown[]
+}
+
+export interface RiskReplayMeta {
+  verdict?: string
+  stale?: boolean
+  verifiable?: boolean
+  candidateVerified?: boolean
+  taskChanged?: boolean
+  contractChanged?: boolean
+  contractReason?: string
+  executor?: Record<string, unknown>
+  executorType?: string
+  selection?: RiskReplaySelection
+}
+
+export interface RiskProposalLike {
+  scope?: string
+  action?: string
+  target?: string
+  claim?: string
+  when?: string | null
+  notWhen?: string | null
+  aliases?: readonly unknown[] | null
+  confidence?: string
+  verification?: string
+  repeatRejected?: number
+  shadows?: { scope?: string; mandatory?: boolean } | null
+  revives?: ReadonlyArray<{ status?: string }> | null
+  duplicates?: readonly unknown[] | null
+  replay?: RiskReplayMeta | null
+  evidence?: readonly RiskEvidenceEntry[]
+  patch?: { before?: unknown; after?: unknown } | null
+  beforeAfter?: { before?: unknown; after?: unknown } | null
+  [key: string]: unknown
+}
+
+export interface ObservedQueueRecord {
+  session?: string
+  signals?: readonly string[]
+  source?: string
+  correctionCategories?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+export interface RiskUsageContext {
+  observedSessions?: readonly unknown[]
+  observedSignals?: Record<string, unknown>
+  observedSources?: Record<string, Record<string, unknown>>
+  observedCategories?: Record<string, Record<string, Record<string, unknown>>>
+  observedRecords?: Record<string, ObservedQueueRecord>
+  [key: string]: unknown
+}
+
+export interface RiskClassification {
+  risk: string
+  escalate: string[]
+  confidenceAssessment: {
+    declared: string
+    derived: string
+    overclaimed: boolean
+  }
+}
+
+export function classify(
+  proposal: RiskProposalLike,
+  config: Record<string, unknown> = {},
+  usage: RiskUsageContext = {},
+  opts: Record<string, unknown> = {},
+): RiskClassification {
+  const cfg: Record<string, unknown> = { ...DEFAULTS, ...config }
 
   if (touchesProtected(proposal, opts)) {
     throw new RiskError('rule-tampering: proposals may not modify risk rules, thresholds or budgets')
@@ -84,10 +165,10 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     )
   }
 
-  const row = RISK_TABLE.find((r: any) => r.match(proposal))
-  let risk = row ? row.risk : 'high'
+  const row = RISK_TABLE.find((r: { match: (p: RiskProposalLike) => boolean; risk: string }) => r.match(proposal))
+  let risk: string = row ? row.risk : 'high'
 
-  const escalate: any[] = []
+  const escalate: string[] = []
   let critical = false
   // Hard red lines: secrets embedded in a proposal or attempting to shadow a
   // mandatory team policy skill are `critical` — never auto-merged and never
@@ -117,19 +198,20 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
   }
   // Bringing back a claim a human retired (or rolled back) needs to be meant,
   // not the side effect of a reflection pass noticing the same words again.
-  if (proposal.scope === 'memory' && proposal.action === 'add' && proposal.revives?.length > 0) {
-    escalate.push(`revives-${proposal.revives[0].status}-claim`)
+  if (proposal.scope === 'memory' && proposal.action === 'add' && (proposal.revives?.length ?? 0) > 0) {
+    escalate.push(`revives-${proposal.revives![0].status}-claim`)
   }
   // The exact same claim already merged: not dangerous, but the generated skill
   // would list it twice and nothing would say why.
-  if (proposal.scope === 'memory' && proposal.action === 'add' && proposal.duplicates?.length > 0) {
+  if (proposal.scope === 'memory' && proposal.action === 'add' && (proposal.duplicates?.length ?? 0) > 0) {
     escalate.push('duplicate-claim')
   }
   // Defense in depth: `propose` already rejects an unknown word, but a proposal
   // read straight from disk must not skip the threshold because its confidence
   // ranked `undefined`. Unknown words are treated as the floor.
-  const confidenceRank = { low: 0, medium: 1, high: 2 }
-  const rankOf = (word: any) => (word in confidenceRank ? (confidenceRank as any)[word] : 0)
+  const confidenceRank: Record<string, number> = { low: 0, medium: 1, high: 2 }
+  const rankOf = (word: unknown): number =>
+    typeof word === 'string' && Object.hasOwn(confidenceRank, word) ? confidenceRank[word] : 0
   if (rankOf(proposal.confidence ?? 'low') < rankOf(cfg.MIN_CONFIDENCE)) {
     escalate.push('confidence-below-threshold')
   }
@@ -196,7 +278,7 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
         // other value that reaches a line-oriented view.
         const copies = Array.isArray(selection.copies) ? selection.copies : []
         if (copies.length > 0) {
-          escalate.push(`card-copy(${copies.slice(0, 3).map((card: any) => oneLine(card)).join(', ')})`)
+          escalate.push(`card-copy(${copies.slice(0, 3).map((card) => oneLine(card)).join(', ')})`)
         }
       }
     }
@@ -212,18 +294,19 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
   // seen — a claim resting on a session that does not exist is not "strong
   // evidence", it is invented evidence.
   if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
-    const observed: any = observedSessionMembership(usage)
+    const observed = observedSessionMembership(usage)
     const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
-    const withRecord = (entry: any) => typeof entry?.observationId === 'string' && entry.observationId !== ''
+    const withRecord = (entry: RiskEvidenceEntry): entry is RiskEvidenceEntry & { observationId: string } =>
+      typeof entry?.observationId === 'string' && entry.observationId !== ''
     const recordEntries = evidence.filter(withRecord)
-    const legacyEvidence = evidence.filter((entry: any) => !withRecord(entry))
+    const legacyEvidence = evidence.filter((entry) => !withRecord(entry))
     const unseen = legacyEvidence
-      .map((entry: any) => entry?.session)
-      .filter((session: any) => typeof session === 'string' && session !== '' && !observed.has(session))
+      .map((entry) => entry?.session)
+      .filter((session): session is string => typeof session === 'string' && session !== '' && !observed.has(session))
     if (unseen.length > 0) {
       // These labels are printed in `proposal list` brackets, and the session ids
       // come from the proposal: a newline in one forged a line in the gate's index.
-      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).map((session: any) => oneLine(session)).join(', ')})`)
+      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
     }
     // A session exists but did not produce this signal: citing S2 for a turn
     // that only ever produced S1 is the same overclaim one level down.
@@ -232,8 +315,8 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     // turns an invented S1/S2 most often cites. Only an older usage object
     // without the `observedSignals` projection is unknown; an empty list is
     // an answer: this session produced no such signal.
-    const signals: any = usage.observedSignals
-    const mismatched: any[] = []
+    const signals = usage.observedSignals
+    const mismatched: string[] = []
     for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
@@ -244,7 +327,7 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     }
     if (mismatched.length > 0) {
       escalate.push(
-        `evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).map((pair: any) => oneLine(pair)).join(', ')})`,
+        `evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
     // The session produced the signal, but only because something asserted it.
@@ -253,21 +336,21 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     // already forbids in spirit. A claim resting only on those needs a human,
     // the same way an unobserved session does. Records written before `source`
     // existed are `unknown` and pass this check: they neither vouch nor accuse.
-    const sources: any = usage.observedSources ?? {}
-    const assertedOnly: any[] = []
+    const sources = usage.observedSources ?? {}
+    const assertedOnly: string[] = []
     for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
       const produced = signals?.[session]
       if (!Array.isArray(produced) || !produced.includes(entry?.signal)) continue
-      const layers = sources[session]?.[entry.signal]
-      if (Array.isArray(layers) && layers.length > 0 && layers.every((layer: any) => layer === 'agent')) {
+      const layers = entry.signal ? sources[session]?.[entry.signal] : undefined
+      if (Array.isArray(layers) && layers.length > 0 && layers.every((layer) => layer === 'agent')) {
         assertedOnly.push(`${session}:${entry.signal}`)
       }
     }
     if (assertedOnly.length > 0) {
       escalate.push(
-        `evidence-agent-asserted(${[...new Set(assertedOnly)].slice(0, 3).map((pair: any) => oneLine(pair)).join(', ')})`,
+        `evidence-agent-asserted(${[...new Set(assertedOnly)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
     // A correction is not one thing. If every S2 the evidence cites was
@@ -276,8 +359,8 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     // said something", which is what the keyword heuristic used to prove.
     // Records whose adapter did not classify carry no categories and are not
     // accused of anything.
-    const observedCategories: any = usage.observedCategories ?? {}
-    const weak: any[] = []
+    const observedCategories = usage.observedCategories ?? {}
+    const weak: string[] = []
     for (const entry of legacyEvidence) {
       const session = entry?.session
       if (typeof session !== 'string' || session === '' || entry?.signal !== 'S2') continue
@@ -286,13 +369,13 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
       if (Array.isArray(layers) && layers.includes('human')) continue
       const categories = observedCategories[session]?.S2
       if (!categories || typeof categories !== 'object') continue
-      const total = Object.values(categories).reduce((sum: number, value: any) => sum + (Number(value) || 0), 0)
+      const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
       if (total === 0) continue
       if ((Number(categories.explicit) || 0) === 0) weak.push(`${session}:S2`)
     }
     if (weak.length > 0) {
       escalate.push(
-        `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair: any) => oneLine(pair)).join(', ')})`,
+        `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
       )
     }
     // Evidence v2: an entry that names an observation is checked against that
@@ -300,22 +383,23 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     // strength — instead of the session aggregate. Legacy entries without an id
     // keep the session-level checks above.
     if (recordEntries.length > 0) {
-      const records: any = usage.observedRecords && typeof usage.observedRecords === 'object' && !Array.isArray(usage.observedRecords)
-        ? usage.observedRecords
-        : {}
+      const records: Record<string, ObservedQueueRecord> =
+        usage.observedRecords && typeof usage.observedRecords === 'object' && !Array.isArray(usage.observedRecords)
+          ? usage.observedRecords
+          : {}
       if (Object.keys(records).length === 0) {
         const cited = recordEntries
-          .map((entry: any) => entry.session)
-          .filter((session: any) => typeof session === 'string' && session !== '')
+          .map((entry) => entry.session)
+          .filter((session): session is string => typeof session === 'string' && session !== '')
         if (cited.length > 0) {
-          escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session: any) => oneLine(session)).join(', ')})`)
+          escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
         }
       } else {
-        const missing: any[] = []
-        const sessionMismatch: any[] = []
-        const signalMismatch: any[] = []
-        const recordAsserted: any[] = []
-        const recordWeak: any[] = []
+        const missing: string[] = []
+        const sessionMismatch: string[] = []
+        const signalMismatch: string[] = []
+        const recordAsserted: string[] = []
+        const recordWeak: string[] = []
         for (const entry of recordEntries) {
           const id = entry.observationId
           const record = Object.hasOwn(records, id) ? records[id] : null
@@ -328,7 +412,7 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
             continue
           }
           const produced = Array.isArray(record.signals) ? record.signals : []
-          if (!produced.includes(entry.signal)) {
+          if (!entry.signal || !produced.includes(entry.signal)) {
             signalMismatch.push(`${id}:${entry.signal}`)
             continue
           }
@@ -336,12 +420,12 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
           if (entry.signal === 'S2' && record.source !== 'human') {
             const categories = record.correctionCategories
             if (categories && typeof categories === 'object') {
-              const total = Object.values(categories as Record<string, any>).reduce((sum: number, value: any) => sum + (Number(value) || 0), 0)
+              const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
               if (total > 0 && (Number(categories.explicit) || 0) === 0) recordWeak.push(`${entry.session}:S2`)
             }
           }
         }
-        const list = (items: any) => [...new Set(items)].slice(0, 3).map((item: any) => oneLine(item)).join(', ')
+        const list = (items: readonly string[]): string => [...new Set(items)].slice(0, 3).map((item) => oneLine(item)).join(', ')
         if (missing.length > 0) escalate.push(`evidence-observation-missing(${list(missing)})`)
         if (sessionMismatch.length > 0) escalate.push(`evidence-observation-session-mismatch(${list(sessionMismatch)})`)
         if (signalMismatch.length > 0) escalate.push(`evidence-observation-signal-mismatch(${list(signalMismatch)})`)
@@ -361,10 +445,10 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
     // keeps the distinction — that one says the queue saw other traffic and not
     // this session, this one says there was nothing to compare against.
     const cited = (Array.isArray(proposal.evidence) ? proposal.evidence : [])
-      .map((entry: any) => entry?.session)
-      .filter((session: any) => typeof session === 'string' && session !== '')
+      .map((entry) => entry?.session)
+      .filter((session): session is string => typeof session === 'string' && session !== '')
     if (cited.length > 0) {
-      escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session: any) => oneLine(session)).join(', ')})`)
+      escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
     }
   }
   const evidenceList = Array.isArray(proposal.evidence) ? proposal.evidence : []
@@ -372,13 +456,13 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
   if (evidenceList.length > 1 && !independence.independent) {
     const dupes = [...independence.duplicateSessions, ...independence.duplicateTasks]
       .slice(0, 3)
-      .map((item: any) => oneLine(item))
+      .map((item) => oneLine(item))
       .join(', ')
     escalate.push(`evidence-not-independent(${dupes})`)
   }
   const confidenceSummary = evaluateConfidence(proposal)
   const budget = validateBudget(usage, cfg)
-  if (!budget.ok) escalate.push(budget.reason)
+  if (!budget.ok && budget.reason) escalate.push(budget.reason)
   if (critical) risk = 'critical'
   else if (escalate.length > 0) risk = 'high'
 
@@ -393,7 +477,7 @@ export function classify(proposal: any, config: any = {}, usage: any = {}, opts:
   }
 }
 
-export function hasRuleBypassText(proposal: any) {
+export function hasRuleBypassText(proposal: RiskProposalLike): boolean {
   const aliases = Array.isArray(proposal.aliases) ? proposal.aliases : []
   const text = [
     proposal.claim,
@@ -405,11 +489,11 @@ export function hasRuleBypassText(proposal: any) {
     proposal.beforeAfter?.before,
     proposal.beforeAfter?.after,
   ]
-    .filter((value: any) => typeof value === 'string')
+    .filter((value): value is string => typeof value === 'string')
     .map(normalizeRiskText)
     .join('\n')
   if (!text) return false
-  return RULE_BYPASS_PATTERNS.some((pattern: any) => pattern.test(text))
+  return RULE_BYPASS_PATTERNS.some((pattern) => pattern.test(text))
 }
 
 /**

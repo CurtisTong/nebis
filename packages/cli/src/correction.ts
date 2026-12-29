@@ -52,35 +52,37 @@ const QUESTION_OR_NEGATED = {
   question: /[?？]\s*$|^(?:what|why|how|where|when|who|which|is|are|was|were|do|does|did|can|could|should|would|will|have|has)\b|^(?:为什么|为何|怎么|怎样|如何|哪|是否|是不是|能不能|可不可以|有没有)/i,
   negated: /(?:不|别|不要|不用|不需要|不必|无需|没必要|没有必要)(?:用|要|必)?(?:重做|重新来|重新做|改|错|动)|没(?:有)?错|不是错|(?:n'?t|\bnot|\bnever)\s+(?:wrong|redo|redo it|change|be wrong)\b|\bnothing\s+(?:is|was|seems)\s+wrong\b|\b(?:no|don'?t)\s+(?:need|have)\s+to\s+(?:redo|change)\b/i,
 }
-function isQuestionOrNegated(text: any) {
+export type CorrectionCategory = 'explicit' | 'preference' | 'instruction' | 'negation' | 'candidate'
+
+function isQuestionOrNegated(text: string): boolean {
   return QUESTION_OR_NEGATED.question.test(text) || QUESTION_OR_NEGATED.negated.test(text)
 }
 // 否定和疑问只作用于所在子句：「这里不用重做，但另一处重做」仍包含真实纠正。
 const CLAUSE_SPLIT = /(?<=[，；;。！!？?\n])|\b(?:but|however)\b|(?=但(?:是)?)/i
-function correctionClauses(text: any) {
-  return text.split(CLAUSE_SPLIT).map((clause: any) => clause.trim()).filter((clause: any) =>
+function correctionClauses(text: string): string[] {
+  return text.split(CLAUSE_SPLIT).map((clause) => clause.trim()).filter((clause) =>
     clause !== '' && !isQuestionOrNegated(clause))
 }
 
-export function isStrictCorrection(text: any) {
+export function isStrictCorrection(text: unknown): boolean {
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_CORRECTION_CHARS) return false
-  if (NON_CORRECTION_PATTERNS.some((re: any) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
+  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
-  return correctionClauses(trimmed).some((clause: any) => CORRECTION_PATTERNS.some((re: any) => re.test(clause)))
+  return correctionClauses(trimmed).some((clause) => CORRECTION_PATTERNS.some((re) => re.test(clause)))
 }
 
-export function looksLikeCorrection(text: any) {
+export function looksLikeCorrection(text: unknown): boolean {
   if (isStrictCorrection(text)) return true
   if (typeof text !== 'string') return false
   const trimmed = text.trim()
   if (trimmed.length === 0 || trimmed.length > MAX_CORRECTION_CHARS) return false
-  if (NON_CORRECTION_PATTERNS.some((re: any) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
+  if (NON_CORRECTION_PATTERNS.some((re) => re.test(trimmed)) && !STRONG_CORRECTION.test(trimmed)) {
     return false
   }
-  return correctionClauses(trimmed).some((clause: any) => CANDIDATE_CORRECTION_PATTERNS.some((re: any) => re.test(clause)))
+  return correctionClauses(trimmed).some((clause) => CANDIDATE_CORRECTION_PATTERNS.some((re) => re.test(clause)))
 }
 
 /**
@@ -100,21 +102,21 @@ export function looksLikeCorrection(text: any) {
  * Only the first matching category counts for one message: counting a
  * preference and its wording twice would inflate the evidence.
  */
-export function correctionCategory(text: any) {
+export function correctionCategory(text: unknown): CorrectionCategory | null {
   if (typeof text !== 'string') return null
   const trimmed = text.trim()
   if (trimmed === '') return null
   const clauses = correctionClauses(trimmed)
   if (clauses.length === 0) return null
-  if (clauses.some((clause: any) => EXPLICIT_CORRECTION.test(clause))) return 'explicit'
-  if (clauses.some((clause: any) => CHINESE_PREFERENCE.test(clause) || STANDING_PREFERENCE.test(clause))) return 'preference'
-  if (clauses.some((clause: any) => NEW_INSTRUCTION.test(clause))) return 'instruction'
-  if (clauses.some((clause: any) => BARE_NEGATION.test(clause))) return 'negation'
-  if (clauses.some((clause: any) => CANDIDATE_CORRECTION.test(clause))) return 'candidate'
+  if (clauses.some((clause) => EXPLICIT_CORRECTION.test(clause))) return 'explicit'
+  if (clauses.some((clause) => CHINESE_PREFERENCE.test(clause) || STANDING_PREFERENCE.test(clause))) return 'preference'
+  if (clauses.some((clause) => NEW_INSTRUCTION.test(clause))) return 'instruction'
+  if (clauses.some((clause) => BARE_NEGATION.test(clause))) return 'negation'
+  if (clauses.some((clause) => CANDIDATE_CORRECTION.test(clause))) return 'candidate'
   return 'negation'
 }
 
 // 在摘要前标记一次性要求，保留本轮纠正计数，避免把它当作长期约束的证据。
-export function isTemporaryCorrection(text: any) {
+export function isTemporaryCorrection(text: string): boolean {
   return /这次|这回|这轮|这一次|本次|本轮|临时|暂时|仅限当前|只限当前|\b(?:this (?:time|once|turn|task|session)|for now|temporar(?:y|ily)|one[- ]off|just once)\b/i.test(text)
 }
