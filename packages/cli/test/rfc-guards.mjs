@@ -293,6 +293,7 @@ test('zero-network: packages/cli has no runtime dependencies and exposes nebis-u
 
 test('zero-network: the only HTTP listener is ui/server.mjs and binds 127.0.0.1', () => {
   const candidates = ['src', 'ui', 'bin'].flatMap((dir) => moduleFiles(path.join(cliRoot, dir)))
+  assert.ok(candidates.length >= 100, 'HTTP listener scan must cover src, ui, and bin modules')
   const listeners = candidates.filter((file) => /\bcreateServer\s*\(/.test(sourceViews(fs.readFileSync(file, 'utf8')).api))
     .map((file) => path.relative(cliRoot, file).split(path.sep).join('/'))
   assert.deepEqual(listeners, ['ui/server.mjs'], 'the offline kernel keeps its only HTTP listener in the ui bridge')
@@ -427,7 +428,9 @@ test('exposure split: shared key primitives are independent of the statistics mo
   assert.ok(!recallSpecifiers.includes('./exposure.js'), 'recall.js must not import the statistics module')
   assert.ok(!keySpecifiers.includes('./exposure.js'), 'exposure-key.js must not depend on exposure.js')
   assert.ok(exposureSpecifiers.includes('./exposure-key.js'), 'exposure.js builds on the shared key module')
-  const statsImporters = srcFiles().filter((name) => importedSpecifiers(read(name)).includes('./exposure.js')).sort()
+  const sources = srcFiles()
+  assert.ok(sources.length >= 100, 'exposure split scan must cover packages/cli/src modules')
+  const statsImporters = sources.filter((name) => importedSpecifiers(read(name)).includes('./exposure.js')).sort()
   assert.deepEqual(statsImporters, ['knowledge-review.ts'])
 })
 
@@ -444,8 +447,10 @@ test('correction primitives: pure leaf module is decoupled from hook internals',
 })
 
 test('module graph: packages/cli/src imports are acyclic', () => {
+  const sources = srcFiles()
+  assert.ok(sources.length >= 100, 'module graph scan must not be vacuous')
   const graph = new Map()
-  for (const name of srcFiles()) {
+  for (const name of sources) {
     const specifiers = importedSpecifiers(fs.readFileSync(path.join(srcDir, name), 'utf8'))
     graph.set(name, specifiers
       .filter((specifier) => /^\.\/.+\.(?:mjs|js|ts)$/.test(specifier))

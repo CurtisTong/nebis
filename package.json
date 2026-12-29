@@ -32,7 +32,7 @@
     "smoke": "node packages/cli/test/smoke.mjs",
     "doctor": "node packages/cli/bin/nebis.mjs doctor",
     "registry": "node packages/registry/bin/nebis-registry.mjs",
-    "typecheck:client": "tsc -p packages/dsh/tsconfig.client.json"
+    "typecheck:client": "tsc -p packages/dsh/tsconfig.client.json --noEmit"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

@@ -171,7 +171,9 @@ function main() {
   assert.equal(demo.cleaned, true)
   assert.ok(Array.isArray(demo.steps) && demo.steps.length > 0, 'demo should report its steps')
 
-  // 1b. Smoke-test the other packaged bins (nebis-registry, nebis-mcp, nebis-provider-gbrain).
+  // 1b. Smoke-test the other packaged bins (nebis-ui, nebis-registry, nebis-mcp, nebis-provider-gbrain).
+  const uiHelp = run('nebis-ui', ['--help'], { cwd: globalProject, env: globalEnv }).stdout
+  assert.match(uiHelp, /Usage:\s*nebis-ui/, 'nebis-ui --help should print usage')
   const registryVer = run('nebis-registry', ['--version'], { cwd: globalProject, env: globalEnv }).stdout.trim()
   assert.match(registryVer, /^\d+\.\d+\.\d+/, 'nebis-registry --version should return semver')
   const mcpInit = spawnSync(

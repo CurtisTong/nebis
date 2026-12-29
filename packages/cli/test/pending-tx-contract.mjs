@@ -167,7 +167,9 @@ test('P1 contract: every module that mutates durable product state either guards
   }
   const guarded = /assertNoPendingStoreTx|guardPendingTx|recoverStoreTx/
   const missing = []
-  for (const name of fs.readdirSync(srcDir).filter((file) => file.endsWith('.js') || file.endsWith('.ts'))) {
+  const sourceFiles = fs.readdirSync(srcDir).filter((file) => file.endsWith('.js') || file.endsWith('.ts'))
+  assert.ok(sourceFiles.length >= 100, 'pending-tx contract scan must cover packages/cli/src modules')
+  for (const name of sourceFiles) {
     const source = fs.readFileSync(path.join(srcDir, name), 'utf8')
     const hasCall = source
       .split('\n')

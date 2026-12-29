@@ -6,7 +6,7 @@ license: MIT
 
 # nebis · reflect, gate, adopt, reuse
 
-面向 0.6.2+ 本地 CLI 内核（`nebis --help` 查看核心入口，`nebis --help --all` 查看全部命令与选项）。使用本仓库源码时，以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+面向 0.6.2+ 本地 CLI 内核（`nebis --help` 查看核心入口，`nebis --help --all` 查看全部命令与选项）。使用本仓库源码时，先在仓库根目录执行 `npm ci && npm run build`，再以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 ## 先判断用户要做什么
 
