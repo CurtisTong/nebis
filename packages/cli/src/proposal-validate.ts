@@ -19,6 +19,74 @@ import { die, out, resolveContext } from './cli-core.js'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.js'
 import { MEMORY_SKILL, generateMemorySkill } from './export.js'
 import { loadTeam } from './team.js'
+import type { RiskClassification, RiskUsageContext } from './risk.js'
+import type { RefusalClassification } from './refusal.js'
+import type { ReplayRunRecord } from './replay-contract.js'
+import type { MemoryProposalInput, MemoryRecord, SkillRead, StoredProposal } from './store.js'
+import type { ReplayRun } from './store.js'
+
+export interface VerificationResult {
+  status: string
+  level: string
+  verificationLevel: string
+  verified: boolean
+  label: string
+  boundary: string
+  evidence: ReturnType<typeof verificationEvidenceOf>
+}
+
+export interface ProposalReplayHistory {
+  attempt: number
+  total: number
+  unreadable: number
+  cards: number
+  otherCards: string[]
+  copies: string[]
+}
+
+export interface JudgeRefusal {
+  merge: false
+  type: string
+  settle: boolean
+  reason: string
+  message: string
+  exit: number
+  code: string
+  category: string
+  tone: RefusalClassification['tone']
+}
+
+export interface JudgeMerge {
+  merge: true
+  risk: RiskClassification
+  overrode: string[]
+  appliedId?: string
+  code?: string
+}
+
+export type JudgeDecision = JudgeRefusal | JudgeMerge
+
+export interface JudgeOptions {
+  cwd: string
+  config?: Record<string, unknown>
+  force?: boolean
+  usage?: unknown
+  memory?: readonly MemoryRecord[] | null
+}
+
+export interface MeasuredCommands {
+  task: string | null
+  input?: string
+  score: string | null
+  runs: number | null
+  baseline: string | null
+  candidate: string | null
+}
+
+export interface InheritedSkill {
+  scope: string
+  hash: string
+}
 
 
 /**
@@ -31,7 +99,10 @@ import { loadTeam } from './team.js'
  * every claim traceable to its proof level and the run/before-after/evidence it
  * rests on. `verified` is true only when the gate's replay check passed.
  */
-function verificationResult(proposal: any, { status, level, verified, label }: any) {
+function verificationResult(
+  proposal: Record<string, unknown> | null | undefined,
+  { status, level, verified, label }: { status: string; level: string; verified: boolean; label: string },
+): VerificationResult {
   const verificationLevel = verificationLevelOf(status, level)
   return {
     status,
@@ -44,12 +115,20 @@ function verificationResult(proposal: any, { status, level, verified, label }: a
   }
 }
 
-export function verificationStatusOf(proposal: any) {
+export function verificationStatusOf(proposal: Record<string, unknown> | null | undefined): VerificationResult {
   if (proposal?.action === 'retire') {
     return verificationResult(proposal, { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' })
   }
   if (proposal?.scope === 'skill') {
-    const replay = proposal.replay
+    const replay = proposal.replay as {
+      verdict?: unknown
+      stale?: unknown
+      verifiable?: unknown
+      candidateVerified?: unknown
+      taskChanged?: unknown
+      contractChanged?: unknown
+      selection?: { attempt?: unknown; unreadable?: unknown; copies?: unknown } | null
+    } | null | undefined
     const selection = replay?.selection
     const selected =
       Number(selection?.attempt) > 1 ||
@@ -63,7 +142,7 @@ export function verificationStatusOf(proposal: any) {
       replay?.candidateVerified === true &&
       replay?.taskChanged !== true &&
       replay?.contractChanged !== true &&
-      passesGate(proposal, {}, replay).pass
+      passesGate(proposal, {}, replay as ReplayRunRecord).pass
     ) {
       return verificationResult(proposal, {
         status: 'verified-replay',
@@ -72,13 +151,14 @@ export function verificationStatusOf(proposal: any) {
         label: 'verified (scripted replay)',
       })
     }
+    const beforeAfter = proposal.beforeAfter as { before?: unknown; after?: unknown } | null | undefined
     if (
       !replay &&
       proposal.verification === 'before-after' &&
-      typeof proposal.beforeAfter?.before === 'string' &&
-      typeof proposal.beforeAfter?.after === 'string' &&
-      proposal.beforeAfter.before.trim() &&
-      proposal.beforeAfter.after.trim()
+      typeof beforeAfter?.before === 'string' &&
+      typeof beforeAfter?.after === 'string' &&
+      beforeAfter.before.trim() &&
+      beforeAfter.after.trim()
     ) {
       return verificationResult(proposal, {
         status: 'unverified-before-after',
@@ -94,7 +174,7 @@ export function verificationStatusOf(proposal: any) {
       label: 'unverified (no check script)',
     })
   }
-  if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r: any) => String(r).startsWith('evidence-'))) {
+  if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r) => String(r).startsWith('evidence-'))) {
     return verificationResult(proposal, {
       status: 'unverified',
       level: 'unverified',
@@ -120,25 +200,29 @@ export function verificationStatusOf(proposal: any) {
   })
 }
 
-export const claimWords = (value: any) => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
+export const claimWords = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 
-export function applyMemoryHistory(proposal: any, memory: any) {
+export function applyMemoryHistory(proposal: Record<string, unknown>, memory: readonly MemoryRecord[]): void {
   proposal.baseHash = null
   // Retiring a claim is a human decision. Re-adding the same words used to
   // come back as a plain low-risk add, so retirement could be undone by the
   // next reflection pass without anyone noticing — the same hole `promote`
   // had with rolled-back claims.
   const wanted = claimWords(proposal.claim)
-  const existing = memory.filter((entry: any) => entry && claimWords(entry.claim) === wanted)
+  const existing = memory.filter((entry) => entry && claimWords(entry.claim) === wanted)
   proposal.revives = existing
-    .filter((entry: any) => entry.status === 'retired' || entry.status === 'rolled_back')
-    .map((entry: any) => ({ id: entry.id, status: entry.status }))
+    .filter((entry) => entry.status === 'retired' || entry.status === 'rolled_back')
+    .map((entry) => ({ id: entry.id, status: entry.status }))
   proposal.duplicates = existing
-    .filter((entry: any) => entry.status === 'merged')
-    .map((entry: any) => entry.id)
+    .filter((entry) => entry.status === 'merged')
+    .map((entry) => entry.id)
 }
 
-export function applyRejectionHistory(proposal: any, config: any, rejected: any) {
+export function applyRejectionHistory(
+  proposal: Record<string, unknown>,
+  config: Record<string, unknown>,
+  rejected: readonly StoredProposal[],
+): void {
   // A target that keeps coming back after being rejected is a loop, not an
   // insight. Counting it here puts the number in `proposal list` before anyone
   // re-reads the body; the window is the audit window, because "recently" has to
@@ -153,7 +237,7 @@ export function applyRejectionHistory(proposal: any, config: any, rejected: any)
   const rejectWindowDays = Number(config.AUTO_MERGE_ROLLBACK_DAYS) > 0 ? Number(config.AUTO_MERGE_ROLLBACK_DAYS) : 7
   const since = Date.now() - rejectWindowDays * 86400000
   const wantedClaim = claimWords(proposal.claim)
-  const repeated = rejected.filter((entry: any) => {
+  const repeated = rejected.filter((entry) => {
     if (!entry || entry.scope !== proposal.scope) return false
     if (proposal.scope === 'skill') {
       if (entry.target !== proposal.target) return false
@@ -166,7 +250,7 @@ export function applyRejectionHistory(proposal: any, config: any, rejected: any)
   if (repeated.length > 0) proposal.repeatRejected = repeated.length
 }
 
-export function checkProposalLimit(config: any, pending: any, incoming: any) {
+export function checkProposalLimit(config: Record<string, unknown>, pending: number, incoming: number): void {
   const configuredMax = Number(config.MAX_PROPOSALS_PER_BATCH)
   const maxProposals = Number.isInteger(configuredMax) && configuredMax > 0 ? configuredMax : 3
   if (pending + incoming > maxProposals) {
@@ -176,7 +260,7 @@ export function checkProposalLimit(config: any, pending: any, incoming: any) {
 
 
 /** The "not here" message, with the scope that has it when there is one. */
-export function noProposalHere(id: any, scope: any, cwd: any) {
+export function noProposalHere(id: unknown, scope: string, cwd: string): string {
   const other = proposalElsewhere(id, scope, cwd)
   return other
     ? `no proposal ${id} in ${scope} scope; it is ${other.bucket} in ${other.scope} — re-run with --scope ${other.scope}`
@@ -200,15 +284,16 @@ export function noProposalHere(id: any, scope: any, cwd: any) {
  * `currentSkill` is passed in (null when the name is free) rather than read here,
  * so the predicate stays pure and testable.
  */
-export function skillFence(proposal: any, currentSkill: any) {
+export function skillFence(proposal: Record<string, unknown>, currentSkill: SkillRead | null): string | null {
   if (proposal?.scope !== 'skill') return null
+  const patch = proposal.patch as { after?: unknown } | null | undefined
   if (proposal.action === 'add' && currentSkill) {
     // A body identical to the patch is this proposal's own interrupted apply, not
     // a target a human took meanwhile. Refusing that as `add-over-existing` filed
     // a change that is already live under `rejected/` — finishing it is the only
     // outcome that leaves the record matching the store. Anything else is the
     // fence's job.
-    if (proposal.patch?.after === currentSkill.text) return null
+    if (patch?.after === currentSkill.text) return null
     return 'add-over-existing: the target now exists; re-propose it as amend'
   }
   if (proposal.action === 'amend' && !currentSkill) {
@@ -224,7 +309,7 @@ export function skillFence(proposal: any, currentSkill: any) {
   // is the state the `add` branch above exists to prevent. A body that differs
   // from the patch is still the fence's job.
   if (proposal.action === 'amend' && proposal.baseHash && currentSkill &&
-      proposal.patch?.after === currentSkill.text) {
+      patch?.after === currentSkill.text) {
     return null
   }
   if (proposal.baseHash) {
@@ -239,10 +324,17 @@ export function skillFence(proposal: any, currentSkill: any) {
   return null
 }
 
-export function proposalUsage(scope: any, proposal: any, cwd: any, config: any, usage: any) {
-  const observations = usage ?? observedSessions(scope, cwd)
+export function proposalUsage(
+  scope: string,
+  proposal: Record<string, unknown>,
+  cwd: string,
+  config: Record<string, unknown>,
+  usage: unknown,
+): RiskUsageContext {
+  const observations = (usage ?? observedSessions(scope, cwd)) as RiskUsageContext
   if (proposal.scope !== 'skill') return observations
-  const budget = skillDescriptionUsage(scope, cwd, config, { proposal, sources: usage?.skillSources } as any)
+  const usageRecord = usage as { skillSources?: unknown } | null | undefined
+  const budget = skillDescriptionUsage(scope, cwd, config, { proposal, sources: usageRecord?.skillSources })
   return { ...observations, ...budget }
 }
 
@@ -278,13 +370,24 @@ export function proposalUsage(scope: any, proposal: any, cwd: any, config: any, 
  * catches it and says the kernel could not judge the proposal.
  */
 
-export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, force = false, usage = null, memory = null }: any = {}): any {
-  const id = proposal?.id
+export function judgeProposal(
+  scope: string,
+  proposal: Record<string, unknown>,
+  { cwd, config = {}, force = false, usage = null, memory = null }: JudgeOptions = {} as JudgeOptions,
+): JudgeDecision {
+  const id = proposal?.id as string
   // `memory` is an optional snapshot a caller that judges many proposals
   // already holds; without it every pending memory proposal re-reads the file.
-  const entries = proposal?.scope === 'memory' && id ? (memory ?? readMemory(scope, { cwd })) : []
+  const entries: readonly MemoryRecord[] = proposal?.scope === 'memory' && id ? (memory ?? readMemory(scope, { cwd })) : []
   const writes = memoryWrites(entries, id)
-  const refuse = (type: any, settle: any, reason: any, message: any, exit: any = 3, named: any = refusalOf(reason)) => ({
+  const refuse = (
+    type: string,
+    settle: boolean,
+    reason: string,
+    message: string,
+    exit: number = 3,
+    named: RefusalClassification = refusalOf(reason),
+  ): JudgeRefusal => ({
     merge: false,
     type,
     settle: settle && !writes.length,
@@ -297,7 +400,7 @@ export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, for
   //    skipped validation is settled here rather than left waiting forever.
   try {
     assertProposalShape(proposal)
-  } catch (err: any) {
+  } catch (err) {
     if (!(err instanceof ValidationError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
   }
@@ -318,21 +421,21 @@ export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, for
   //    own review is unusable whatever the store says about its target.
   try {
     classify(proposal, config, {}, { cwd })
-  } catch (err: any) {
+  } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
   }
   // 4. The skill's name and the target fence: the store may have moved under the
   //    proposal (the body edited, the name taken, the target deleted).
-  let currentSkill = null
+  let currentSkill: SkillRead | null = null
   if (proposal.scope === 'skill') {
     try {
       assertProposalSkillName(proposal.target)
-    } catch (err: any) {
+    } catch (err) {
       if (!(err instanceof ValidationError)) throw err
       return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
     }
-    currentSkill = readSkill(scope, proposal.target, { cwd })
+    currentSkill = readSkill(scope, proposal.target as string, { cwd })
     const fence = skillFence(proposal, currentSkill)
     if (fence !== null) return refuse('target', true, fence, `${id} rejected: ${fence}`)
   }
@@ -348,27 +451,29 @@ export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, for
       4,
     )
   }
-  const appliedId = writes.length ? appliedMemory(scope, proposal, entries, writes) : null
+  const appliedId = writes.length ? appliedMemory(scope, proposal as MemoryProposalInput, entries, writes) : null
   if (writes.length && !appliedId) {
     const reason = 'cannot verify interrupted memory change'
     return refuse('target', false, reason, `${id}: ${reason}. Inspect memory.jsonl before retrying.`)
   }
   // 提案等待期间可能已有相同内容被采纳或退役。仅排除本次已核实的写入。
   if (proposal.scope === 'memory' && proposal.action === 'add') {
-    applyMemoryHistory(proposal, entries.filter((row: any) => row !== writes[0]))
+    applyMemoryHistory(proposal, entries.filter((row) => row !== writes[0]))
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
   if (proposal.scope === 'skill' && proposal.action !== 'retire' && config?.teamMode === true) {
-    const team = config.__teamState?.team ?? loadTeam({ cwd, config })
-    if (team.usable && team.policies?.includes(proposal.target)) {
-      proposal.shadows = { ...(proposal.shadows ?? {}), scope: 'team', mandatory: true }
+    const teamState = config.__teamState as { team?: { usable?: boolean; policies?: string[] } } | null | undefined
+    const team = teamState?.team ?? loadTeam({ cwd, config })
+    if (team.usable && team.policies?.includes(proposal.target as string)) {
+      const shadows = proposal.shadows as Record<string, unknown> | null | undefined
+      proposal.shadows = { ...(shadows ?? {}), scope: 'team', mandatory: true }
     }
   }
   const counted = proposalUsage(scope, proposal, cwd, config, usage)
-  let risk: any
+  let risk: RiskClassification
   try {
     risk = classify(proposal, config, counted, { cwd })
-  } catch (err: any) {
+  } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
   }
@@ -386,7 +491,7 @@ export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, for
     )
   }
   // 7. The two a human can wave through. Neither settles the proposal.
-  const overrode: any[] = []
+  const overrode: string[] = []
   if (risk.risk === 'high') {
     const why = risk.escalate.join(', ') || 'rule'
     if (!force) {
@@ -418,9 +523,9 @@ export function judgeProposal(scope: any, proposal: any, { cwd, config = {}, for
   return { merge: true, risk, overrode, ...(appliedId ? { appliedId } : {}) }
 }
 
-export function settledCopy(scope: any, id: any, cwd: any) {
+export function settledCopy(scope: string, id: unknown, cwd: string): { bucket: string; proposal: StoredProposal } | null {
   for (const bucket of ['merged', 'rolled_back', 'rejected']) {
-    const found = listProposals(scope, bucket, { cwd }).find((proposal: any) => proposal?.id === id)
+    const found = listProposals(scope, bucket, { cwd }).find((proposal) => proposal?.id === id)
     if (found) return { bucket, proposal: found }
   }
   return null
@@ -433,7 +538,7 @@ export const PATCH_PREVIEW_LINES = 40
 export const PATCH_PREVIEW_CHARS = 4000
 
 
-export function previewPatch(text: any) {
+export function previewPatch(text: string): string {
   const lines = text.split('\n')
   if (lines.length <= PATCH_PREVIEW_LINES && text.length <= PATCH_PREVIEW_CHARS) return text
   const shown = lines.slice(0, PATCH_PREVIEW_LINES).join('\n').slice(0, PATCH_PREVIEW_CHARS)
@@ -477,20 +582,20 @@ export function previewPatch(text: any) {
  * re-running after a broken invocation is not a second attempt at the same
  * measurement.
  */
-export function replayRunHistory(scope: any, citedId: any, { cwd }: any = {}) {
+export function replayRunHistory(scope: string, citedId: unknown, { cwd }: { cwd?: string } = {}): ProposalReplayHistory {
   let unreadable = 0
   const runs = listReplayRuns(scope, { cwd, onError: () => { unreadable += 1 } })
-  const cited = runs.find((entry: any) => entry?.id === citedId)
+  const cited = runs.find((entry) => entry?.id === citedId)
   if (!cited) return { attempt: 1, total: 0, unreadable, cards: 0, otherCards: [], copies: [] }
-  const named = (value: any) => (typeof value === 'string' && value !== '' ? value : 'none')
-  const bodyKey = (entry: any) => `${named(entry.candidateHash)}:${named(entry.targetHash)}`
-  const cardOf = (entry: any) => named(entry.task)
-  const usable = runs.filter((entry: any) => runBlocker(entry) === null)
-  const sameBody = usable.filter((entry: any) => bodyKey(entry) === bodyKey(cited))
+  const named = (value: unknown): string => (typeof value === 'string' && value !== '' ? value : 'none')
+  const bodyKey = (entry: ReplayRun): string => `${named(entry.candidateHash)}:${named(entry.targetHash)}`
+  const cardOf = (entry: ReplayRun): string => named(entry.task)
+  const usable = runs.filter((entry) => runBlocker(entry) === null)
+  const sameBody = usable.filter((entry) => bodyKey(entry) === bodyKey(cited))
   const sameCard = sameBody
-    .filter((entry: any) => cardOf(entry) === cardOf(cited))
-    .sort((a: any, b: any) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? a.id)))
-  const index = sameCard.findIndex((entry: any) => entry.id === citedId)
+    .filter((entry) => cardOf(entry) === cardOf(cited))
+    .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? a.id)))
+  const index = sameCard.findIndex((entry) => entry.id === citedId)
   const cards = [...new Set(sameBody.map(cardOf))].sort()
   // The same measurement under a second name. The group key is the card id, so
   // writing a *new* card file resets the attempt count — and an agent that wants
@@ -503,7 +608,7 @@ export function replayRunHistory(scope: any, citedId: any, { cwd }: any = {}) {
   // A team measuring two aspects of one change gives the two cards different
   // commands, so this does not fire on that. Legacy runs (no `candidateHash`)
   // are excluded: `none:none` would group unrelated old measurements together.
-  const definitionKey = (entry: any) =>
+  const definitionKey = (entry: ReplayRun): string =>
     JSON.stringify([
       entry.baseline?.cmd ?? null,
       entry.candidate?.cmd ?? null,
@@ -515,8 +620,8 @@ export function replayRunHistory(scope: any, citedId: any, { cwd }: any = {}) {
       entry.candidate?.cwd ?? null,
     ])
   const copies = cited.candidateHash
-    ? [...new Set(sameBody.filter((entry: any) => definitionKey(entry) === definitionKey(cited)).map(cardOf))]
-        .filter((card: any) => card !== cardOf(cited))
+    ? [...new Set(sameBody.filter((entry) => definitionKey(entry) === definitionKey(cited)).map(cardOf))]
+        .filter((card) => card !== cardOf(cited))
         .sort()
     : []
   return {
@@ -524,19 +629,24 @@ export function replayRunHistory(scope: any, citedId: any, { cwd }: any = {}) {
     total: sameCard.length,
     unreadable,
     cards: cards.length,
-    otherCards: cards.filter((card: any) => card !== cardOf(cited)),
+    otherCards: cards.filter((card) => card !== cardOf(cited)),
     copies,
   }
 }
 
-export function hydrateReplay(scope: any, proposal: any, { cwd, strict = false }: any = {}) {
-  const runId = proposal?.replay?.runId
+export function hydrateReplay(
+  scope: string,
+  proposal: Record<string, unknown>,
+  { cwd, strict = false }: { cwd?: string; strict?: boolean } = {},
+): ReplayRunRecord | null {
+  const replayMeta = proposal?.replay as { runId?: unknown } | null | undefined
+  const runId = replayMeta?.runId
   if (!runId) return null
 
-  let run: any
+  let run: ReplayRunRecord | null
   try {
     run = readReplayRun(scope, runId, { cwd })
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof ValidationError) {
       if (strict) die(err.message, 3)
       return null
@@ -560,7 +670,7 @@ export function hydrateReplay(scope: any, proposal: any, { cwd, strict = false }
   //   hash === current body        -> measured this body (or measured its absence)
   //   hash !== current body        -> stale: the body changed after the run
   //   null and a body exists now   -> the body appeared after the run
-  const current = proposal.scope === 'skill' ? readSkill(scope, proposal.target, { cwd }) : null
+  const current = proposal.scope === 'skill' ? readSkill(scope, proposal.target as string, { cwd }) : null
   const currentHash = current ? current.hash.slice(0, 12) : null
   const recordsHash = Object.prototype.hasOwnProperty.call(run, 'targetHash')
   const stale = proposal.scope !== 'skill' || !recordsHash ? null : run.targetHash !== currentHash
@@ -572,8 +682,9 @@ export function hydrateReplay(scope: any, proposal: any, { cwd, strict = false }
   // before the field and a card that named no artifact are the same case here:
   // neither can vouch for a body.
   const candidateHash = typeof run.candidateHash === 'string' ? run.candidateHash : null
+  const patch = proposal.patch as { after?: unknown } | null | undefined
   const bodyAfter =
-    proposal.scope === 'skill' && typeof proposal.patch?.after === 'string' ? proposal.patch.after : null
+    proposal.scope === 'skill' && typeof patch?.after === 'string' ? patch.after : null
   const candidateExpected = bodyAfter === null ? null : sha256(bodyAfter).slice(0, 12)
   const candidateVerified =
     candidateHash === null || candidateExpected === null ? null : candidateHash === candidateExpected
@@ -584,7 +695,7 @@ export function hydrateReplay(scope: any, proposal: any, { cwd, strict = false }
   // `null` means the run predates the field — unverifiable, not changed.
   const taskChanged = (() => {
     if (typeof run.taskHash !== 'string') return null
-    let currentTask = null
+    let currentTask: ReturnType<typeof readReplayTask> = null
     try {
       currentTask = readReplayTask(scope, run.task, { cwd })
     } catch {
@@ -683,10 +794,15 @@ export function hydrateReplay(scope: any, proposal: any, { cwd, strict = false }
  * (a command can name a path and ignore it), so a warning built on it would be
  * noise that reads like a guarantee.
  */
-export function measuredCommands(scope: any, proposal: any, { cwd }: any = {}) {
-  const runId = proposal?.replay?.runId
+export function measuredCommands(
+  scope: string,
+  proposal: Record<string, unknown>,
+  { cwd }: { cwd?: string } = {},
+): MeasuredCommands | null {
+  const replayMeta = proposal?.replay as { runId?: unknown } | null | undefined
+  const runId = replayMeta?.runId
   if (typeof runId !== 'string' || runId === '') return null
-  let run: any
+  let run: ReplayRunRecord | null
   try {
     run = readReplayRun(scope, runId, { cwd })
   } catch {
@@ -695,14 +811,16 @@ export function measuredCommands(scope: any, proposal: any, { cwd }: any = {}) {
     return null
   }
   if (!run || typeof run !== 'object') return null
-  const baseline = typeof run.baseline?.cmd === 'string' ? run.baseline.cmd : null
-  const candidate = typeof run.candidate?.cmd === 'string' ? run.candidate.cmd : null
+  const baselineSide = run.baseline
+  const candidateSide = run.candidate
+  const baseline = typeof baselineSide?.cmd === 'string' ? baselineSide.cmd : null
+  const candidate = typeof candidateSide?.cmd === 'string' ? candidateSide.cmd : null
   if (baseline === null && candidate === null) return null
   return {
     task: typeof run.task === 'string' ? run.task : null,
     ...(run.input === 'artifact-stdin' ? { input: run.input } : {}),
     score: typeof run.score === 'string' ? run.score : null,
-    runs: Number.isInteger(run.runs) ? run.runs : null,
+    runs: typeof run.runs === 'number' && Number.isInteger(run.runs) ? run.runs : null,
     baseline,
     candidate,
   }
@@ -714,10 +832,10 @@ export function measuredCommands(scope: any, proposal: any, { cwd }: any = {}) {
  * it cannot see. `add` over an inherited skill silently shadows it; `amend`
  * reports "does not exist" while `nebis skills` lists it.
  */
-export function inheritedSkill(scope: any, name: any, cwd: any) {
+export function inheritedSkill(scope: string, name: unknown, cwd: string): InheritedSkill | null {
   for (const other of ['project', 'user', 'builtin']) {
     if (other === scope) continue
-    const found = readSkill(other, name, { cwd })
+    const found = readSkill(other, name as string, { cwd })
     if (found) return { scope: other, hash: found.hash.slice(0, 12) }
   }
   return null

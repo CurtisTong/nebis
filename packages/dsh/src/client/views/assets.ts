@@ -1,17 +1,61 @@
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import { CAPTURE_ROUTE } from '../constants.js'
 import { React, h } from '../host.js'
 import { fill, formatters, num, ownElement, request, slugOf, word } from '../store.js'
+import type { ActionKind, AssetBeforeAfterValue, AssetCapture, AssetEdit, AssetItem, CaptureMode, Outcome, PanelState, PendingAsset, PendingRow, Store, Translator, WhyState } from '../store.js'
 import { Outcomes } from './flow.js'
 import { ActionDrawer } from './proposals.js'
-
-
 
     /* ------------------------------------------------------------------ assets */
 
     export const ASSET_CATS = ['all', 'dev', 'doc', 'review', 'comms', 'general']
     export const ASSET_TABS = ['assets', 'pending', 'team']
 
-    export function copyValue(text: any) {
+    export interface AssetBeforeAfterProps {
+      value?: AssetBeforeAfterValue | null
+      t: Translator
+    }
+
+    export interface AssetCardProps {
+      asset: AssetItem
+      t: Translator
+      open: boolean
+      onToggle: () => void
+      onCopy: (text: string) => void
+      onShare: (asset: AssetItem) => void
+      onDownload: (asset: AssetItem) => void
+    }
+
+    export interface AssetsPageProps {
+      store: Store
+      state: PanelState
+      t: Translator
+      openAction: (kind: ActionKind, id: string, opener: HTMLElement | null) => void
+      runAction: () => void
+      closeAction: () => void
+      retryAction: () => void
+      setReason: (reason: string) => void
+      why?: WhyState | null
+      openWhy: () => void
+      refuseFromSummary: (id: string) => void
+      pendingRows: PendingRow[]
+      outcomes: Outcome[]
+      dismissOutcome: (id: string) => void
+      actionError: string | null
+      reload: () => Promise<void>
+    }
+
+    interface AssetStat {
+      label: string
+      value: number
+      sub: string
+      link?: boolean
+      valueCount?: number
+    }
+
+    type Focusable = HTMLElement & { disabled?: boolean }
+
+    export function copyValue(text: unknown) {
       try {
         if (typeof navigator !== 'undefined' && navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
           return navigator.clipboard.writeText(String(text)).then(() => true, () => false)
@@ -22,7 +66,7 @@ import { ActionDrawer } from './proposals.js'
       return Promise.resolve(false)
     }
 
-    export function downloadJsonFile(name: any, payload: any) {
+    export function downloadJsonFile(name: string, payload: unknown) {
       try {
         if (typeof document === 'undefined' || typeof Blob === 'undefined' || typeof URL === 'undefined' ||
             typeof URL.createObjectURL !== 'function' || typeof document.createElement !== 'function') return false
@@ -38,7 +82,7 @@ import { ActionDrawer } from './proposals.js'
       }
     }
 
-    export function assetWhen(iso: any, t: any) {
+    export function assetWhen(iso: unknown, t: Translator) {
       if (typeof iso !== 'string' || iso.length < 10) return ''
       const when = Date.parse(iso)
       if (!Number.isFinite(when)) return ''
@@ -48,25 +92,25 @@ import { ActionDrawer } from './proposals.js'
       return fill(t('assets.daysAgo'), { n: days })
     }
 
-    export function assetKindLabel(kind: any, t: any) {
+    export function assetKindLabel(kind: unknown, t: Translator) {
       return kind === 'playbook' ? t('assets.kindPlaybook') : t('assets.kindRule')
     }
 
-    export function assetCatLabel(cat: any, t: any) {
-      return ASSET_CATS.includes(cat) && cat !== 'all' ? t('assets.cat.' + cat) : String(cat ?? '')
+    export function assetCatLabel(cat: unknown, t: Translator) {
+      return typeof cat === 'string' && ASSET_CATS.includes(cat) && cat !== 'all' ? t('assets.cat.' + cat) : String(cat ?? '')
     }
 
-    export function assetTierText(asset: any, t: any) {
+    export function assetTierText(asset: AssetItem, t: Translator) {
       const base = word(t, `assets.tier.${asset.tier}`, asset.tier ?? '')
       return asset.tierDetail && asset.tierDetail !== base ? `${base} · ${asset.tierDetail}` : base
     }
 
-    export function assetReuseText(asset: any, t: any) {
+    export function assetReuseText(asset: AssetItem, t: Translator) {
       const last = asset.lastUsedAt ? fill(t('assets.reuseLast'), { when: assetWhen(asset.lastUsedAt, t) }) : ''
       return fill(t('assets.reuse'), { n: num(asset.reusesTotal), last })
     }
 
-    export function assetShareMarkdown(asset: any, t: any) {
+    export function assetShareMarkdown(asset: AssetItem, t: Translator) {
       const lines = [
         `## ${asset.title}`,
         '',
@@ -82,14 +126,14 @@ import { ActionDrawer } from './proposals.js'
       return lines.join('\n')
     }
 
-    export function assetRefinePrompt(item: any, t: any) {
+    export function assetRefinePrompt(item: PendingAsset, t: Translator) {
       return fill(t('assets.refinePrompt'), {
         tool: item.tool || (t('assets.kindRule')),
         body: item.body || item.title || '',
       })
     }
 
-    export function AssetBeforeAfter(props: any) {
+    export function AssetBeforeAfter(props: AssetBeforeAfterProps) {
       const { value, t } = props
       if (!value || (!value.before && !value.after)) return null
       return h('div', { className: 'nb-aba' },
@@ -102,12 +146,12 @@ import { ActionDrawer } from './proposals.js'
       )
     }
 
-    export function AssetCard(props: any) {
+    export function AssetCard(props: AssetCardProps) {
       const { asset, t, open, onToggle, onCopy, onShare, onDownload } = props
       const evidence = Array.isArray(asset.evidence) ? asset.evidence : []
       const shown = evidence.slice(0, 6)
       const evidenceText = evidence.length
-        ? shown.map((entry: any) => `${entry.signal || 'S?'} · ${entry.session || '—'}`).join(', ') +
+        ? shown.map((entry) => `${entry.signal || 'S?'} · ${entry.session || '—'}`).join(', ') +
           (evidence.length > shown.length ? ` · ${fill(t('assets.evidenceMore'), { n: evidence.length - shown.length })}` : '')
         : t('assets.noEvidence')
       const audit = asset.audit || {}
@@ -122,7 +166,7 @@ import { ActionDrawer } from './proposals.js'
       return h('article', { className: 'nb-acard' + (open ? ' nb-acard--open' : '') },
         h('div', { className: 'nb-acard__head' },
           h('div', { className: 'nb-acard__main' },
-            h('h3', { className: 'nb-acard__title', title: asset.body || asset.title }, asset.title),
+            h('h3', { className: 'nb-acard__title', title: asset.body || asset.title || undefined }, asset.title),
             asset.summary && asset.summary !== asset.title ? h('p', { className: 'nb-acard__summary' }, asset.summary) : null,
             h('div', { className: 'nb-ameta' },
               h('span', { className: `nb-abadge nb-abadge--${asset.kind}` }, assetKindLabel(asset.kind, t)),
@@ -162,7 +206,7 @@ import { ActionDrawer } from './proposals.js'
           ),
           h('details', { className: 'nb-aaudit' },
             h('summary', null, t('assets.audit')),
-            h('div', { className: 'nb-aaudit__grid' }, auditRows.map((line: any, index: any) => h('div', { key: index }, line))),
+            h('div', { className: 'nb-aaudit__grid' }, auditRows.map((line, index) => h('div', { key: index }, line))),
           ),
         ) : null,
       )
@@ -173,7 +217,7 @@ import { ActionDrawer } from './proposals.js'
      * standalone page renders. It is a React view in the host slot, not a
      * framed document: the host's theme, language and focus rules still apply.
      */
-    export function AssetsPage(props: any) {
+    export function AssetsPage(props: AssetsPageProps) {
       const {
         store, state, t, openAction, runAction, closeAction, retryAction, setReason,
         why, openWhy, refuseFromSummary, pendingRows, outcomes, dismissOutcome, actionError, reload,
@@ -185,18 +229,18 @@ import { ActionDrawer } from './proposals.js'
       React.useEffect(() => {
         if (!modal && !state.assetDigest) return undefined
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
-        const onKey = (event: any) => {
+        const onKey = (event: KeyboardEvent) => {
           if (event.key === 'Escape') store.set({ assetCapture: null, assetDigest: false })
         }
         document.addEventListener('keydown', onKey)
         return () => document.removeEventListener('keydown', onKey)
       }, [Boolean(modal), Boolean(state.assetDigest)])
 
-      const modalRef = React.useRef(null)
-      const set = (patch: any) => store.set(patch)
-      const toast = (message: any) => store.set({ assetToast: message })
-      const copy = (text: any, message: any = undefined) => {
-        copyValue(text).then((ok: any) => {
+      const modalRef = React.useRef<HTMLDivElement | null>(null)
+      const set = (patch: Partial<PanelState>) => store.set(patch)
+      const toast = (message: string) => store.set({ assetToast: message })
+      const copy = (text: unknown, message: string | undefined = undefined) => {
+        copyValue(text).then((ok) => {
           if (ok) toast(message || t('assets.toastCopied'))
           else toast(t('assets.copyFailed'))
         })
@@ -208,7 +252,7 @@ import { ActionDrawer } from './proposals.js'
         if (opener !== null && opener !== undefined && opener.isConnected !== false && typeof opener.focus === 'function') opener.focus()
       }
 
-      const captureEntry = async (entry: any) => {
+      const captureEntry = async (entry: Record<string, unknown>): Promise<boolean> => {
         if (store.get().assetBusy) return false
         store.set({ assetBusy: true })
         try {
@@ -222,25 +266,25 @@ import { ActionDrawer } from './proposals.js'
           toast(t('assets.toastCaptured'))
           await reload()
           return true
-        } catch (err: any) {
-          toast(String((err && err.message) || err))
+        } catch (err) {
+          toast(String((err as { message?: unknown } | null | undefined)?.message || err))
           return false
         } finally {
           store.set({ assetBusy: false })
         }
       }
 
-      const openCapture = (mode: any, opener: any = null) => {
+      const openCapture = (mode: CaptureMode, opener: HTMLElement | null = null) => {
         store.rememberOpener('asset', opener)
         set({ assetCapture: { mode, kind: 'rule', title: '', body: '', before: '', after: '', host: '', text: '', busy: false, error: null } })
       }
 
-      const openDigest = (opener: any = null) => {
+      const openDigest = (opener: HTMLElement | null = null) => {
         store.rememberOpener('asset', opener)
         set({ assetDigest: true })
       }
 
-      const sendCapture = async (m: any, entry: any) => {
+      const sendCapture = async (m: AssetCapture, entry: Record<string, unknown>) => {
         set({ assetCapture: { ...m, busy: true, error: null } })
         try {
           const answer = await request(CAPTURE_ROUTE, entry)
@@ -262,9 +306,9 @@ import { ActionDrawer } from './proposals.js'
           closeModal()
           toast(t('assets.toastCaptured'))
           await reload()
-        } catch (err: any) {
+        } catch (err) {
           const current = store.get().assetCapture
-          if (current !== null) set({ assetCapture: { ...current, busy: false, error: String((err && err.message) || err) } })
+          if (current !== null) set({ assetCapture: { ...current, busy: false, error: String((err as { message?: unknown } | null | undefined)?.message || err) } })
         }
       }
 
@@ -280,7 +324,7 @@ import { ActionDrawer } from './proposals.js'
           }
           const before = m.before.trim()
           const after = m.after.trim()
-          const entry: any = {
+          const entry: Record<string, unknown> = {
             scope: m.kind === 'playbook' ? 'skill' : 'memory',
             kind: m.kind,
             title,
@@ -298,7 +342,7 @@ import { ActionDrawer } from './proposals.js'
         }
         const host = m.host.trim()
         const tool = /^[a-z0-9][a-z0-9._-]{0,63}$/i.test(host) ? host.toLowerCase() : 'ui-import'
-        const first = text.split(/\r?\n/).find((line: any) => line.trim() !== '') || text
+        const first = text.split(/\r?\n/).find((line) => line.trim() !== '') || text
         return sendCapture(m, {
           scope: 'memory',
           kind: 'rule',
@@ -313,19 +357,19 @@ import { ActionDrawer } from './proposals.js'
         if (!modal && !state.assetDigest) return undefined
         const node = modalRef.current
         if (node && typeof node.querySelectorAll === 'function') {
-          const list: any[] = Array.from(node.querySelectorAll('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
-            .filter((element: any) => !element.disabled)
+          const list: Focusable[] = Array.from(node.querySelectorAll<Focusable>('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
+            .filter((element) => !element.disabled)
           if (list.length > 0 && typeof document !== 'undefined' && !node.contains(document.activeElement)) list[0].focus()
         }
         if (typeof document === 'undefined' || typeof document.addEventListener !== 'function') return undefined
-        const onKey = (event: any) => {
+        const onKey = (event: KeyboardEvent) => {
           if (event.key === 'Escape') {
             closeModal()
             return
           }
           if (event.key !== 'Tab' || !node || typeof node.querySelectorAll !== 'function') return
-          const list: any[] = Array.from(node.querySelectorAll('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
-            .filter((element: any) => !element.disabled)
+          const list: Focusable[] = Array.from(node.querySelectorAll<Focusable>('button, input, select, textarea, [href], [tabindex]:not([tabindex="-1"])'))
+            .filter((element) => !element.disabled)
           if (list.length === 0) return
           const first = list[0]
           const last = list[list.length - 1]
@@ -374,7 +418,7 @@ import { ActionDrawer } from './proposals.js'
       const tab = ASSET_TABS.includes(state.assetTab) ? state.assetTab : 'assets'
       const pendingRowsSafe = Array.isArray(pendingRows) ? pendingRows : []
 
-      const stats = [
+      const stats: AssetStat[] = [
         { label: t('assets.statTotal'), value: num(summary.totalAssets), sub: fill(t('assets.statTotalSub'), { rules: num(summary.rules), playbooks: num(summary.playbooks) }) },
         {
           label: fill(t('assets.statReuse'), { days }),
@@ -392,7 +436,7 @@ import { ActionDrawer } from './proposals.js'
         const cat = ASSET_CATS.includes(state.assetCat) ? state.assetCat : 'all'
         const kind = ['all', 'rule', 'playbook'].includes(state.assetKind) ? state.assetKind : 'all'
         const query = String(state.assetQuery ?? '').trim().toLowerCase()
-        const filtered = assets.filter((asset: any) => {
+        const filtered = assets.filter((asset) => {
           if (cat !== 'all' && asset.category !== cat) return false
           if (kind !== 'all' && asset.kind !== kind) return false
           if (query && !(`${asset.title ?? ''} ${asset.body ?? ''} ${asset.summary ?? ''}`.toLowerCase().includes(query))) return false
@@ -404,9 +448,9 @@ import { ActionDrawer } from './proposals.js'
           const node = ownElement('nb-asset-search')
           if (node && typeof node.focus === 'function') node.focus()
         }
-        const downloadAsset = (asset: any) => {
+        const downloadAsset = (asset: AssetItem) => {
           const name = `${String(asset.id || 'asset').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
-          const payload: any = {
+          const payload: Record<string, unknown> = {
             scope: asset.kind === 'playbook' ? 'skill' : 'memory',
             kind: asset.kind === 'playbook' ? 'playbook' : (asset.subkind || 'rule'),
             title: asset.title,
@@ -423,7 +467,7 @@ import { ActionDrawer } from './proposals.js'
         return h(React.Fragment, null,
           h('div', { className: 'nb-atoolbar' },
             h('div', { className: 'nb-apills', role: 'group', 'aria-label': t('assets.catLabel') },
-              ASSET_CATS.map((key: any) => h('button', {
+              ASSET_CATS.map((key) => h('button', {
                 key, type: 'button',
                 className: 'nb-apill' + (cat === key ? ' nb-apill--on' : ''),
                 'aria-pressed': cat === key ? 'true' : 'false',
@@ -432,12 +476,12 @@ import { ActionDrawer } from './proposals.js'
             h('div', { className: 'nb-asearch' },
               h('select', {
                 className: 'nb-select', value: kind, 'aria-label': t('assets.kindLabel'),
-                onChange: (event: any) => set({ assetKind: event.target.value }),
-              }, ['all', 'rule', 'playbook'].map((key: any) => h('option', { key, value: key }, t('assets.kind.' + key)))),
+                onChange: (event) => set({ assetKind: (event.target as HTMLSelectElement).value }),
+              }, ['all', 'rule', 'playbook'].map((key) => h('option', { key, value: key }, t('assets.kind.' + key)))),
               h('input', {
                 id: 'nb-asset-search', type: 'search', className: 'nb-lookup__input', placeholder: t('assets.searchPh'),
                 value: state.assetQuery ?? '', 'aria-label': t('assets.searchLabel'),
-                onChange: (event: any) => set({ assetQuery: event.target.value }),
+                onChange: (event) => set({ assetQuery: event.target.value }),
               }),
               // Always present while the assets tab is: a reader knows how many
               // rows are shown, and the live region announces a filter change.
@@ -456,14 +500,14 @@ import { ActionDrawer } from './proposals.js'
                 h('p', { className: 'nb-note' }, assets.length === 0
                   ? t('assets.emptyAssetsDesc')
                   : fill(t('assets.noMatchesDesc'), { total: formatters.count(assets.length) })))
-            : h('div', { className: 'nb-alist' }, filtered.map((asset: any) => h(AssetCard, {
+            : h('div', { className: 'nb-alist' }, filtered.map((asset) => h(AssetCard, {
                 key: asset.id,
                 asset,
                 t,
                 open: Boolean(state.assetOpen?.[asset.id]),
                 onToggle: () => set({ assetOpen: { ...(state.assetOpen ?? {}), [asset.id]: !state.assetOpen?.[asset.id] } }),
-                onCopy: (text: any) => copy(text),
-                onShare: (item: any) => copy(assetShareMarkdown(item, t)),
+                onCopy: (text) => copy(text),
+                onShare: (item) => copy(assetShareMarkdown(item, t)),
                 onDownload: downloadAsset,
               }))),
         )
@@ -472,30 +516,30 @@ import { ActionDrawer } from './proposals.js'
       const renderPendingTab = () => {
         const deferred = state.assetDeferred ?? {}
         const edits = state.assetEdits ?? {}
-        const ordered = pending.filter((item: any) => deferred[item.id] === undefined)
-          .concat(pending.filter((item: any) => deferred[item.id] === true))
-        const titleOf = (item: any) => edits[item.id]?.title ?? item.title
-        const bodyOf = (item: any) => edits[item.id]?.body ?? item.body
-        const change = (item: any, patch: any) => set({
+        const ordered = pending.filter((item) => deferred[item.id] === undefined)
+          .concat(pending.filter((item) => deferred[item.id] === true))
+        const titleOf = (item: PendingAsset) => edits[item.id]?.title ?? item.title
+        const bodyOf = (item: PendingAsset) => edits[item.id]?.body ?? item.body
+        const change = (item: PendingAsset, patch: Partial<AssetEdit>) => set({
           assetEdits: { ...edits, [item.id]: { title: titleOf(item), body: bodyOf(item), ...patch } },
         })
         return h(React.Fragment, null,
           h('div', { className: 'nb-atoolbar' },
             h('div', { className: 'nb-note' }, t('assets.statPendingSub')),
             h('div', { className: 'nb-acard__actions' },
-              h('button', { type: 'button', className: 'nb-btn', onClick: (event: any) => openCapture('import', event?.currentTarget ?? null) }, t('assets.importBtn')),
-              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event: any) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))),
+              h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openCapture('import', event?.currentTarget ?? null) }, t('assets.importBtn')),
+              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))),
           ),
           ordered.length === 0
             ? h('div', { className: 'nb-aempty' },
                 h('h3', null, t('assets.emptyPendingTitle')),
                 h('p', { className: 'nb-note' }, t('assets.emptyPendingDesc')))
-            : h('div', { className: 'nb-alist' }, ordered.map((item: any) => {
+            : h('div', { className: 'nb-alist' }, ordered.map((item) => {
                 const title = titleOf(item)
                 const body = bodyOf(item)
                 const isDeferred = deferred[item.id] === true
                 const acting = action?.id === item.id
-                const row = pendingRowsSafe.find((candidate: any) => candidate?.id === item.id) ?? null
+                const row = pendingRowsSafe.find((candidate) => candidate?.id === item.id) ?? null
                 const downloadDraft = () => {
                   const draft = JSON.parse(JSON.stringify(item.draftProposal || {
                     id: item.id, scope: 'memory', action: 'add', target: 'memory.jsonl',
@@ -504,12 +548,12 @@ import { ActionDrawer } from './proposals.js'
                   const name = `${String(item.id || 'proposal').replace(/[^a-zA-Z0-9_-]/g, '_')}.json`
                   if (downloadJsonFile(name, draft)) toast(fill(t('assets.downloaded'), { name }))
                 }
-                const accept = (event: any) => {
+                const accept = (event: ReactMouseEvent<HTMLButtonElement>) => {
                   if (item.sourceType === 'proposal') {
                     openAction('approve', item.id, event?.currentTarget ?? null)
                     return
                   }
-                  const entry: any = {
+                  const entry: Record<string, unknown> = {
                     scope: item.kind === 'playbook' ? 'skill' : 'memory',
                     kind: item.kind === 'playbook' ? 'playbook' : 'rule',
                     title: title.trim() || body.trim().slice(0, 80),
@@ -518,11 +562,11 @@ import { ActionDrawer } from './proposals.js'
                     tool: item.tool || 'ui-bridge',
                   }
                   if (item.beforeAfter) entry.beforeAfter = item.beforeAfter
-                  void captureEntry(entry).then((ok: any) => {
+                  void captureEntry(entry).then((ok) => {
                     if (ok) set({ assetDeferred: { ...(store.get().assetDeferred ?? {}), [item.id]: 'dismissed' } })
                   })
                 }
-                const dismiss = (event: any) => {
+                const dismiss = (event: ReactMouseEvent<HTMLButtonElement>) => {
                   if (item.sourceType === 'proposal') {
                     openAction('reject', item.id, event?.currentTarget ?? null)
                     return
@@ -556,14 +600,14 @@ import { ActionDrawer } from './proposals.js'
                           h('input', {
                             id: `nb-asset-title-${slugOf(item.id)}`, className: 'nb-lookup__input', value: title,
                             maxLength: 200,
-                            onChange: (event: any) => change(item, { title: event.target.value }),
+                            onChange: (event) => change(item, { title: event.target.value }),
                           })),
                         h('div', { className: 'nb-afield' },
                           h('label', { htmlFor: `nb-asset-body-${slugOf(item.id)}` }, t('assets.bodyLabel')),
                           h('textarea', {
                             id: `nb-asset-body-${slugOf(item.id)}`, className: 'nb-textarea', rows: 3, value: body,
                             maxLength: 64000,
-                            onChange: (event: any) => change(item, { body: event.target.value }),
+                            onChange: (event) => change(item, { body: (event.target as HTMLTextAreaElement).value }),
                           }))),
                   h(AssetBeforeAfter, { value: item.beforeAfter, t }),
                   h('div', { className: 'nb-acard__actions nb-acard__actions--split' },
@@ -592,7 +636,7 @@ import { ActionDrawer } from './proposals.js'
                     ),
                   ),
                   acting ? h(ActionDrawer, {
-                    action, row, error: actionError, t,
+                    action: action!, row, error: actionError, t,
                     onReason: setReason, onConfirm: runAction, onCancel: closeAction, onRetry: retryAction,
                     onRefuse: refuseFromSummary, onChain: undefined, why, onWhy: openWhy,
                   }) : null,
@@ -602,9 +646,9 @@ import { ActionDrawer } from './proposals.js'
       }
 
       const renderTeamTab = () => {
-        const shareable = assets.filter((asset: any) => asset.shareReady)
+        const shareable = assets.filter((asset) => asset.shareReady)
         const audit = d.audit ?? {}
-        const auditRows = [
+        const auditRows: Array<[string, unknown]> = [
           [t('assets.teamAuditKernel'), audit.version || '—'],
           [t('assets.teamAuditScope'), d.scope || '—'],
           [fill(t('assets.teamAuditQueue'), { days }), formatters.count(num(audit.queueRecords))],
@@ -620,7 +664,7 @@ import { ActionDrawer } from './proposals.js'
           h('h3', { className: 'nb-asub' }, t('assets.teamShareable'), h('span', { className: 'nb-atab__count' }, formatters.count(shareable.length))),
           shareable.length === 0
             ? h('div', { className: 'nb-aempty' }, h('p', { className: 'nb-note' }, t('assets.noShareReady')))
-            : h('div', { className: 'nb-alist' }, shareable.map((asset: any) => h('article', { key: asset.id, className: 'nb-acard' },
+            : h('div', { className: 'nb-alist' }, shareable.map((asset) => h('article', { key: asset.id, className: 'nb-acard' },
                 h('div', { className: 'nb-acard__head' },
                   h('div', { className: 'nb-acard__main' },
                     h('h3', { className: 'nb-acard__title' }, asset.title),
@@ -645,7 +689,7 @@ import { ActionDrawer } from './proposals.js'
                 h('p', { className: 'nb-note' }, t('assets.teamNotConfiguredDesc')))
             : teamAssets.length === 0
               ? h('div', { className: 'nb-aempty' }, h('h3', null, t('assets.teamEmptyTitle')))
-              : h('div', { className: 'nb-alist' }, teamAssets.map((asset: any) => h('article', { key: asset.id, className: 'nb-acard' },
+              : h('div', { className: 'nb-alist' }, teamAssets.map((asset) => h('article', { key: asset.id, className: 'nb-acard' },
                   h('div', { className: 'nb-acard__head' },
                     h('div', { className: 'nb-acard__main' },
                       h('h3', { className: 'nb-acard__title' }, asset.title),
@@ -669,19 +713,19 @@ import { ActionDrawer } from './proposals.js'
                             scope: 'skill', kind: 'playbook', title: asset.title,
                             claim: String(asset.body || '').slice(0, 2000),
                             body: asset.body, tool: 'ui-team',
-                          }).then((ok: any) => { if (ok) toast(t('assets.toastTeamAdded')) })
+                          }).then((ok) => { if (ok) toast(t('assets.toastTeamAdded')) })
                         },
                       }, t('assets.teamImport'))),
                   ),
                 ))),
           h('details', { className: 'nb-aaudit' },
             h('summary', null, t('assets.mgrSummary')),
-            h('div', { className: 'nb-aaudit__grid' }, auditRows.map(([key, value]: any, index: any) => h('div', { key: index }, `${key}: ${value}`)))),
+            h('div', { className: 'nb-aaudit__grid' }, auditRows.map(([key, value], index) => h('div', { key: index }, `${key}: ${value}`)))),
         )
       }
 
       const digestMarkdown = () => {
-        const top = [...assets].sort((a: any, b: any) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
+        const top = [...assets].sort((a, b) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
         return [
           `# ${t('assets.digestTitle')} · ${d.projectName || ''}`,
           '',
@@ -693,16 +737,16 @@ import { ActionDrawer } from './proposals.js'
           '',
           `## ${t('assets.digestTopTitle')}`,
           ...(top.length > 0
-            ? top.map((asset: any, index: any) => `${index + 1}. ${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)
+            ? top.map((asset, index) => `${index + 1}. ${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)
             : [`- ${t('assets.digestEmpty')}`]),
         ].join('\n')
       }
 
       const renderDigest = () => {
-        const top = [...assets].sort((a: any, b: any) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
+        const top = [...assets].sort((a, b) => num(b.reusesTotal) - num(a.reusesTotal)).slice(0, 3)
         return h('div', {
           className: 'nb-amback', role: 'dialog', 'aria-modal': 'true', 'aria-label': t('assets.digestTitle'),
-          onClick: (event: any) => { if (event.target === event.currentTarget) closeModal() },
+          onClick: (event) => { if (event.target === event.currentTarget) closeModal() },
         },
           h('div', { className: 'nb-amodal', ref: modalRef },
             h('div', { className: 'nb-amodal__head' },
@@ -715,7 +759,7 @@ import { ActionDrawer } from './proposals.js'
               })),
               h('h3', { className: 'nb-asub' }, t('assets.digestTopTitle')),
               top.length > 0
-                ? h('ol', { className: 'nb-adigest__list' }, top.map((asset: any) => h('li', { key: asset.id }, `${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)))
+                ? h('ol', { className: 'nb-adigest__list' }, top.map((asset) => h('li', { key: asset.id }, `${asset.title} · ${formatters.count(num(asset.reusesTotal))}`)))
                 : h('p', { className: 'nb-note' }, t('assets.digestEmpty'))),
             h('div', { className: 'nb-amodal__foot' },
               h('button', { type: 'button', className: 'nb-btn', onClick: closeModal }, t('assets.close')),
@@ -725,13 +769,13 @@ import { ActionDrawer } from './proposals.js'
       }
 
       const renderCapture = () => {
-        const m = modal
+        const m = modal!
         const manual = m.mode === 'manual'
-        const setM = (patch: any) => set({ assetCapture: { ...store.get().assetCapture, ...patch } })
+        const setM = (patch: Partial<AssetCapture>) => set({ assetCapture: { ...store.get().assetCapture!, ...patch } })
         return h('div', {
           className: 'nb-amback', role: 'dialog', 'aria-modal': 'true',
           'aria-label': manual ? t('assets.manualTitle') : t('assets.importTitle'),
-          onClick: (event: any) => { if (event.target === event.currentTarget) closeModal() },
+          onClick: (event) => { if (event.target === event.currentTarget) closeModal() },
         },
           h('div', { className: 'nb-amodal', ref: modalRef },
             h('div', { className: 'nb-amodal__head' },
@@ -742,7 +786,7 @@ import { ActionDrawer } from './proposals.js'
               ? h(React.Fragment, null,
                   h('div', { className: 'nb-afield' },
                     h('label', { htmlFor: 'nb-asset-kind' }, t('assets.kind.rule') + ' / ' + t('assets.kind.playbook')),
-                    h('select', { id: 'nb-asset-kind', className: 'nb-select', value: m.kind, onChange: (event: any) => setM({ kind: event.target.value }) },
+                    h('select', { id: 'nb-asset-kind', className: 'nb-select', value: m.kind, onChange: (event) => setM({ kind: (event.target as HTMLSelectElement).value }) },
                       h('option', { value: 'rule' }, t('assets.kind.rule')),
                       h('option', { value: 'playbook' }, t('assets.kind.playbook')))),
                   h('div', { className: 'nb-afield' },
@@ -750,25 +794,25 @@ import { ActionDrawer } from './proposals.js'
                     h('input', {
                       id: 'nb-asset-title', className: 'nb-lookup__input', value: m.title, maxLength: 200,
                       autoFocus: true,
-                      onChange: (event: any) => setM({ title: event.target.value }),
+                      onChange: (event) => setM({ title: event.target.value }),
                     })),
                   h('div', { className: 'nb-afield' },
                     h('label', { htmlFor: 'nb-asset-body' }, t('assets.bodyLabel')),
                     h('textarea', {
                       id: 'nb-asset-body', className: 'nb-textarea', rows: 5, value: m.body, maxLength: 64000,
-                      onChange: (event: any) => setM({ body: event.target.value }),
+                      onChange: (event) => setM({ body: (event.target as HTMLTextAreaElement).value }),
                     })),
                   h('div', { className: 'nb-afield' },
                     h('label', { htmlFor: 'nb-asset-before' }, t('assets.beforeOpt')),
                     h('textarea', {
                       id: 'nb-asset-before', className: 'nb-textarea', rows: 2, value: m.before, maxLength: 4000,
-                      onChange: (event: any) => setM({ before: event.target.value }),
+                      onChange: (event) => setM({ before: (event.target as HTMLTextAreaElement).value }),
                     })),
                   h('div', { className: 'nb-afield' },
                     h('label', { htmlFor: 'nb-asset-after' }, t('assets.afterOpt')),
                     h('textarea', {
                       id: 'nb-asset-after', className: 'nb-textarea', rows: 2, value: m.after, maxLength: 4000,
-                      onChange: (event: any) => setM({ after: event.target.value }),
+                      onChange: (event) => setM({ after: (event.target as HTMLTextAreaElement).value }),
                     })),
                 )
               : h(React.Fragment, null,
@@ -776,14 +820,14 @@ import { ActionDrawer } from './proposals.js'
                     h('label', { htmlFor: 'nb-asset-host' }, t('assets.importHost')),
                     h('input', {
                       id: 'nb-asset-host', className: 'nb-lookup__input', value: m.host,
-                      onChange: (event: any) => setM({ host: event.target.value }),
+                      onChange: (event) => setM({ host: event.target.value }),
                     })),
                   h('div', { className: 'nb-afield' },
                     h('label', { htmlFor: 'nb-asset-text' }, t('assets.importLabel')),
                     h('textarea', {
                       id: 'nb-asset-text', className: 'nb-textarea', rows: 6, value: m.text, maxLength: 64000,
                       autoFocus: true,
-                      onChange: (event: any) => setM({ text: event.target.value }),
+                      onChange: (event) => setM({ text: (event.target as HTMLTextAreaElement).value }),
                     })),
                 ),
             m.error ? h('div', { className: 'nb-error', role: 'alert' }, m.error) : null,
@@ -800,7 +844,7 @@ import { ActionDrawer } from './proposals.js'
         h('div', { className: 'nb-atabrow' },
           h('div', {
             className: 'nb-atabs', role: 'tablist',
-            onKeyDown: (event: any) => {
+            onKeyDown: (event) => {
               if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return
               event.preventDefault?.()
               const at = ASSET_TABS.indexOf(tab)
@@ -811,7 +855,7 @@ import { ActionDrawer } from './proposals.js'
               const node = ownElement(`nb-asset-tab-${ASSET_TABS[next]}`)
               if (node && typeof node.focus === 'function') node.focus()
             },
-          }, ASSET_TABS.map((key: any) => {
+          }, ASSET_TABS.map((key) => {
             const count = key === 'assets' ? assets.length : key === 'pending' ? pending.length : null
             return h('button', {
               key, id: `nb-asset-tab-${key}`, type: 'button', role: 'tab',
@@ -824,12 +868,12 @@ import { ActionDrawer } from './proposals.js'
           h('div', { className: 'nb-assets__bar' },
             h('span', { className: 'nb-assets__scope' }, `${t('assets.realBadge')} · ${d.projectName || ''}`),
             h('div', { className: 'nb-acard__actions' },
-              h('button', { type: 'button', className: 'nb-btn', onClick: (event: any) => openDigest(event?.currentTarget ?? null) }, t('assets.monthlyCard')),
-              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event: any) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))))),
+              h('button', { type: 'button', className: 'nb-btn', onClick: (event) => openDigest(event?.currentTarget ?? null) }, t('assets.monthlyCard')),
+              h('button', { type: 'button', className: 'nb-btn nb-btn--primary', onClick: (event) => openCapture('manual', event?.currentTarget ?? null) }, t('assets.addManual'))))),
         Array.isArray(d.warnings) && d.warnings.length > 0
           ? h('div', { className: 'nb-note nb-note--quiet' }, d.warnings.join(' · '))
           : null,
-        h('div', { className: 'nb-astats' }, stats.map((stat: any, index: any) => {
+        h('div', { className: 'nb-astats' }, stats.map((stat, index) => {
           const parts = [
             h('div', { key: 'top', className: 'nb-astat__top' },
               h('div', { className: 'nb-astat__label' }, stat.label),

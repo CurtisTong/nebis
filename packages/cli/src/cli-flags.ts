@@ -1,7 +1,8 @@
 import { BATCH_ID } from './store.js'
+import type { CliFlags } from './types.js'
 
 /** Validate flags against the command that owns them. */
-export function commandFlagError(command: any, flags: any, args: any) {
+export function commandFlagError(command: string, flags: CliFlags, args: string[]): string | undefined {
   const owners = {
     delivery: 'usage', check: 'reflect-submit',
     title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add',
@@ -18,7 +19,8 @@ export function commandFlagError(command: any, flags: any, args: any) {
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.
-  const active = (flag: any) => (typeof flags[flag] === 'boolean' ? flags[flag] : flags[flag] !== undefined)
+  const active = (flag: string): boolean =>
+    typeof flags[flag] === 'boolean' ? flags[flag] : flags[flag] !== undefined
   for (const [flag, owner] of Object.entries(owners)) {
     if (active(flag) && command !== owner) return `--${flag} is only for ${owner}`
   }

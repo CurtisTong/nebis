@@ -1,14 +1,100 @@
 /**
  * Core data contracts for the nebis CLI kernel.
  *
- * Phase 2 introduces this file as the single place for the highest-traffic
+ * Phase 2 introduced this file as the single place for the highest-traffic
  * shapes shared by storage, proposals, risk, replay, team policy and the public
- * API. The types are intentionally permissive while the per-module migration is
- * in progress: Phase 3 tightens individual modules without changing runtime
- * behaviour or the on-disk format.
+ * API. The types started permissive during the migration; the explicit `any`
+ * cleanup has since moved the shared contracts below to concrete shapes without
+ * changing runtime behaviour or the on-disk format.
  */
 
 export type JsonValue = string | number | boolean | null | JsonValue[] | { [key: string]: JsonValue }
+
+/** An open JSON object read from disk or a host payload. Values are untrusted until narrowed. */
+export type JsonObject = { [key: string]: unknown }
+
+/**
+ * Parsed CLI flags (`node:util` parseArgs values). Known flags are typed so a
+ * command reads them directly; the index signature still admits an unknown
+ * flag for validation paths such as `commandFlagError`.
+ */
+export type CliFlagValue = string | boolean | string[] | undefined
+
+export interface CliFlags {
+  scope?: string
+  tool?: string
+  host?: string
+  pack?: string
+  out?: string
+  source?: string
+  days?: string
+  locale?: string
+  kind?: string
+  file?: string
+  reason?: string
+  command?: string
+  apply?: boolean
+  write?: boolean
+  uninstall?: boolean
+  json?: boolean
+  force?: boolean
+  'auto-recall'?: boolean
+  'allow-unsafe-local'?: boolean
+  preview?: boolean
+  html?: boolean
+  'review-token'?: string
+  dir?: string
+  'trusted-policy-hash'?: string
+  changed?: string[]
+  skill?: string
+  draft?: boolean
+  'no-export'?: boolean
+  title?: string
+  before?: string
+  after?: string
+  when?: string
+  'not-when'?: string
+  tags?: string
+  aliases?: string
+  'valid-until'?: string
+  action?: string
+  id?: string[]
+  text?: string
+  'reason-codes'?: string
+  context?: string
+  'task-type'?: string
+  path?: string
+  compact?: boolean
+  'expect-batch'?: string
+  'expect-attempt'?: string
+  check?: boolean
+  done?: boolean
+  cancel?: boolean
+  all?: boolean
+  runs?: string
+  examples?: boolean
+  restore?: string
+  show?: string
+  projects?: string
+  session?: string
+  delivery?: string
+  'any-scope'?: boolean
+  list?: boolean
+  limit?: string
+  emit?: string
+  job?: string
+  rollback?: boolean
+  'no-probe'?: boolean
+  verify?: boolean
+  'recover-tx'?: boolean
+  'repair-ledger'?: boolean
+  exact?: boolean
+  skills?: boolean
+  'skill-admissions'?: boolean
+  help?: boolean
+  version?: boolean
+  [key: string]: CliFlagValue
+}
 
 export type SignalType = 'S0' | 'S1' | 'S2' | 'S3' | 'S4' | string
 
@@ -167,5 +253,76 @@ export interface TrustReport {
 /** Stable public surface re-exported from `api.ts`. */
 export interface ApiExports {
   main?: (...args: unknown[]) => unknown
+  [key: string]: unknown
+}
+
+/* ------------------------------------------------------------ risk input */
+
+/** One evidence entry cited by a proposal. */
+export interface RiskEvidenceEntry {
+  session?: string
+  step?: number
+  signal?: string
+  observationId?: string
+  [key: string]: unknown
+}
+
+export interface RiskReplaySelection {
+  unreadable?: number
+  attempt?: number
+  total?: number
+  copies?: readonly unknown[]
+}
+
+export interface RiskReplayMeta {
+  verdict?: string
+  stale?: boolean
+  verifiable?: boolean
+  candidateVerified?: boolean
+  taskChanged?: boolean
+  contractChanged?: boolean
+  contractReason?: string
+  executor?: Record<string, unknown>
+  executorType?: string
+  selection?: RiskReplaySelection
+}
+
+/** The proposal fields risk classification reads; unknown proposals are still accepted. */
+export interface RiskProposalLike {
+  scope?: string
+  action?: string
+  target?: string
+  claim?: string
+  when?: string | null
+  notWhen?: string | null
+  aliases?: readonly unknown[] | null
+  confidence?: string
+  verification?: string
+  repeatRejected?: number
+  shadows?: { scope?: string; mandatory?: boolean } | null
+  revives?: ReadonlyArray<{ status?: string }> | null
+  duplicates?: readonly unknown[] | null
+  replay?: RiskReplayMeta | null
+  evidence?: readonly RiskEvidenceEntry[]
+  patch?: { before?: unknown; after?: unknown } | null
+  beforeAfter?: { before?: unknown; after?: unknown } | null
+  [key: string]: unknown
+}
+
+export interface ObservedQueueRecord {
+  session?: string
+  signals?: readonly string[]
+  source?: string
+  correctionCategories?: Record<string, unknown> | null
+  [key: string]: unknown
+}
+
+/** The observed-session maps risk and reflection use as evidence. */
+export interface RiskUsageContext {
+  observedSessions?: readonly unknown[]
+  observedSignals?: Record<string, unknown>
+  observedSources?: Record<string, Record<string, unknown>>
+  observedCategories?: Record<string, Record<string, Record<string, unknown>>>
+  observedRecords?: Record<string, ObservedQueueRecord>
   [key: string]: unknown
 }

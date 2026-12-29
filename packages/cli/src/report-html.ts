@@ -31,6 +31,7 @@ import { DEFAULT_LOCALE } from './locale.js'
 import { categoryLabel } from './refusal.js'
 import { layout } from './store.js'
 import { exists } from './util.js'
+import type { ReportPayload } from './report-helpers.js'
 
 const ESCAPES = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }
 
@@ -38,16 +39,16 @@ const INLINE_ICON_SVG =
   '<svg class="mark" viewBox="0 0 512 512" aria-hidden="true"><rect width="512" height="512" rx="112" fill="#0F172A"/><circle cx="246" cy="256" r="146" fill="none" stroke="#F8FAFC" stroke-width="28"/><circle cx="246" cy="256" r="94" fill="none" stroke="#38BDF8" stroke-width="26"/><path d="M274 282 L332 340 L432 240" fill="none" stroke="#0F172A" stroke-width="58" stroke-linecap="square" stroke-linejoin="miter" stroke-miterlimit="6"/><path d="M282 290 L332 340 L424 248" fill="none" stroke="#FBBF24" stroke-width="30" stroke-linecap="butt" stroke-linejoin="miter" stroke-miterlimit="6"/></svg>'
 
 /** Text from the store, made safe for the one place a reader will not expect it. */
-function esc(value: any) {
-  return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (char: any) => (ESCAPES as any)[char])
+function esc(value: unknown): string {
+  return String(value === null || value === undefined ? '' : value).replace(/[&<>"']/g, (char) => (ESCAPES as Record<string, string>)[char])
 }
 
 /** `{name}` substitution, the same shape the panel and the kernel use. */
-function fill(template: any, params: any = {}) {
-  return String(template).replace(/\{(\w+)\}/g, (whole: any, key: any) => (params[key] === undefined ? '' : String(params[key])))
+function fill(template: unknown, params: Record<string, unknown> = {}): string {
+  return String(template).replace(/\{(\w+)\}/g, (whole, key) => (params[key] === undefined ? '' : String(params[key])))
 }
 
-const rate = (value: any) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
+const rate = (value: number | null | undefined) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
 
 /**
  * The document's own words, per language.
@@ -212,17 +213,20 @@ const LABELS = {
   },
 }
 
+type ReportLabels = typeof LABELS.en
+
 /** The words for a report, in the language the payload says it is written in. */
-export function labelsFor(locale: any) {
-  return (LABELS as any)[locale] ?? LABELS[DEFAULT_LOCALE]
+export function labelsFor(locale: string): ReportLabels {
+  const table = LABELS as Record<string, ReportLabels>
+  return table[locale] ?? table[DEFAULT_LOCALE]
 }
 
-function scopeWord(labels: any, scope: any) {
-  return labels.scopes[scope] ?? String(scope ?? '')
+function scopeWord(labels: ReportLabels, scope: string | null | undefined): string {
+  return (labels.scopes as Record<string, string>)[scope ?? ''] ?? String(scope ?? '')
 }
 
-function actionWord(labels: any, action: any) {
-  return labels.actions[action] ?? String(action ?? '')
+function actionWord(labels: ReportLabels, action: string | null | undefined): string {
+  return (labels.actions as Record<string, string>)[action ?? ''] ?? String(action ?? '')
 }
 
 /**
@@ -232,7 +236,7 @@ function actionWord(labels: any, action: any) {
  * not share a unit, and a written page that implied a narrowing funnel would be
  * the shape `report` exists to refuse to draw.
  */
-export function renderReportHtml(report: any) {
+export function renderReportHtml(report: ReportPayload): string {
   const { capture, reflection, gate, consumption, coverage, history } = report
   const locale = report.locale ?? DEFAULT_LOCALE
   const labels = labelsFor(locale)
@@ -279,7 +283,7 @@ export function renderReportHtml(report: any) {
   ]
   const stageCards = stages
     .map(
-      ([name, value, detail]: any) =>
+      ([name, value, detail]) =>
         `<div class="stage"><b>${esc(name)}</b><span class="n">${esc(value)}</span><div class="d">${esc(detail)}</div></div>`,
     )
     .join('\n    ')
@@ -300,7 +304,7 @@ export function renderReportHtml(report: any) {
             records: open.records,
             attempts: open.attempts,
             produced,
-          }) + (open.producedUnknown > 0 ? fill(labels.unplaced, { n: open.producedUnknown }) : ''),
+          }) + (open.producedUnknown !== null && open.producedUnknown > 0 ? fill(labels.unplaced, { n: open.producedUnknown }) : ''),
         )}</p>`
 
   const pendingTable =
@@ -311,7 +315,7 @@ export function renderReportHtml(report: any) {
     <tbody>
     ${gate.pending.rows
       .map(
-        (pending: any) =>
+        (pending) =>
           `<tr><td class="${pending.veto === null ? 'pass' : 'refused'}">` +
           `${esc(pending.veto === null ? labels.wouldPass : `${pending.veto.type} ${pending.veto.code}`)}</td>` +
           `<td>${esc(scopeWord(labels, pending.scope))}/${esc(actionWord(labels, pending.action))} <code>${esc(pending.target)}</code></td>` +
@@ -329,7 +333,7 @@ export function renderReportHtml(report: any) {
     <thead><tr><th>${esc(labels.decision)}</th><th>${esc(labels.what)}</th><th>${esc(labels.when)}</th><th>${esc(labels.why)}</th></tr></thead>
     <tbody>
     ${gate.recent.rows
-      .map((recent: any) => {
+      .map((recent) => {
         // Why, in the form that is true: the person's words when a person refused
         // it, the kernel's code when the kernel did. `manual` is the kernel's name
         // for "a human did it" — printing it where the sentence that was actually
@@ -350,7 +354,7 @@ export function renderReportHtml(report: any) {
                 ? recent.reason
                 : (recent.code ?? recent.reason ?? '')
         return (
-          `<tr><td>${esc(labels.buckets[recent.bucket] ?? recent.bucket)}</td>` +
+          `<tr><td>${esc((labels.buckets as Record<string, string>)[recent.bucket] ?? recent.bucket)}</td>` +
           `<td>${esc(scopeWord(labels, recent.scope))}/${esc(actionWord(labels, recent.action))} <code>${esc(recent.target)}</code></td>` +
           `<td>${esc(recent.at === null ? labels.dateUnknown : String(recent.at).slice(0, 10))}</td>` +
           `<td>${esc(why)}${recent.forced ? ` (${esc(recent.autoMerged ? labels.autoMergedTag : labels.forcedTag)})` : ''}</td></tr>`
@@ -370,7 +374,7 @@ export function renderReportHtml(report: any) {
     <tbody>
     ${gate.rejected.byCode
       .map(
-        (refused: any) =>
+        (refused) =>
           `<tr><td>${esc(categoryLabel(refused.category, { locale }))} · ${esc(labels.tones[refused.tone] ?? refused.tone)}</td>` +
           // A person's refusal has the code `manual`, which is the kernel's word
           // for "a human did it" — the row's kind already says that, and a code is a
@@ -400,7 +404,7 @@ export function renderReportHtml(report: any) {
 
   // A pruned window is not an empty one, and the sentence has to be on the page:
   // the counts above are what is still retained, not what happened.
-  const caveats: any[] = []
+  const caveats: string[] = []
   const sinceDay = String(report.since).slice(0, 10)
   if (coverage.queue.complete === false) {
     caveats.push(
@@ -417,23 +421,24 @@ export function renderReportHtml(report: any) {
     caveats.length === 0
       ? ''
       : `<div class="caveats"><b>${esc(labels.lower)}</b><ul>${caveats
-          .map((line: any) => `<li>${esc(line)}</li>`)
+          .map((line) => `<li>${esc(line)}</li>`)
           .join('')}</ul></div>`
 
   const warnings =
     report.warnings.length === 0
       ? ''
-      : `<h2>${esc(labels.warnings)}</h2><ul>${report.warnings.map((line: any) => `<li>${esc(line)}</li>`).join('')}</ul>`
+      : `<h2>${esc(labels.warnings)}</h2><ul>${report.warnings.map((line) => `<li>${esc(line)}</li>`).join('')}</ul>`
 
-  const skillAdmissions = report.skillAdmissions
+  const admissions = report.skillAdmissions
+  const skillAdmissions = admissions
     ? (() => {
-        const sa = report.skillAdmissions
+        const sa = admissions
         const rows = sa.events
-          .flatMap((event: any) =>
-            event.decisions.map((decision: any) => {
+          .flatMap((event) =>
+            event.decisions.map((decision) => {
               const exemptions = (decision.exemptions ?? [])
                 .map(
-                  (entry: any) =>
+                  (entry) =>
                     `${entry.code} by ${entry.approvedBy} (${entry.approvedAt}..${entry.expiresAt}${entry.ticket ? `, ${entry.ticket}` : ''})`,
                 )
                 .join('; ')
@@ -448,19 +453,19 @@ export function renderReportHtml(report: any) {
           .join('\n    ')
         const skillRows = sa.bySkill
           .map(
-            (row: any) =>
+            (row) =>
               `<tr><td><code>${esc(row.skill)}</code></td>` +
               `<td>${esc(`${row.admitted}/${row.denied}/${row.excluded}/${row.unknown}`)}</td>` +
               `<td>${esc(row.lastAdmission)}${row.lastTs ? ` @ ${esc(row.lastTs)}` : ''}</td>` +
-              `<td>${esc(row.reasons.length ? row.reasons.map((entry: any) => `${entry.code}×${entry.count}`).join(', ') : '—')}</td>` +
-              `<td>${esc(row.exemptions.length ? row.exemptions.map((entry: any) => `${entry.code}×${entry.count} by ${entry.approvedBy} (${entry.expiresAt})`).join('; ') : '—')}</td></tr>`,
+              `<td>${esc(row.reasons.length ? row.reasons.map((entry) => `${entry.code}×${entry.count}`).join(', ') : '—')}</td>` +
+              `<td>${esc(row.exemptions.length ? row.exemptions.map((entry) => `${entry.code}×${entry.count} by ${entry.approvedBy} (${entry.expiresAt})`).join('; ') : '—')}</td></tr>`,
           )
           .join('\n    ')
         const auditWarnings =
           sa.warnings.length === 0
             ? ''
             : `<h3>${esc(labels.skillAdmissionsWarnings)}</h3><ul>${sa.warnings
-                .map((entry: any) => `<li>${esc(`${entry.code}${entry.line ? ` (line ${entry.line})` : ''}: ${entry.detail}`)}</li>`)
+                .map((entry) => `<li>${esc(`${entry.code}${entry.line ? ` (line ${entry.line})` : ''}: ${entry.detail}`)}</li>`)
                 .join('')}</ul>`
         return `<h2>${esc(labels.skillAdmissions)}</h2>
 <p class="note">${esc(
@@ -517,7 +522,7 @@ ${auditWarnings}`
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${esc(labels.title)} · ${esc(labels.scope[report.store.scope] ?? report.store.scope)} · ${esc(String(report.generatedAt).slice(0, 10))}</title>
+<title>${esc(labels.title)} · ${esc((labels.scope as Record<string, string>)[report.store.scope] ?? report.store.scope)} · ${esc(String(report.generatedAt).slice(0, 10))}</title>
 <style>
   :root{color-scheme:light dark;--ink:#1f2328;--muted:#5b6470;--faint:#8a929c;--line:#e3e6ea;--bg:#ffffff;--panel:#f6f7f9;--keep:#16a34a;--loss:#dc2626;--warn:#d97706}
   @media (prefers-color-scheme:dark){:root{--ink:#e8eaed;--muted:#b3b9c2;--faint:#8a929c;--line:#33373d;--bg:#16171a;--panel:#1e2024}}
@@ -549,7 +554,7 @@ ${auditWarnings}`
 <div class="head">${INLINE_ICON_SVG}<h1>${esc(labels.title)}</h1></div>
 <p class="sub">${esc(
     fill(labels.meta, {
-      scope: labels.scope[report.store.scope] ?? report.store.scope,
+      scope: (labels.scope as Record<string, string>)[report.store.scope] ?? report.store.scope,
       days: report.days,
     }),
   )}<br>
@@ -586,8 +591,8 @@ ${footerBody}
 }
 
 /** A file name that sorts by time and cannot collide with a second write. */
-function reportFileName(report: any, at: any) {
-  const pad = (value: any) => String(value).padStart(2, '0')
+function reportFileName(report: ReportPayload, at: Date): string {
+  const pad = (value: number) => String(value).padStart(2, '0')
   const stamp =
     `${at.getFullYear()}${pad(at.getMonth() + 1)}${pad(at.getDate())}` +
     `-${pad(at.getHours())}${pad(at.getMinutes())}${pad(at.getSeconds())}`
@@ -602,7 +607,10 @@ function reportFileName(report: any, at: any) {
  * never overwritten — a second run in the same second gets a suffix, because the
  * file somebody is about to send must not change under them.
  */
-export function writeReport(report: any, { cwd = process.cwd(), home = os.homedir(), now = new Date() }: any = {}) {
+export function writeReport(
+  report: ReportPayload,
+  { cwd = process.cwd(), home = os.homedir(), now = new Date() }: { cwd?: string; home?: string; now?: Date } = {},
+): { path: string; bytes: number } {
   const dir = layout(report.store.scope, { cwd, home }).reports
   fs.mkdirSync(dir, { recursive: true })
   const base = reportFileName(report, now)

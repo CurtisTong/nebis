@@ -27,12 +27,14 @@ import { die } from './cli-core.js'
  * the hook at the same instant the read would have given up, and a kill records
  * nothing — not even the dropped turn that `doctor` reports.
  */
-export async function readStdin({ idleMs = 1500, maxMs = 2500, maxBytes = null }: any = {}) {
+export async function readStdin(
+  { idleMs = 1500, maxMs = 2500, maxBytes = null }: { idleMs?: number; maxMs?: number; maxBytes?: number | null } = {},
+): Promise<string> {
   let bytes = 0
   if (process.stdin.isTTY) return ''
-  const chunks: any[] = []
+  const chunks: Buffer[] = []
   const started = Date.now()
-  let timer: any = null
+  let timer: ReturnType<typeof setTimeout> | null = null
   const done = () => process.stdin.destroy()
   const arm = () => {
     if (timer) clearTimeout(timer)

@@ -4,30 +4,70 @@ import { correctionCategory } from './hook.js'
 import { sha256 } from './util.js'
 import { isHostInjectedRef } from './views.js'
 
-const known = (value: any) => typeof value === 'string' && value.trim() !== '' && value !== 'unknown'
+/** A queue-row signal, read from untrusted JSON before narrowing. */
+export interface ObservationSignal {
+  type?: unknown
+  name?: unknown
+  count?: unknown
+  refs?: unknown
+  categories?: SignalCategories | null
+  [key: string]: unknown
+}
+
+export interface SignalCategories {
+  explicit?: number
+  instruction?: number
+  preference?: number
+  negation?: number
+  [key: string]: unknown
+}
+
+/** A queue row or any record with the project/source/signals shape. */
+export interface ObservationRow {
+  project?: unknown
+  cwd?: unknown
+  tool?: unknown
+  session?: unknown
+  source?: unknown
+  signals?: unknown
+  [key: string]: unknown
+}
+
+export interface FingerprintSource {
+  signals: readonly ObservationSignal[]
+  source?: unknown
+}
+
+export interface Fingerprint {
+  signal: unknown
+  hash: string
+  source: unknown
+}
+
+const known = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '' && value !== 'unknown'
 
 // 只核实系统固定的别名，不能用历史记录里的任意路径访问磁盘。
-const aliases = new Set()
+const aliases = new Set<string>()
 if (process.platform === 'darwin') {
   for (const name of ['/tmp', '/var']) {
     try { if (fs.realpathSync(name) === `/private${name}`) aliases.add(name) } catch { /* 保留原路径 */ }
   }
 }
 
-function hostPath(value: any) {
+function hostPath(value: string) {
   const normalized = path.normalize(value)
   const prefix = normalized.match(/^\/(?:tmp|var)(?=\/|$)/)?.[0]
-  return aliases.has(prefix) ? `/private${normalized}` : normalized
+  return prefix !== undefined && aliases.has(prefix) ? `/private${normalized}` : normalized
 }
 
-export function withinProject(root: any, directory: any) {
+export function withinProject(root: string | null | undefined, directory: unknown) {
   if (typeof directory !== 'string' || !path.isAbsolute(directory)) return false
-  const relative = path.relative(hostPath(root), hostPath(directory))
+  const relative = path.relative(hostPath(root as string), hostPath(directory))
   return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith(`..${path.sep}`)
 }
 
 // 用户库中的项目短名可能重复。只从记录还原根目录，不访问记录里的路径。
-export function projectOf(row: any, project: any) {
+export function projectOf(row: ObservationRow, project: string | null | undefined): string | null {
   if (!known(row.project)) return null
   if (project) return [project, path.basename(project)].includes(row.project) ? project : null
   if (path.isAbsolute(row.project)) return hostPath(row.project)
@@ -40,24 +80,25 @@ export function projectOf(row: any, project: any) {
   return root
 }
 
-export function origin(row: any, project: any) {
-  if (!['plugin', 'native-hook'].includes(row?.source) || !known(row.tool) || !known(row.session)) return null
+export function origin(row: ObservationRow, project: string | null | undefined): string | null {
+  const source = row?.source
+  if (typeof source !== 'string' || !['plugin', 'native-hook'].includes(source) || !known(row.tool) || !known(row.session)) return null
   if (!Array.isArray(row.signals)) return null
   const root = projectOf(row, project)
-  return root ? JSON.stringify([root, row.tool, row.source]) : null
+  return root ? JSON.stringify([root, row.tool, source]) : null
 }
 
-export function isExplicitCorrection(signal: any) {
+export function isExplicitCorrection(signal: ObservationSignal | null | undefined): boolean {
   const count = signal?.categories?.explicit
-  if (signal?.type !== 'S2' || !Number.isSafeInteger(count) || count <= 0) return false
-  const refs = Array.isArray(signal.refs) ? signal.refs.filter((ref: any) => typeof ref === 'string') : []
-  if (!refs.some((ref: any) => isHostInjectedRef(ref.trim()))) return true
-  return refs.some((ref: any) => !isHostInjectedRef(ref.trim()) &&
+  if (signal?.type !== 'S2' || typeof count !== 'number' || !Number.isSafeInteger(count) || count <= 0) return false
+  const refs = Array.isArray(signal.refs) ? signal.refs.filter((ref): ref is string => typeof ref === 'string') : []
+  if (!refs.some((ref) => isHostInjectedRef(ref.trim()))) return true
+  return refs.some((ref) => !isHostInjectedRef(ref.trim()) &&
     (correctionCategory(ref) === 'explicit' || /^explicit#[0-9a-f]{16}$/.test(ref)))
 }
 
 // 只接受带具体错误码或具名工具退出码的 S1。行号、通用工具名及裸退出码不能区分事件。
-function specific(signal: any, ref: any) {
+function specific(signal: ObservationSignal, ref: string) {
   if (signal.type === 'S1') {
     if (ref.includes('#')) return /^[\w.-]+:failure#[0-9a-f]{16}$/.test(ref)
     if (/^[\w.-]+Error\([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+(?:, exit -?\d+)?\)$/.test(ref)) return true
@@ -72,8 +113,8 @@ function specific(signal: any, ref: any) {
   return (detail.match(/\p{L}/gu) ?? []).length >= 4
 }
 
-export function fingerprintsFor(row: any, source: any) {
-  const result: any[] = []
+export function fingerprintsFor(row: FingerprintSource, source: string | null): Fingerprint[] {
+  const result: Fingerprint[] = []
   for (const signal of row.signals) {
     if (!Array.isArray(signal?.refs)) continue
     for (const raw of signal.refs) {

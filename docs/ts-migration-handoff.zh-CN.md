@@ -449,7 +449,28 @@
 | `version-compatibility` / `host-support` / `docs-sync` / `rfc-guards` | 全部通过 |
 | `panel` / `dsh-assistant` / `dsh-reflection` / `dsh-shortcuts` / `dsh-receipts` / `plugins` | 全部通过 |
 | `knowledge-state` / `attribution` / `task-attribution` / `smoke` / `smoke-adapters` | 全部通过 |
-| 全量 `npm test` | 见下方最终验证记录（修复后重跑） |
+| 全量 `npm test` | 通过（修复 `commands-export.ts` 并避开并发构建后重跑，exit 0） |
+
+### 显式 `any` 清零（第二轮，2026-12-29）
+
+- 起点（工作区快照，TypeScript AST `AnyKeyword` 计数）：`packages/cli/src` 4,783 个 / 118 文件；`packages/dsh/src` 893 个 / 18 文件（含客户端 482 个 / 11 文件）。与口头进度（CLI 4,742/117、DSH 891/16）的小差异来自统计口径与工作区快照。
+- 结果：`packages/cli/src` **0 个 / 0 文件**；`packages/dsh/src` **0 个 / 0 文件**。
+- 方法：按模块分批收紧（store/task-log/record/lifecycle、knowledge/governance、health/inspect/corrections、recall/trace/tasks、team/publish、proposal/risk/replay、wire/adapters/export/import、commands、assets/report/views/gc/backup、dsh Node、dsh client），并处理公共基座：`util.ts` 的 `readJson`/`readJsonl` 默认泛型由 `any` 改为 `unknown`；`types.ts` 新增 `CliFlags`/`CliFlagValue`/`JsonObject` 与 risk 输入类型；`scope.ts` 的 `ResolvedConfig` 补充已知配置键可选类型；`cli-core.ts` 新增 `TeamStateLike`/`ResolvedContext` 等。
+- 禁止手段：未新增 `@ts-ignore`/`@ts-expect-error`/`eslint-disable`，未定义 any 别名或 `T = any` 默认泛型；统一使用具体接口、联合类型、类型谓词、`unknown` + 窄化，保持 `import type`、`verbatimModuleSyntax` 与 `erasableSyntaxOnly` 约束。
+- 运行时等价：各批次逐文件对照 HEAD 复核；只读复核代理对 CLI 与 DSH 完成批次做类型剥离后的 JS 对比，未发现真实运行时行为变化（等价改写包括 `typeof` 前置守卫、`Object.assign` 合并、`??`/可选链；`replay-docker` 镜像校验保留原 `RegExp.test` 的字符串化语义，`export-pack` 私有函数保留唯一调用点参数）。
+- 循环依赖修复：类型收口引入的 7 个 type-only 循环（`risk` ↔ `risk-config`/`risk-gates`、`skill-trust` ↔ `inspect-shared`、`publish-plan` ↔ `remote-provider`、`trace` ↔ `trace-format`、`report` ↔ `report-html`/`report-format`）通过把共享类型/纯函数移到无依赖模块消除（`types.ts`、`trace-format.ts`、`report-helpers.ts`、`remote-provider.ts`，`skillFileIssues` 归入 `skill-trust.ts`）；`rfc-guards.mjs` 12/12 通过。
+- 测试适配：`smoke-contracts-cli.mjs` 的 batch id 源码断言容忍 `newBatchId(): string` 的返回类型注解（行为断言不变）。
+
+#### 第二轮验证
+
+| 命令 | 结果 |
+| --- | --- |
+| `node .tmp/any-count.mjs`（AST `AnyKeyword`） | CLI 0/0 文件、DSH 0/0 文件 |
+| `npm run typecheck`（含 `typecheck:client`） | 0 errors |
+| `npm run build` / `npm run client:check` | 通过；`client.js` 与 `src/client/` 一致 |
+| `npm test` | 通过（exit 0；含 `smoke-contracts-cli` 65/65、全量套件） |
+| `npm run quality` / `npm run eval:gate` / `npm run verify:install` | 通过 / PASS / 7 packages，CLI 0.6.9 |
+| `rfc-guards` / `smoke` / `report` / `risk-hardening` / `pending-tx-contract` / `docs-sync` | 全部通过 |
 
 ## 最终验证记录
 
@@ -458,5 +479,6 @@
 - M2 完成后（2026-12-29）：`tsc -b packages/registry --noEmit` 0 errors；`npm run typecheck`、`npm run build`、registry 测试 23/23 + 9/9、4 个 cli 跨包测试、`version-compatibility.mjs` 5/5、`release.test.mjs` 25/25、`npm run verify:install`、`docs-sync.mjs` 9/9、`rfc-guards.mjs` 12/12、`npm run quality`、`npm test`（exit 0）全部通过。
 - M3 完成后（2026-12-29）：`packages/cli` `strict: true` 下 `tsc -b packages/cli --noEmit` 0 errors；`npm run typecheck`、`npm run build`、`npm test`（exit 0，strict 后）、`npm run eval:gate`（PASS）、`npm run verify:install`（7 packages，CLI 0.6.9）、`node --test .github/scripts/release.test.mjs`（25/25）、`version-compatibility.mjs`（5/5）、版本 bump 与文档清理后 `npm test`（exit 0）全部通过。
 - M4 完成后（2026-12-29）：`packages/dsh` Node 侧 strict 0 errors、`npm run typecheck:client` 0 errors；`npm run typecheck`、`npm run build`、`npm run client:check`、`npm run quality`、`panel.mjs`（100/100）、`dsh-*`、`plugins.mjs`、`risk-hardening.mjs`、`e2e-hosts.mjs`、`npm run eval:gate`（PASS）、`npm run verify:install`（7 packages）、`release.mjs dry-run`（7 包，`@nebis/dsh@0.6.6`）、`release.test.mjs`（25/25）、`version-compatibility.mjs`（5/5）、清理 `client-parts/` 后 `npm test`（exit 0）全部通过；隔离真实 DSH 0.4.0-rc.1 web 宿主加载本地插件并下发新 `client.js`，`POST /api/nebis/revision` 返回 200。
-- 后续加固完成后（2026-12-29）：隔离 DSH 0.4.0-rc.1 桌面端真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）与真实会话链路（`agent/pre-step` 注入 3 条记忆、`turn/end` 写入 `plugin`、doctor `verdict=live` 且 `ledgerReconciliation` ok）通过；第一批显式 `any` 收紧（CLI 5461→5291、dsh 966→934）后 `npm run build`、`npm run typecheck`、相关定向测试与全量 `npm test`（修复 `commands-export.ts` 后）通过。
+- 后续加固完成后（2026-12-29）：隔离 DSH 0.4.0-rc.1 桌面端真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）与真实会话链路（`agent/pre-step` 注入 3 条记忆、`turn/end` 写入 `plugin`、doctor `verdict=live` 且 `ledgerReconciliation` ok）通过；第一批显式 `any` 收紧（CLI 5461→5031、dsh 966→903；含 `turn-usage` 31→0）后 `npm run build`、`npm run typecheck`、`npm run eval:gate`、`npm run client:check`、相关定向测试与全量 `npm test` 通过（exit 0）。期间遇到并发会话重建 `dist/` 导致的一次瞬时失败，重新构建后重跑通过。
+- 显式 `any` 清零完成后（2026-12-29）：CLI 4,783→0（含 `any` 文件 118→0）、DSH 893→0（含 `any` 文件 18→0）；`npm run typecheck`、`npm run build`、`npm run client:check`、`npm run quality`、`npm run eval:gate`（PASS）、`npm run verify:install`（7 packages，CLI 0.6.9）、`rfc-guards`（12/12）、全量 `npm test`（exit 0）全部通过。
 - 注意：并发提交 `5963f69` 已把 Cursor 文档调整合并；当前工作区仍保留 TS 迁移改动与其他未提交改动，交接时不要覆盖。

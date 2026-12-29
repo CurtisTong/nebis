@@ -1,13 +1,13 @@
 /**
  * Replay baseline statistics and two-standard-error verdict decisions.
  */
-export function stats(scores: any) {
-  const values = scores.filter((value: any) => Number.isFinite(value))
+export function stats(scores: readonly number[]) {
+  const values = scores.filter((value) => Number.isFinite(value))
   const n = values.length
   if (n === 0) return { n: 0, mean: 0, sigma: 0 }
-  const mean = values.reduce((sum: any, value: any) => sum + value, 0) / n
+  const mean = values.reduce((sum, value) => sum + value, 0) / n
   if (n < 2) return { n, mean, sigma: 0 }
-  const variance = values.reduce((sum: any, value: any) => sum + (value - mean) ** 2, 0) / (n - 1)
+  const variance = values.reduce((sum, value) => sum + (value - mean) ** 2, 0) / (n - 1)
   return { n, mean, sigma: Math.sqrt(variance) }
 }
 
@@ -21,14 +21,14 @@ export function stats(scores: any) {
  * change under test, so its variance belongs in the noise floor. Pooling the
  * two sample variances is the standard estimator for a difference of means.
  */
-export function combinedSigma(baselineSigma: any, candidateSigma: any) {
+export function combinedSigma(baselineSigma: number, candidateSigma: number) {
   const b = Number(baselineSigma) || 0
   const c = Number(candidateSigma) || 0
   if (!(b > 0) && !(c > 0)) return 0
   return Math.sqrt((b ** 2 + c ** 2) / 2)
 }
 
-export function verdictOf(delta: any, sigma: any, multiplier: any = 2) {
+export function verdictOf(delta: number, sigma: number, multiplier: number = 2) {
   // A deterministic binary task has zero measured noise, so it cannot show a
   // gain: sigma=0 is a tie, never "improved".
   if (!(sigma > 0)) return 'tie'
@@ -47,7 +47,7 @@ export function verdictOf(delta: any, sigma: any, multiplier: any = 2) {
  * not is an improvement; the mirror is a regression; anything in between stays a
  * tie, because with three runs 1/3 → 2/3 is not evidence either way.
  */
-export function exitVerdict(baselinePasses: any, candidatePasses: any, runs: any) {
+export function exitVerdict(baselinePasses: number, candidatePasses: number, runs: number) {
   const total = Number.isInteger(runs) && runs > 0 ? runs : 0
   if (total === 0) return 'tie'
   if (candidatePasses === total && baselinePasses !== total) return 'improved'
@@ -67,7 +67,7 @@ export function exitVerdict(baselinePasses: any, candidatePasses: any, runs: any
  * `0` means "cannot be estimated" (fewer than two samples on a side), not
  * "exactly zero": the caller treats both as "no measured noise".
  */
-export function standardError(baselineSigma: any, candidateSigma: any, baselineN: any, candidateN: any) {
+export function standardError(baselineSigma: number, candidateSigma: number, baselineN: number, candidateN: number) {
   const b = Number(baselineSigma) || 0
   const c = Number(candidateSigma) || 0
   const nb = Number(baselineN) || 0
@@ -77,7 +77,7 @@ export function standardError(baselineSigma: any, candidateSigma: any, baselineN
 }
 
 /** The interval `multiplier` standard errors either side of the difference. */
-export function intervalOf(delta: any, se: any, multiplier: any = 2) {
+export function intervalOf(delta: number, se: number, multiplier: number = 2) {
   const spread = Math.abs(Number(multiplier) || 0) * (Number(se) || 0)
   const middle = Number(delta) || 0
   return { low: middle - spread, high: middle + spread }

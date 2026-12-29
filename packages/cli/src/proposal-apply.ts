@@ -19,23 +19,60 @@ import { preflightTeamHostExport } from './skill-admission.js'
 import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.js'
 import { MEMORY_SKILL, generateMemorySkill } from './export.js'
 import { applyMemoryHistory, claimWords, judgeProposal, noProposalHere, settledCopy, skillFence } from './proposal-validate.js'
+import type { JudgeMerge } from './proposal-validate.js'
+import type { CliFlags } from './types.js'
+import type { ResolvedConfig } from './scope.js'
+import type { SkillRead, StoredProposal } from './store.js'
 
-export async function acceptAllInteractively(scope: any, cwd: any, config: any, flags: any) {
+interface EligibleProposal {
+  proposal: StoredProposal
+  decision: JudgeMerge
+  token: string
+}
+
+interface WithheldProposal {
+  id: string
+  kind: string
+  target: string
+  reason: string | undefined
+}
+
+interface MemorySkillRefreshBase {
+  written: boolean
+  removed: boolean
+  refused?: false
+  reason?: undefined
+  blockingReasons?: undefined
+  skillTrust?: undefined
+}
+
+interface MemorySkillRefreshRefused {
+  written: false
+  removed: false
+  refused: true
+  reason: string
+  blockingReasons: unknown[]
+  skillTrust: unknown
+}
+
+export type MemorySkillRefresh = MemorySkillRefreshBase | MemorySkillRefreshRefused | null
+
+export async function acceptAllInteractively(scope: string, cwd: string, config: ResolvedConfig, flags: CliFlags): Promise<void> {
   if (flags.json) die('proposal accept --all is interactive and does not support --json', 2)
   if (flags.force) die('proposal accept --all never overrides the risk or replay gate; accept a reviewed proposal individually with --force', 2)
   if (!process.stdin.isTTY || !process.stdout.isTTY) {
     die('proposal accept --all requires an interactive terminal; review with `proposal list` and accept individual ids instead', 2)
   }
   const pending = listProposals(scope, 'pending', { cwd })
-  const eligible: any[] = []
-  const withheld: any[] = []
-  const claims = new Set()
+  const eligible: EligibleProposal[] = []
+  const withheld: WithheldProposal[] = []
+  const claims = new Set<string>()
   for (const proposal of pending) {
     // 判定会补全回放与历史信息，确认摘要必须取自判定前的原始提案。
     const token = sha256(JSON.stringify(proposal))
     const decision = judgeProposal(scope, proposal, { cwd, config })
     const claim = proposal.scope === 'memory' && proposal.action === 'add' ? claimWords(proposal.claim) : null
-    if (decision.merge && !claims.has(claim)) {
+    if (decision.merge && !(claim !== null && claims.has(claim))) {
       eligible.push({ proposal, decision, token })
       if (claim !== null) claims.add(claim)
     } else {
@@ -68,7 +105,7 @@ export async function acceptAllInteractively(scope: any, cwd: any, config: any, 
     for (const item of withheld) process.stdout.write(`  ${item.id}  ${item.kind}  ${item.target}  ${oneLine(item.reason, 240)}\n`)
   }
   const prompt = createInterface({ input: process.stdin, output: process.stdout })
-  let answer: any
+  let answer: string
   try {
     answer = await prompt.question('\nApply these proposals and export the resulting skills and memory? [y/N] ')
   } finally {
@@ -79,8 +116,8 @@ export async function acceptAllInteractively(scope: any, cwd: any, config: any, 
     return
   }
   const cli = process.argv[1]
-  const applied: any[] = []
-  const failed: any[] = []
+  const applied: string[] = []
+  const failed: { id: string; status: number }[] = []
   for (const { proposal, token } of eligible) {
     const result = spawnSync(process.execPath, [cli, '--scope', scope, 'proposal', 'accept', proposal.id, '--review-token', token], {
       cwd,
@@ -123,7 +160,7 @@ export async function acceptAllInteractively(scope: any, cwd: any, config: any, 
  * failing a rollback that already happened. Never throws: the store change is
  * committed by the time this runs.
  */
-export function refreshMemorySkill(scope: any, cwd: any) {
+export function refreshMemorySkill(scope: string, cwd: string): MemorySkillRefresh {
   try {
     const home = os.homedir()
     // Only keep an *existing* rendering honest. A store that never exported has
@@ -137,7 +174,7 @@ export function refreshMemorySkill(scope: any, cwd: any) {
       cwd,
       home,
       source: 'auto-export',
-    } as any)
+    })
     if (preflight.applicable && !preflight.blocking.ok) {
       appendLedger(scope, preflight.ledgerRecord, { cwd, home })
       return {
@@ -166,18 +203,19 @@ export function refreshMemorySkill(scope: any, cwd: any) {
  * not. The caller must not claim a rollback it did not perform: a half-restored
  * store reported as clean is worse than the failure itself.
  */
-export function undoSkillWrite(scope: any, target: any, previous: any, cwd: any) {
+export function undoSkillWrite(scope: string, target: string, previous: SkillRead | null, cwd: string): string | null | undefined {
   try {
     if (previous === null) removeSkill(scope, target, { reason: 'accept:settle-failed' }, { cwd })
     else writeSkill(scope, target, previous.text, { reason: 'accept:settle-failed' }, { cwd })
     return null
-  } catch (err: any) {
-    return err.code ?? err.message
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    return failure.code ?? failure.message
   }
 }
 
-export function rejectPendingProposal(scope: any, id: any, flags: any, cwd: any) {
-    const pending = listProposals(scope, 'pending', { cwd }).find((row: any) => row.id === id)
+export function rejectPendingProposal(scope: string, id: string, flags: CliFlags, cwd: string): void {
+    const pending = listProposals(scope, 'pending', { cwd }).find((row) => row.id === id)
     if (pending?.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), id).length) {
       die(`${id} already has a memory change. Verify and finish acceptance before rollback.`, 3)
     }
@@ -195,7 +233,7 @@ export function rejectPendingProposal(scope: any, id: any, flags: any, cwd: any)
     return
   }
 
-export function rollbackProposal(scope: any, id: any, flags: any, cwd: any) {
+export function rollbackProposal(scope: string, id: string, flags: CliFlags, cwd: string): void {
     const result = rollbackMergedProposal(scope, id, cwd, flags.reason ?? 'manual')
     if (!result.ok) {
       // 记忆已经回滚，即使提案移动失败，也不能继续导出旧规则。

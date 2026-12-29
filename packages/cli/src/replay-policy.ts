@@ -11,9 +11,30 @@ import { spawnSync } from 'node:child_process'
 import { sha256Bytes } from './util.js'
 import { ReplayError } from './replay-error.js'
 import { canonicalJson } from './replay-contract.js'
-import { dockerSecurityBaseline, resolveExecutor } from './replay-docker.js'
+import { dockerSecurityBaseline, resolveExecutor, type ResolvedExecutor } from './replay-docker.js'
+import type { ReplayTask } from './replay-contract.js'
 
-function defaultDockerProbe() {
+export interface DockerProbeStatus {
+  ok: boolean
+  detail?: string
+  version?: string | null
+}
+
+export type DockerProbe = () => DockerProbeStatus
+
+export interface EffectiveReplayPolicy {
+  executorType: string
+  requireIsolation: boolean
+  requireImageDigest: boolean
+  image?: string
+  network?: string
+  mount?: string
+  securityBaseline?: ReturnType<typeof dockerSecurityBaseline>
+  teamPolicyHash: string | null
+  replayPolicyHash: string | null
+}
+
+function defaultDockerProbe(): DockerProbeStatus {
   try {
     const res = spawnSync('docker', ['info', '--format', '{{.ServerVersion}}'], {
       timeout: 5000,
@@ -21,15 +42,17 @@ function defaultDockerProbe() {
       stdio: ['ignore', 'pipe', 'pipe'],
     })
     if (res.error) {
-      return { ok: false, detail: (res.error as any).code ?? res.error.message }
+      const failure = res.error as NodeJS.ErrnoException
+      return { ok: false, detail: failure.code ?? failure.message }
     }
     if (res.status !== 0) {
       const tail = String(res.stderr ?? '').trim().split('\n').slice(-1)[0] ?? `exit ${res.status}`
       return { ok: false, detail: tail }
     }
     return { ok: true, version: String(res.stdout ?? '').trim() || null }
-  } catch (err: any) {
-    return { ok: false, detail: err?.code ?? err?.message ?? String(err) }
+  } catch (err) {
+    const failure = err as { code?: string; message?: string } | null | undefined
+    return { ok: false, detail: failure?.code ?? failure?.message ?? String(err) }
   }
 }
 
@@ -37,7 +60,7 @@ function defaultDockerProbe() {
  * Verify that Docker is reachable before spawning isolated replay commands.
  * Never falls back to local execution.
  */
-export function assertDockerAvailable(probe: any = defaultDockerProbe) {
+export function assertDockerAvailable(probe: DockerProbe = defaultDockerProbe): DockerProbeStatus {
   const status = probe()
   if (!status?.ok) {
     throw new ReplayError(
@@ -51,7 +74,10 @@ export function assertDockerAvailable(probe: any = defaultDockerProbe) {
  * Resolve the effective replay execution policy from unified context config
  * and task card. Fails closed before any process is spawned.
  */
-export function resolveEffectiveReplayPolicy(task: any = {}, config: any = {}) {
+export function resolveEffectiveReplayPolicy(
+  task: ReplayTask = {},
+  config: Record<string, unknown> = {},
+): { executor: ResolvedExecutor; effectivePolicy: EffectiveReplayPolicy; effectivePolicyHash: string } {
   if (config?.teamPolicyInvalid === true) {
     throw new ReplayError(
       'team-manifest-invalid: the configured team manifest is invalid; fix nebis-team.json before replay',
@@ -60,9 +86,10 @@ export function resolveEffectiveReplayPolicy(task: any = {}, config: any = {}) {
   const executor = resolveExecutor(task, config)
   const requireIsolation = config?.REPLAY_REQUIRE_ISOLATION === true
   const requireImageDigest = config?.REPLAY_REQUIRE_IMAGE_DIGEST === true
-  const teamPolicyHash = typeof config?.__teamState?.policyHash === 'string' ? config.__teamState.policyHash : null
+  const teamState = config?.__teamState as { policyHash?: unknown; replayPolicyHash?: unknown } | null | undefined
+  const teamPolicyHash = typeof teamState?.policyHash === 'string' ? teamState.policyHash : null
   const replayPolicyHash =
-    typeof config?.__teamState?.replayPolicyHash === 'string' ? config.__teamState.replayPolicyHash : null
+    typeof teamState?.replayPolicyHash === 'string' ? teamState.replayPolicyHash : null
 
   const effectivePolicy = {
     executorType: executor.type,

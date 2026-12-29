@@ -4,9 +4,105 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { BUILTIN_ADAPTERS } from './adapters.js'
+import type { Adapter, AdapterWire } from './adapters-catalog.js'
 import { KERNEL_ROOT } from './cli-core.js'
 import { oneLine } from './text.js'
 import { resolveOnPath, sha256 } from './util.js'
+
+export interface HookHandler {
+  type?: string
+  command?: string
+  timeout?: number
+  enabled?: boolean
+  [key: string]: unknown
+}
+
+export interface HookGroup {
+  matcher?: string
+  hooks?: HookHandler[]
+  enabled?: boolean
+  command?: string
+  [key: string]: unknown
+}
+
+export type HookEvents = Record<string, HookGroup[]>
+
+export interface HooksContainer {
+  enabled?: boolean
+  events?: HookEvents
+  SessionEnd?: HookGroup[]
+  UserPromptSubmit?: HookGroup[]
+  PostToolUse?: HookGroup[]
+  Stop?: HookGroup[]
+  PostToolUseFailure?: HookGroup[]
+  sessionEnd?: HookGroup[]
+}
+
+export interface HostConfig {
+  version?: number
+  hooks?: HooksContainer
+  [key: string]: unknown
+}
+
+export interface PluginInstall {
+  source: (kernelRoot: string) => string
+  project: (cwd: string) => string
+  user: (home: string) => string
+}
+
+export interface WireStrategy {
+  merge(config: unknown, command: string, opts?: { explicit?: boolean; accepts?: (value: unknown) => boolean }): { cfg: HostConfig; changed: boolean }
+  unwire(config: unknown, opts?: { scope?: string; file?: string } | string[]): { cfg: HostConfig; changed: boolean }
+  verified: boolean
+  documented: boolean
+  needsTrust?: boolean
+  trustNote?: string | null
+  removalText?: (file: string, config: HostConfig, removedEvents: string[]) => string
+}
+
+export interface ZcodeOrigin {
+  receipt?: string
+  created?: boolean
+  key?: string
+  custom?: string
+}
+
+export interface WirePlan {
+  id: string
+  label?: string
+  tier?: string | null
+  file?: string | null
+  scopeRoot?: string
+  scope?: string
+  exists?: boolean
+  action: string
+  reason?: string | null
+  verified?: boolean | null
+  documented?: boolean | null
+  needsTrust?: boolean
+  trustNote?: string | null
+  note?: string | null
+  command?: string | null
+  before?: string | null
+  after?: string | null
+  removed?: number
+  removedEvents?: string[]
+  staleEvents?: string[]
+  missingEvents?: string[]
+  disabled?: boolean
+  server?: string
+  serversPath?: string[]
+  mechanism?: string
+  args?: string[] | null
+  [key: string]: unknown
+}
+
+export interface ReviewUpgradeResult {
+  reason?: string
+  disabled?: boolean
+  staleEvents?: string[]
+  missingEvents?: string[]
+}
 
 /**
  * Wiring writes a hook entry into a tool's own configuration file.
@@ -37,58 +133,58 @@ export const MARK = 'nebis record | nebis hook'
 
 // 宿主策略来自 adapters.mjs 的 `wire` 元数据：钩子事件、分组位置、全局开关与
 // 授信要求。setup 与 wire 共用这一份声明，不再各自按 adapter id 分支。
-export const adapterWire = (id: any): any => BUILTIN_ADAPTERS.find((adapter: any) => adapter.id === id)?.wire ?? {}
+export const adapterWire = (id: string): AdapterWire => BUILTIN_ADAPTERS.find((adapter) => adapter.id === id)?.wire ?? {}
 
 // 只列出可一键接入（声明了 setup 事件）的宿主。事件顺序即安装顺序：第一个是
 // 轮次结束事件，其余是任务钩子。
-export const setupEvents = Object.fromEntries(
+export const setupEvents: Record<string, string[]> = Object.fromEntries(
   BUILTIN_ADAPTERS
-    .filter((adapter: any) => Array.isArray(adapter.wire?.events) && adapter.wire.events.length > 0)
-    .map((adapter: any) => [adapter.id, adapter.wire.events]),
+    .filter((adapter) => Array.isArray(adapter.wire?.events) && (adapter.wire?.events?.length ?? 0) > 0)
+    .map((adapter) => [adapter.id, adapter.wire?.events ?? []]),
 )
 
-export function valueAt(object: any, keys: any) {
-  return keys.reduce((node: any, key: any) => node?.[key], object)
+export function valueAt(object: unknown, keys: string[]): unknown {
+  return keys.reduce<unknown>((node, key) => (node as Record<string, unknown> | null | undefined)?.[key], object)
 }
 
 // 钩子分组在宿主配置里的位置：zcode 是 hooks.events，其余是 hooks。
-export function hooksOf(config: any, id: any) {
-  return valueAt(config, adapterWire(id).hooksPath ?? ['hooks'])
+export function hooksOf(config: unknown, id: string): HookEvents {
+  return valueAt(config, adapterWire(id).hooksPath ?? ['hooks']) as HookEvents
 }
 
 /** 该宿主在这个作用域是否需要用户在宿主界面里手动授信（声明式，不按 id 判断）。 */
-export function requiresTrust(adapter: any, scope: any) {
+export function requiresTrust(adapter: Adapter, scope: string) {
   return adapter?.wire?.trust?.[scope] === true
 }
 
 // 仅识别直接调用。包装脚本、管道、跨宿主命令和用户追加的参数均不归 setup 管理。
-export function directCommand(command: any, tool: any, scope: any = null) {
-  const match = /^(.+?) +(?:hook|record)(?: +--tool +([\w-]+))?(?: +--scope +(user|project))?$/.exec(command)
+export function directCommand(command: string | null | undefined, tool: string, scope: string | null | undefined = null) {
+  const match = /^(.+?) +(?:hook|record)(?: +--tool +([\w-]+))?(?: +--scope +(user|project))?$/.exec(command as string)
   if (!match || (match[2] && match[2] !== tool) || (scope && match[3] && match[3] !== scope)) return false
   const words = match[1].match(/'[^']*'(?:\\''[^']*')*|"[^"$`]*"|[\p{L}\p{N}_@%+=:,./\\-]+/gu)
-  if (!words || words.join(' ') !== match[1] || words.some((word: any) => /^['"]?-|^\w+=/.test(word))) return false
-  const names = words.map((word: any) => word.replace(/^['"]|['"]$/g, '').split(/[/\\]/).at(-1))
-  return (names.length === 1 || (names.length === 2 && /^node(?:\.exe)?$/.test(names[0]))) &&
-    /^nebis(?:\.mjs|\.cmd|\.exe)?$/.test(names.at(-1))
+  if (!words || words.join(' ') !== match[1] || words.some((word) => /^['"]?-|^\w+=/.test(word))) return false
+  const names = words.map((word) => word.replace(/^['"]|['"]$/g, '').split(/[/\\]/).at(-1))
+  return (names.length === 1 || (names.length === 2 && /^node(?:\.exe)?$/.test(names[0] ?? ''))) &&
+    /^nebis(?:\.mjs|\.cmd|\.exe)?$/.test(names.at(-1) ?? '')
 }
 
 // setup 和 adapters 自动固定内核路径时，只允许升级同一宿主、作用域的直接调用。
-export function reviewUpgrade(before: any, after: any, tool: any, scope: any, command: any) {
+export function reviewUpgrade(before: unknown, after: unknown, tool: string, scope: string, command: string): ReviewUpgradeResult {
   const current = hooksOf(before, tool)
   const proposed = hooksOf(after, tool)
-  const staleEvents: any[] = []
-  const missingEvents: any[] = []
+  const staleEvents: string[] = []
+  const missingEvents: string[] = []
   for (const name of setupEvents[tool]) {
     let found = false
     for (const [i, group] of proposed[name].entries()) {
       const previous = current?.[name]?.[i]
       if (previous === undefined) continue
-      if (!Array.isArray(group?.hooks) || group.hooks.some((handler: any) => !handler)) return { reason: `Invalid ${name} hook group.` }
-      const expected = clone(previous)
+      if (!Array.isArray(group?.hooks) || group.hooks.some((handler) => !handler)) return { reason: `Invalid ${name} hook group.` }
+      const expected = clone<HookGroup>(previous)
       for (const [j, handler] of group.hooks.entries()) {
         if (handler.type !== 'command' || handler.command !== command) continue
         if (name === 'PostToolUse' ? group.matcher !== '^Read$' : group.matcher) continue
-        const old = expected.hooks[j]
+        const old = expected.hooks![j]
         if (!old) continue
         if (handler.enabled === false || group.enabled === false) return { reason: `${name} is disabled.`, disabled: true }
         if (old.command !== command) {
@@ -109,9 +205,9 @@ export function reviewUpgrade(before: any, after: any, tool: any, scope: any, co
   return { staleEvents, missingEvents }
 }
 
-export function owns(entry: any) {
+export function owns(entry: unknown) {
   try {
-    return MARK_RE.test(JSON.stringify(entry))
+    return MARK_RE.test(JSON.stringify(entry) as string)
   } catch {
     return false
   }
@@ -129,7 +225,7 @@ export function owns(entry: any) {
  * Windows: the command line is parsed by CommandLineToArgvW, where double
  * quotes are the only quoting and an embedded quote is `\"`.
  */
-export function quoteCommand(value: any) {
+export function quoteCommand(value: unknown) {
   const text = String(value)
   if (process.platform === 'win32') {
     return /[\s"]/.test(text) ? `"${text.replace(/"/g, '\\"')}"` : text
@@ -138,7 +234,7 @@ export function quoteCommand(value: any) {
   return /[^\w@%+=:,./-]/.test(text) ? `'${text.replace(/'/g, `'\\''`)}'` : text
 }
 
-export function hookCommand(adapterId: any, override: any, resolved: any = null) {
+export function hookCommand(adapterId: string, override: string | null | undefined, resolved: string | null = null) {
   // `hook` is the native-payload entry point: it reads the tool's own event and
   // translates it into the kernel's record shape. Prefer the absolute path the
   // installer found: a GUI-launched tool often has a different PATH.
@@ -154,7 +250,7 @@ export function hookCommand(adapterId: any, override: any, resolved: any = null)
  * get wrong: a bare path runs `nebis` with no arguments. This is a note, not a
  * refusal — a wrapper may call the kernel in a way the text does not show.
  */
-export function commandLooksInert(override: any) {
+export function commandLooksInert(override: unknown) {
   if (!override) return false
   return !/\b(hook|record)\b/.test(String(override))
 }
@@ -167,7 +263,7 @@ export function commandLooksInert(override: any) {
  * on PATH. Returns null for anything else, so this can only ever warn about a
  * command that names a file.
  */
-export function commandProgram(override: any) {
+export function commandProgram(override: unknown) {
   if (!override) return null
   const text = String(override).trim()
   const quoted = /^(['"])([^'"]*)\1/.exec(text)
@@ -177,8 +273,8 @@ export function commandProgram(override: any) {
   return first
 }
 
-export function clone(value: any) {
-  return value && typeof value === 'object' ? structuredClone(value) : {}
+export function clone<T = Record<string, unknown>>(value: unknown): T {
+  return (value && typeof value === 'object' ? structuredClone(value) : {}) as T
 }
 
 /* ------------------------------------------------------- merge: write */
@@ -197,12 +293,12 @@ export function clone(value: any) {
  * Codex put it inside `hooks[].hooks[]`, Cursor and ZCode keep it one level up),
  * and keeps every sibling field (`timeout`, `enabled`, a hand-added key).
  */
-export function repointCommand(value: any, command: any) {
+export function repointCommand<T = unknown>(value: T, command: string): T | null {
   let changed = false
-  const walk = (node: any): any => {
+  const walk = (node: unknown): unknown => {
     if (Array.isArray(node)) return node.map(walk)
     if (!node || typeof node !== 'object') return node
-    const next = { ...node }
+    const next: Record<string, unknown> = { ...(node as Record<string, unknown>) }
     if (typeof next.command === 'string' && MARK_RE.test(next.command) && next.command !== command) {
       next.command = command
       changed = true
@@ -214,11 +310,11 @@ export function repointCommand(value: any, command: any) {
     return next
   }
   const updated = walk(value)
-  return changed ? updated : null
+  return changed ? updated as T : null
 }
 
 // adapters 兼容旧版直接命令和附加参数。包装脚本只能凭本次显式安装的摘要认领。
-export function zcodeCommand(command: any, scope: any, custom: any) {
+export function zcodeCommand(command: unknown, scope: string, custom: unknown) {
   if (typeof command !== 'string') return false
   if (custom && sha256(command) === custom) return true
   const normalized = command.replace(/^npx (?:-y )?@nebis\/(?:cli|nebis) /, 'nebis ')
@@ -232,25 +328,31 @@ export function zcodeCommand(command: any, scope: any, custom: any) {
 }
 
 // 任务钩子与原有结束事件独立安装。卸载时保留同一组内的第三方处理器。
-export function taskEvents(events: any, names: any, command: any = null, tool: any = null, accepts: any = null) {
+export function taskEvents(
+  events: HookEvents | undefined,
+  names: string[],
+  command: string | null = null,
+  tool: string | null = null,
+  accepts: ((value: unknown) => boolean) | null = null,
+) {
   let changed = false
   for (const name of names) {
     const matcher = name === 'PostToolUse' ? '^Read$' : undefined
     const groups = events?.[name] ?? []
     if (!Array.isArray(groups)) throw new Error(`invalid ${name} hook groups`)
-    const next: any[] = []
+    const next: HookGroup[] = []
     let found = false
     for (const group of groups) {
       if (!Array.isArray(group?.hooks)) {
         next.push(group)
         continue
       }
-      const hooks = group.hooks.filter((handler: any) => {
+      const hooks = group.hooks.filter((handler) => {
         if (handler?.type !== 'command') return true
         if (matcher && group.matcher !== matcher) return true
         if (accepts && !matcher && group.matcher) return true
-        if (accepts ? !accepts(handler.command) : !MARK_RE.test(handler.command)) return true
-        if (adapterWire(tool).strictTaskHooks && (group.matcher || !directCommand(handler.command, tool))) return true
+        if (accepts ? !accepts(handler.command) : !MARK_RE.test(handler.command as string)) return true
+        if (adapterWire(tool as string).strictTaskHooks && (group.matcher || !directCommand(handler.command, tool as string))) return true
         if (!command) return false
         if (!matcher && group.matcher) return true
         found = true
@@ -270,14 +372,14 @@ export function taskEvents(events: any, names: any, command: any = null, tool: a
       next.push({ ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command, timeout: 3 }] })
       changed = true
     }
-    if (next.length) events[name] = next
-    else if (groups.length) delete events[name]
+    if (next.length) (events as HookEvents)[name] = next
+    else if (groups.length) delete (events as HookEvents)[name]
   }
   return changed
 }
 
-export function mergeClaude(config: any, command: any, { explicit = false }: any = {}) {
-  const cfg = clone(config)
+export function mergeClaude(config: unknown, command: string, { explicit = false }: { explicit?: boolean } = {}) {
+  const cfg = clone<HostConfig>(config)
   cfg.hooks ??= {}
   cfg.hooks.SessionEnd ??= []
   const mine = cfg.hooks.SessionEnd.findIndex(owns)
@@ -294,8 +396,8 @@ export function mergeClaude(config: any, command: any, { explicit = false }: any
 /** ZCode: config.json → hooks.enabled + hooks.events.<Event>[].hooks[]
  *  ZCode has no SessionEnd, so this wires Stop: which is why its tier is T0*.
  *  Verified against ZCode 0.18.0 with a real `zcode -p` Stop payload. */
-export function mergeZcode(config: any, command: any, { explicit = false, accepts }: any = {}) {
-  const cfg = clone(config)
+export function mergeZcode(config: unknown, command: string, { explicit = false, accepts }: { explicit?: boolean; accepts?: (value: unknown) => boolean } = {}) {
+  const cfg = clone<HostConfig>(config)
   cfg.hooks ??= {}
   // ZCode defaults hooks to disabled; set true only when the user has not
   // explicitly turned the global switch off. An explicit false is a user
@@ -306,7 +408,7 @@ export function mergeZcode(config: any, command: any, { explicit = false, accept
   if (accepts) {
     for (const group of cfg.hooks.events.Stop) {
       if (group?.matcher || !Array.isArray(group?.hooks)) continue
-      const handler = group.hooks.find((h: any) => h?.type === 'command' && accepts(h.command))
+      const handler = group.hooks.find((h) => h?.type === 'command' && accepts(h.command))
       if (!handler) continue
       if (!explicit || handler.command === command) return { cfg, changed: false }
       handler.command = command
@@ -334,8 +436,8 @@ export function mergeZcode(config: any, command: any, { explicit = false, accept
  *  config asks for more, so the timeout is 3, not the 60 used elsewhere. */
 export const CODEX_SESSION_END_TIMEOUT = 3
 
-export function mergeCodex(config: any, command: any, { explicit = false }: any = {}) {
-  const cfg = clone(config)
+export function mergeCodex(config: unknown, command: string, { explicit = false }: { explicit?: boolean } = {}) {
+  const cfg = clone<HostConfig>(config)
   cfg.hooks ??= {}
   cfg.hooks.SessionEnd ??= []
   const mine = cfg.hooks.SessionEnd.findIndex(owns)
@@ -354,8 +456,8 @@ export function mergeCodex(config: any, command: any, { explicit = false }: any 
 /** Cursor: hooks.json → hooks.<event>[{ command }]. Event names are camelCase
  *  and entries are flat `{ command }`, not Claude's nested `hooks[]`.
  *  Schema confirmed against Cursor's hooks docs; not yet run on an install. */
-export function mergeCursor(config: any, command: any, { explicit = false }: any = {}) {
-  const cfg = clone(config)
+export function mergeCursor(config: unknown, command: string, { explicit = false }: { explicit?: boolean } = {}) {
+  const cfg = clone<HostConfig>(config)
   if (cfg.version === undefined) cfg.version = 1
   cfg.hooks ??= {}
   cfg.hooks.sessionEnd ??= []
@@ -372,25 +474,25 @@ export function mergeCursor(config: any, command: any, { explicit = false }: any
 
 /* ----------------------------------------------------- merge: unwire */
 
-export function unwireClaude(config: any, names: any = ['SessionEnd', 'UserPromptSubmit', 'PostToolUse']) {
-  const cfg = clone(config)
-  return { cfg, changed: taskEvents(cfg.hooks, names) }
+export function unwireClaude(config: unknown, names: string[] = ['SessionEnd', 'UserPromptSubmit', 'PostToolUse']) {
+  const cfg = clone<HostConfig>(config)
+  return { cfg, changed: taskEvents(cfg.hooks as unknown as HookEvents, names) }
 }
 
-export function unwireZcode(config: any, { scope, file }: any) {
-  const cfg = clone(config)
-  const { custom } = zcodeOrigin(file, fs.lstatSync(file))
-  const accepts = (command: any) => zcodeCommand(command, scope, custom)
+export function unwireZcode(config: unknown, { scope, file }: { scope?: string; file?: string }) {
+  const cfg = clone<HostConfig>(config)
+  const { custom } = zcodeOrigin(file as string, fs.lstatSync(file as string))
+  const accepts = (command: unknown) => zcodeCommand(command, scope as string, custom)
   return { cfg, changed: taskEvents(cfg.hooks?.events, setupEvents.zcode, null, 'zcode', accepts) }
 }
 
 // 只采信与本次安装文件身份相符的备份。新建配置没有原件，用独占凭据标识。
 export const createdTag = 'nebis.zcode.created.v1\n'
-export const fileKey = (stat: any) => sha256(`${stat.dev}:${stat.ino}:${stat.birthtimeMs}`).slice(0, 24)
-export const receiptPath = (file: any, stat: any, created: any) => `${file}.nebis-${fileKey(stat)}.${created ? 'created' : 'origin'}`
+export const fileKey = (stat: fs.Stats) => sha256(`${stat.dev}:${stat.ino}:${stat.birthtimeMs}`).slice(0, 24)
+export const receiptPath = (file: string, stat: fs.Stats, created: boolean | undefined) => `${file}.nebis-${fileKey(stat)}.${created ? 'created' : 'origin'}`
 
 // 重装只传递首次备份的身份，不复制或覆盖原件。自定义命令只记录摘要。
-export function zcodeOrigin(file: any, stat: any) {
+export function zcodeOrigin(file: string, stat: fs.Stats): ZcodeOrigin {
   const key = fileKey(stat)
   for (const created of [true, false]) {
     const receipt = receiptPath(file, stat, created)
@@ -412,15 +514,15 @@ export function zcodeOrigin(file: any, stat: any) {
  * Named `<file>.nebis-<ts>[-rand].bak`, so they are identifiable without a
  * manifest — and a user's own `settings.json.bak` is not one of them.
  */
-export function nebisBackups(file: any) {
+export function nebisBackups(file: string): string[] {
   try {
     const dir = path.dirname(file)
     const prefix = `${path.basename(file)}.nebis-`
     return fs
       .readdirSync(dir)
-      .filter((name: any) => name.startsWith(prefix) && /^\d+(?:-[a-z0-9]+)?\.bak$/.test(name.slice(prefix.length)))
-      .map((name: any) => path.join(dir, name))
-      .filter((backup: any) => {
+      .filter((name) => name.startsWith(prefix) && /^\d+(?:-[a-z0-9]+)?\.bak$/.test(name.slice(prefix.length)))
+      .map((name) => path.join(dir, name))
+      .filter((backup) => {
         const stat = fs.lstatSync(backup, { throwIfNoEntry: false })
         return stat?.isFile() && stat.nlink === 1
       })
@@ -430,46 +532,47 @@ export function nebisBackups(file: any) {
   }
 }
 
-export function originBackup(file: any, key: any) {
-  return nebisBackups(file).find((name: any) => name.endsWith(`${key}.bak`))
+export function originBackup(file: string, key: string): string | undefined {
+  return nebisBackups(file).find((name) => name.endsWith(`${key}.bak`))
 }
 
 // 两种卸载只共享外层清理。保留各自的命令匹配规则，不从备份覆盖用户后续编辑。
-export function zcodeRemovalText(file: any, cfg: any, removedEvents: any) {
+export function zcodeRemovalText(file: string, cfg: HostConfig, removedEvents: string[]) {
   const stat = fs.lstatSync(file)
-  let original: any
-  let text: any
+  let original: HostConfig | undefined
+  let text: string | undefined
   try {
     const origin = zcodeOrigin(file, stat)
     if (origin.created) text = '{}\n'
     else {
-      const backup = originBackup(file, origin.key)
+      const backup = originBackup(file, origin.key as string)
       if (backup) text = fs.readFileSync(backup, 'utf8')
     }
     if (text) original = JSON.parse(text)
   } catch { /* 缺失或损坏的备份不能参与还原 */ }
   if (!original) return JSON.stringify(cfg, null, 2) + '\n'
-  const hooks = cfg.hooks
+  const hooks = cfg.hooks as HooksContainer
   const previous = original?.hooks
+  const events = hooks.events as HookEvents
   for (const name of removedEvents) {
-    if (!(name in hooks.events) && isDeepStrictEqual(previous?.events?.[name], [])) hooks.events[name] = []
+    if (!(name in events) && isDeepStrictEqual(previous?.events?.[name], [])) events[name] = []
   }
   if (hooks.enabled === true && previous?.enabled !== true &&
-      (!Object.keys(hooks.events).length || isDeepStrictEqual(hooks.events, previous?.events))) delete hooks.enabled
-  if (!Object.keys(hooks.events).length && !previous?.events) delete hooks.events
+      (!Object.keys(events).length || isDeepStrictEqual(hooks.events, previous?.events))) delete hooks.enabled
+  if (!Object.keys(events).length && !previous?.events) delete hooks.events
   if (!Object.keys(hooks).length && !previous) delete cfg.hooks
-  return isDeepStrictEqual(cfg, original) ? text : JSON.stringify(cfg, null, 2) + '\n'
+  return isDeepStrictEqual(cfg, original) ? text! : JSON.stringify(cfg, null, 2) + '\n'
 }
 
-export function unwireCodex(config: any) {
+export function unwireCodex(config: unknown) {
   const { cfg, changed } = unwireClaude(config, ['SessionEnd'])
-  return { cfg, changed: taskEvents(cfg.hooks, ['UserPromptSubmit'], null, 'codex') || changed }
+  return { cfg, changed: taskEvents(cfg.hooks as unknown as HookEvents, ['UserPromptSubmit'], null, 'codex') || changed }
 }
 
-export function unwireCursor(config: any) {
-  const cfg = clone(config)
+export function unwireCursor(config: unknown) {
+  const cfg = clone<HostConfig>(config)
   if (!Array.isArray(cfg.hooks?.sessionEnd)) return { cfg, changed: false }
-  const kept = cfg.hooks.sessionEnd.filter((e: any) => !owns(e))
+  const kept = cfg.hooks.sessionEnd.filter((e) => !owns(e))
   const changed = kept.length !== cfg.hooks.sessionEnd.length
   if (!changed) return { cfg, changed: false }
   if (kept.length > 0) cfg.hooks.sessionEnd = kept
@@ -484,16 +587,16 @@ export function unwireCursor(config: any) {
  * from the kernel package, which keeps a single copy to maintain.
  */
 export const PLUGIN_MARKER = 'nebis-plugin'
-export const PLUGIN_INSTALL = {
+export const PLUGIN_INSTALL: Record<string, PluginInstall> = {
   opencode: {
     // packages/cli/src → packages/opencode/nebis.js
-    source: (kernelRoot: any) => path.join(kernelRoot, '..', 'opencode', 'nebis.js'),
-    project: (cwd: any) => path.join(cwd, '.opencode', 'plugin', 'nebis.js'),
-    user: (home: any) => path.join(home, '.config', 'opencode', 'plugin', 'nebis.js'),
+    source: (kernelRoot: string) => path.join(kernelRoot, '..', 'opencode', 'nebis.js'),
+    project: (cwd: string) => path.join(cwd, '.opencode', 'plugin', 'nebis.js'),
+    user: (home: string) => path.join(home, '.config', 'opencode', 'plugin', 'nebis.js'),
   },
 }
 
-export const STRATEGIES = {
+export const STRATEGIES: Record<string, WireStrategy> = {
   'claude-code': { merge: mergeClaude, unwire: unwireClaude, verified: true, documented: true },
   // Codex parses the file and, after persisted /hooks trust, runs it for real;
   // an untrusted non-managed hook is still a silent no-op, so the plan keeps
@@ -504,8 +607,8 @@ export const STRATEGIES = {
 }
 
 // 从元数据补齐策略上的通用字段，避免两份授信/提示文案。
-for (const [id, strategy] of Object.entries(STRATEGIES) as Array<[string, any]>) {
-  const wire: any = adapterWire(id)
+for (const [id, strategy] of Object.entries(STRATEGIES) as Array<[string, WireStrategy]>) {
+  const wire = adapterWire(id)
   // An unwire plan has no scope, so it can only say "trust is required
   // everywhere"; a scope-limited requirement is reported by planWiring.
   strategy.needsTrust = Boolean(wire.trust?.user && wire.trust?.project)
@@ -519,36 +622,36 @@ for (const [id, strategy] of Object.entries(STRATEGIES) as Array<[string, any]>)
  * malformed config (for example `hooks.SessionEnd = {}`) reached
  * `.findIndex(...)` and surfaced a raw TypeError instead of a plan error.
  */
-export function wiringShapeError(parsed: any, adapter: any) {
+export function wiringShapeError(parsed: unknown, adapter: Adapter): string | null {
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return 'host configuration must be a JSON object'
   const id = adapter.id
   const hookPath = adapterWire(id).hooksPath ?? ['hooks']
-  let node = parsed
+  let node: unknown = parsed
   for (const key of hookPath) {
-    const next = node?.[key]
+    const next = (node as Record<string, unknown> | null | undefined)?.[key]
     if (next === undefined) return null
     if (!next || typeof next !== 'object' || Array.isArray(next)) return `${hookPath.join('.')} must be an object`
     node = next
   }
   if (id === 'cursor') {
-    const list = node.sessionEnd
+    const list = (node as Record<string, unknown>).sessionEnd
     if (list !== undefined && !Array.isArray(list)) return 'hooks.sessionEnd must be an array'
     return null
   }
   for (const name of setupEvents[id] ?? []) {
-    const groups = node[name]
+    const groups = (node as Record<string, unknown>)[name]
     if (groups === undefined) continue
     if (!Array.isArray(groups)) return `${name} hook groups must be an array`
-    for (const group of groups) {
+    for (const group of groups as unknown[]) {
       if (!group || typeof group !== 'object' || Array.isArray(group)) return `${name} hook groups contain a non-object entry`
-      if (group.hooks !== undefined && !Array.isArray(group.hooks)) return `${name} hook group has a non-array hooks field`
+      if ((group as Record<string, unknown>).hooks !== undefined && !Array.isArray((group as Record<string, unknown>).hooks)) return `${name} hook group has a non-array hooks field`
     }
   }
   return null
 }
 
-export function strategyOf(adapter: any) {
-  return (STRATEGIES as any)[adapter.id]
+export function strategyOf(adapter: Adapter): WireStrategy | undefined {
+  return STRATEGIES[adapter.id]
 }
 
 /**
@@ -556,7 +659,7 @@ export function strategyOf(adapter: any) {
  * re-serialise; a strategy may supply its own restoration (zcode restores the
  * pre-install file from its receipt rather than leaving its enabled switch on).
  */
-export function removalText(adapter: any, file: any, config: any, removedEvents: any) {
+export function removalText(adapter: Adapter, file: string, config: HostConfig, removedEvents: string[]): string {
   const strategy = strategyOf(adapter)
   return typeof strategy?.removalText === 'function'
     ? strategy.removalText(file, config, removedEvents)
@@ -566,7 +669,7 @@ export function removalText(adapter: any, file: any, config: any, removedEvents:
 /* ------------------------------------------------------------- planning */
 
 // 规划前拒绝读取重定向的宿主文件，落盘前再检查一次，避免 rename 替换链接本身。
-export function wiringPathError(file: any, base: any = path.resolve(file, '../..')) {
+export function wiringPathError(file: string, base: string = path.resolve(file, '../..')): string | null {
   let entry = path.resolve(base)
   const target = path.resolve(file)
   for (const segment of path.relative(entry, target).split(path.sep)) {
@@ -579,13 +682,24 @@ export function wiringPathError(file: any, base: any = path.resolve(file, '../..
   return null
 }
 
-export function planPluginWiring(adapter: any, plugin: any, { cwd, home, scope, kernelRoot, verifyPath, env }: any) {
+export function planPluginWiring(
+  adapter: Adapter,
+  plugin: PluginInstall,
+  { cwd, home, scope, kernelRoot, verifyPath, env }: {
+    cwd: string
+    home: string | undefined
+    scope: string
+    kernelRoot: string | null
+    verifyPath: boolean
+    env: NodeJS.ProcessEnv
+  },
+): WirePlan {
   const base = { id: adapter.id, label: adapter.label, tier: adapter.tier, mechanism: adapter.mechanism }
   if (!kernelRoot) {
     return { ...base, action: 'unsupported', reason: 'plugin source needs the kernel package path' }
   }
   const source = plugin.source(kernelRoot)
-  let text: any
+  let text: string
   try {
     text = fs.readFileSync(source, 'utf8')
   } catch {
@@ -596,8 +710,8 @@ export function planPluginWiring(adapter: any, plugin: any, { cwd, home, scope, 
     }
   }
 
-  const scopeRoot = scope === 'user' ? home : cwd
-  const file = plugin[scope](scopeRoot)
+  const scopeRoot = (scope === 'user' ? home : cwd) as string
+  const file = (plugin as unknown as Record<string, (root: string) => string>)[scope](scopeRoot)
   const reason = wiringPathError(file, scopeRoot)
   if (reason) return { ...base, file, action: 'error', reason }
   let before = null

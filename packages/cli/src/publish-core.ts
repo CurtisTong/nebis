@@ -10,20 +10,103 @@ import path from 'node:path'
 
 import { layout } from './store.js'
 import { acquireFileLock, nowIso } from './util.js'
-import { isAutoMergedProposal, renderBody } from './publish-render.js'
-import { attemptOf, jobIntegrity, preflight, readGitHead, readJob, recordAttempt, saveJob, settle } from './publish-plan.js'
+import { isAutoMergedProposal, renderBody, type KnowledgeProposal } from './publish-render.js'
+import type { PublishPolicy } from './publish-gates.js'
+import {
+  attemptOf,
+  jobIntegrity,
+  preflight,
+  readGitHead,
+  readJob,
+  recordAttempt,
+  saveJob,
+  settle,
+  type PlanItem,
+  type PreflightFailure,
+  type PreflightProvider,
+  type PublishJob,
+  type PublishResult,
+  type VerifyResult,
+} from './publish-plan.js'
 
 export const SCHEMA = 1
 
 const MAX_AUTO_ATTEMPTS = 5
 
-export function withPublishLock(scope: any, proposalId: any, cwd: any, fn: any) {
+export interface VerifyPayload {
+  proposalId: string
+  bodyHash: string
+  slug?: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+  writtenAfter?: string | null
+}
+
+export interface PublishPayload {
+  body: string
+  slug: string
+  type: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+}
+
+/** The remote provider operations the publish engine calls. */
+export interface PublishProvider extends PreflightProvider {
+  PROVIDER_ID: string
+  verify(payload: VerifyPayload): VerifyResult
+  publish(payload: PublishPayload): PublishResult
+}
+
+export interface PublishItemOptions {
+  scope: string
+  cwd: string
+  proposal: KnowledgeProposal
+  item: PlanItem
+  policy: PublishPolicy
+  provider: PublishProvider
+  home?: string
+  env?: NodeJS.ProcessEnv
+  auto?: boolean
+  force?: boolean
+  policyOverrides?: string[]
+}
+
+export type PublishOutcome =
+  | {
+      busy: true
+      job: PublishJob | null
+      item: PlanItem
+      write: false
+      result: null
+      verified: null
+      refused: string
+    }
+  | {
+      busy?: false
+      job: PublishJob
+      item: PlanItem
+      write: boolean
+      result: PublishResult | null
+      verified: VerifyResult | null
+      refused?: string
+      withdrawPending?: boolean
+      alreadyVerified?: boolean
+      drift?: VerifyResult | null
+      blocked?: PreflightFailure
+    }
+
+export function withPublishLock<T>(
+  scope: string,
+  proposalId: string,
+  cwd: string,
+  fn: () => T,
+): { busy: true; value: null } | { busy: false; value: T } {
   const lockPath = path.join(layout(scope, { cwd }).publishLocks, `${proposalId}.lock`)
-  let release: any
+  let release: () => void
   try {
     release = acquireFileLock(lockPath, { timeoutMs: 250, staleMs: 10 * 60 * 1000 })
-  } catch (err: any) {
-    if (/lock timeout/.test(String(err.message))) return { busy: true, value: null }
+  } catch (err) {
+    if (/lock timeout/.test(String((err as Error).message))) return { busy: true, value: null }
     throw err
   }
   try {
@@ -33,7 +116,7 @@ export function withPublishLock(scope: any, proposalId: any, cwd: any, fn: any) 
   }
 }
 
-export function publishItem(options: any) {
+export function publishItem(options: PublishItemOptions): PublishOutcome {
   const { scope, item, cwd } = options
   const locked = withPublishLock(scope, item.proposalId, cwd, () => publishItemLocked(options))
   if (locked.busy) {
@@ -51,9 +134,22 @@ export function publishItem(options: any) {
   return locked.value
 }
 
-export const isPersonalScopeReason = (reason: any) => typeof reason === 'string' && reason.startsWith('personal-scope(')
+export const isPersonalScopeReason = (reason: unknown): boolean =>
+  typeof reason === 'string' && reason.startsWith('personal-scope(')
 
-function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home = os.homedir(), env = process.env, auto = false, force = false, policyOverrides = [] }: any) {
+function publishItemLocked({
+  scope,
+  cwd,
+  proposal,
+  item,
+  policy,
+  provider,
+  home = os.homedir(),
+  env = process.env,
+  auto = false,
+  force = false,
+  policyOverrides = [],
+}: PublishItemOptions): PublishOutcome {
   const existing = readJob(scope, item.proposalId, { cwd })
   const usable = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : null
   const baseHead = policy.source === 'team' && typeof policy.teamRoot === 'string' ? readGitHead(policy.teamRoot) : null
@@ -69,7 +165,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
     requireImageDigest: policy.requireImageDigest === true,
     autoMergeMemoryAdd: policy.autoMergeMemoryAdd === true,
   }
-  let job = usable ?? {
+  let job: PublishJob = usable ?? {
     schema: SCHEMA,
     proposalId: item.proposalId,
     provider: provider.PROVIDER_ID,
@@ -82,7 +178,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
     type: policy.type,
     project: item.project,
     policy: policyRecord,
-    approval: { bucket: 'merged', appliedAt: proposal.appliedAt ?? null, autoMerged },
+    approval: { bucket: 'merged', appliedAt: (proposal.appliedAt as string | null | undefined) ?? null, autoMerged },
     teamRepoBaseHead: baseHead,
     state: 'approved',
     reason: null,
@@ -111,7 +207,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
         type: policy.type,
         project: item.project,
         policy: policyRecord,
-        approval: { bucket: 'merged', appliedAt: proposal.appliedAt ?? null, autoMerged },
+        approval: { bucket: 'merged', appliedAt: (proposal.appliedAt as string | null | undefined) ?? null, autoMerged },
         teamRepoBaseHead: baseHead,
         state: 'needs-review',
         reason: `job-inconsistent: ${integrity.reason}`,
@@ -132,7 +228,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
     policy: { ...(job.policy ?? {}), ...policyRecord },
     approval: {
       ...(job.approval ?? { bucket: 'merged' }),
-      appliedAt: job.approval?.appliedAt ?? proposal.appliedAt ?? null,
+      appliedAt: job.approval?.appliedAt ?? (proposal.appliedAt as string | null | undefined) ?? null,
       autoMerged,
     },
     teamRepoBaseHead: baseHead,
@@ -157,7 +253,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
 
   const gate = preflight({ home, env, provider })
 
-  const overrides = policyOverrides.map((reason: any) => `policy:${reason}`)
+  const overrides = policyOverrides.map((reason) => `policy:${reason}`)
   if (job.state === 'needs-review' && /^remote-drift\(/.test(String(job.reason ?? ''))) {
     if (!force) {
       return { job, item, write: false, result: null, verified: null, refused: `remote-drift-pending(${job.reason})` }
@@ -165,7 +261,7 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
     overrides.push(`review:${job.reason}`)
   }
 
-  let drifted = null
+  let drifted: string | null = null
   if (job.state === 'verified' && job.bodyHash === item.bodyHash) {
     const now = gate.ok
       ? provider.verify({
@@ -240,7 +336,12 @@ function publishItemLocked({ scope, cwd, proposal, item, policy, provider, home 
   }
 
   job = saveJob(scope, { ...job, state: 'sending', reason: null }, { cwd })
-  const body = renderBody({ proposal, item, policy, publishedAt: proposal.appliedAt ?? job.createdAt })
+  const body = renderBody({
+    proposal,
+    item,
+    policy,
+    publishedAt: (proposal.appliedAt as string | null | undefined) ?? job.createdAt,
+  })
   const writeStartedAt = nowIso()
   const result = provider.publish({ body, slug: item.slug, type: policy.type, home, env })
   const verified = provider.verify({

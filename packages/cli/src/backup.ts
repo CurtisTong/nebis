@@ -13,6 +13,7 @@ import path from 'node:path'
 
 import { exists, sha256Bytes } from './util.js'
 import { JSONL_TAIL_STATES, inspectJsonlTail, reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.js'
+import type { ReconcileMemoryRef, ReconcileProposalRef } from './ledger.js'
 
 export const BACKUP_FORMAT = 'nebis.backup'
 export const BACKUP_SCHEMA = 1
@@ -29,28 +30,162 @@ export const BACKUP_EXCLUDED = Object.freeze([
   '*.tmp',
 ])
 
+export interface BackupEntry {
+  path: string
+  size: number
+  sha256: string
+  mode: number
+}
+
+export interface BackupSkippedEntry {
+  path: string
+  reason: string
+}
+
+export interface BackupCollected {
+  entries: BackupEntry[]
+  skipped: BackupSkippedEntry[]
+  count: number
+  bytes: number
+}
+
+export interface BackupManifest {
+  format: string
+  schema: number
+  scope: string
+  entries: BackupEntry[]
+  createdAt?: string
+  sourceRoot?: string
+  kernelVersion?: string | null
+  count?: number
+  bytes?: number
+  excludedPatterns?: string[]
+  skipped?: BackupSkippedEntry[]
+  [key: string]: unknown
+}
+
+export interface BackupPlan extends BackupCollected {
+  dryRun: true
+  scope: string
+  root: string
+  backupDir: string
+  createdAt: string
+  format: string
+  schema: number
+  targetExists: boolean
+}
+
+export interface BackupWriteResult extends BackupCollected {
+  dryRun: false
+  scope: string
+  root: string
+  backupDir: string
+  createdAt: string
+  format: string
+  schema: number
+  manifestFile: string
+  manifest: BackupManifest
+}
+
+export interface BackupReadResult {
+  backupDir: string
+  storeDir: string
+  manifestFile: string
+  manifest: BackupManifest
+}
+
+export interface RestoreChange {
+  path: string
+  action: 'create' | 'update' | 'unchanged'
+  size: number
+  sha256: string
+  mode: number
+  currentSize?: number
+  currentSha256?: string
+}
+
+export interface RestoreExtra {
+  path: string
+  size: number
+  sha256: string
+}
+
+export interface RestoreManifestSummary {
+  format: string
+  schema: number
+  createdAt: string | null
+  scope: string
+  sourceRoot: string | null
+  kernelVersion: string | null
+  count: number
+  bytes: number
+}
+
+export interface RestorePlan {
+  dryRun: true
+  mode: 'exact' | 'safe'
+  scope: string
+  root: string
+  backupDir: string
+  manifest: RestoreManifestSummary
+  manifestFile: string
+  pendingTransaction: boolean
+  counts: { create: number; update: number; unchanged: number; extra: number }
+  changes: RestoreChange[]
+  extra: RestoreExtra[]
+  verified: true
+  /**
+   * Present only on an applied restore; a dry-run plan leaves it unset at
+   * runtime. Declared because `ops restore` reports both results as one shape.
+   */
+  restored: number
+}
+
+export type RestoreApplyResult = Omit<RestorePlan, 'dryRun'> & {
+  dryRun: false
+  written: true
+  mode: 'exact' | 'safe'
+  restored: number
+  quarantinedExtra: string[]
+  quarantineDir: string | null
+  consistency: ReturnType<typeof verifyRestoredStoreConsistency>
+}
+
+interface RestoredMemoryEntry extends ReconcileMemoryRef {
+  id?: string
+  status?: string
+  proposal?: string
+}
+
+interface RestoredProposalEntry extends ReconcileProposalRef {
+  id?: string
+  scope?: string
+  target?: string
+  memoryId?: string
+}
+
 export class BackupError extends Error {
-  exitCode: any
-  constructor(message: any, exitCode: any = 3) {
+  exitCode: number
+  constructor(message: string, exitCode: number = 3) {
     super(message)
     this.name = 'BackupError'
     this.exitCode = exitCode
   }
 }
 
-function toPosix(rel: any) {
+function toPosix(rel: string): string {
   return rel.split(path.sep).join('/')
 }
 
-function safeRelative(rel: any) {
+function safeRelative(rel: unknown): rel is string {
   if (typeof rel !== 'string' || rel.length === 0 || rel.length > 1024) return false
   if (rel.includes('\0') || rel.includes('\\') || rel.startsWith('/') || /^[A-Za-z]:/.test(rel)) return false
   const segments = rel.split('/')
-  return segments.every((segment: any) => segment !== '' && segment !== '.' && segment !== '..')
+  return segments.every((segment) => segment !== '' && segment !== '.' && segment !== '..')
 }
 
 /** Why a store-relative path is excluded from a backup, or null to include it. */
-export function backupSkipReason(rel: any) {
+export function backupSkipReason(rel: string): string | null {
   const posix = toPosix(rel)
   const segments = posix.split('/')
   const base = segments.at(-1) ?? ''
@@ -62,13 +197,13 @@ export function backupSkipReason(rel: any) {
   return null
 }
 
-function walkStore(root: any) {
+function walkStore(root: string): BackupCollected {
   if (!exists(root) || !fs.statSync(root).isDirectory()) {
     throw new BackupError(`store root does not exist: ${root}`, 2)
   }
-  const entries: any[] = []
-  const skipped: any[] = []
-  const walk = (dir: any, prefix: any) => {
+  const entries: BackupEntry[] = []
+  const skipped: BackupSkippedEntry[] = []
+  const walk = (dir: string, prefix: string) => {
     const names = fs.readdirSync(dir).sort()
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name
@@ -101,23 +236,23 @@ function walkStore(root: any) {
     }
   }
   walk(root, '')
-  entries.sort((a: any, b: any) => a.path.localeCompare(b.path))
-  skipped.sort((a: any, b: any) => a.path.localeCompare(b.path))
+  entries.sort((a, b) => a.path.localeCompare(b.path))
+  skipped.sort((a, b) => a.path.localeCompare(b.path))
   return {
     entries,
     skipped,
     count: entries.length,
-    bytes: entries.reduce((sum: any, entry: any) => sum + entry.size, 0),
+    bytes: entries.reduce((sum, entry) => sum + entry.size, 0),
   }
 }
 
-function isInside(parent: any, child: any) {
+function isInside(parent: string, child: string): boolean {
   const rel = path.relative(path.resolve(parent), path.resolve(child))
   return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
 }
 
 /** Preview what a backup of `root` would contain. Writes nothing. */
-export function planBackup({ root, backupDir, scope, createdAt = new Date().toISOString() }: any) {
+export function planBackup({ root, backupDir, scope, createdAt = new Date().toISOString() }: { root: string; backupDir: string; scope: string; createdAt?: string }): BackupPlan {
   if (isInside(root, backupDir)) {
     throw new BackupError(`backup destination must be outside the store root: ${backupDir}`)
   }
@@ -136,7 +271,7 @@ export function planBackup({ root, backupDir, scope, createdAt = new Date().toIS
 }
 
 /** Create a verified snapshot directory. Refuses to overwrite an existing target. */
-export function writeBackup({ root, backupDir, scope, kernelVersion = null, createdAt = new Date().toISOString() }: any) {
+export function writeBackup({ root, backupDir, scope, kernelVersion = null, createdAt = new Date().toISOString() }: { root: string; backupDir: string; scope: string; kernelVersion?: string | null; createdAt?: string }): BackupWriteResult {
   if (isInside(root, backupDir)) {
     throw new BackupError(`backup destination must be outside the store root: ${backupDir}`)
   }
@@ -151,11 +286,12 @@ export function writeBackup({ root, backupDir, scope, kernelVersion = null, crea
     for (const entry of collected.entries) {
       const target = path.join(storeDir, ...entry.path.split('/'))
       fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 })
-      let bytes: any
+      let bytes: Buffer
       try {
         bytes = fs.readFileSync(path.join(root, ...entry.path.split('/')))
-      } catch (err: any) {
-        throw new BackupError(`store changed during backup (cannot read ${entry.path}: ${err.code ?? err.message}); retry when the store is idle`)
+      } catch (err) {
+        const failure = err as NodeJS.ErrnoException
+        throw new BackupError(`store changed during backup (cannot read ${entry.path}: ${failure.code ?? failure.message}); retry when the store is idle`)
       }
       // walkStore hashed the file before the lock-protected copy. A concurrent
       // append (hooks can write the ledger without the store lock) would
@@ -194,61 +330,63 @@ export function writeBackup({ root, backupDir, scope, kernelVersion = null, crea
       manifestFile: path.join(backupDir, BACKUP_MANIFEST),
       manifest,
     }
-  } catch (err: any) {
+  } catch (err) {
     try { fs.rmSync(staging, { recursive: true, force: true }) } catch { /* best effort */ }
     throw err
   }
 }
 
-function validateManifest(raw: any, backupDir: any) {
+function validateManifest(raw: unknown, backupDir: string): BackupManifest {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new BackupError(`invalid backup manifest in ${backupDir}`)
   }
-  if (raw.format !== BACKUP_FORMAT) throw new BackupError(`unsupported backup format: ${JSON.stringify(raw.format)}`)
-  if (raw.schema !== BACKUP_SCHEMA) throw new BackupError(`unsupported backup schema: ${JSON.stringify(raw.schema)}`)
-  if (!['project', 'user'].includes(raw.scope)) throw new BackupError(`invalid backup scope: ${JSON.stringify(raw.scope)}`)
-  if (!Array.isArray(raw.entries)) throw new BackupError('backup manifest is missing entries')
-  const seen = new Set()
-  const entries = raw.entries.map((entry: any) => {
+  const manifest = raw as Record<string, unknown>
+  if (manifest.format !== BACKUP_FORMAT) throw new BackupError(`unsupported backup format: ${JSON.stringify(manifest.format)}`)
+  if (manifest.schema !== BACKUP_SCHEMA) throw new BackupError(`unsupported backup schema: ${JSON.stringify(manifest.schema)}`)
+  if (!['project', 'user'].includes(manifest.scope as string)) throw new BackupError(`invalid backup scope: ${JSON.stringify(manifest.scope)}`)
+  if (!Array.isArray(manifest.entries)) throw new BackupError('backup manifest is missing entries')
+  const seen = new Set<string>()
+  const entries: BackupEntry[] = (manifest.entries as unknown[]).map((entry) => {
     if (!entry || typeof entry !== 'object') throw new BackupError('invalid backup entry')
-    if (!safeRelative(entry.path)) throw new BackupError(`unsafe backup path: ${JSON.stringify(entry.path)}`)
-    if (seen.has(entry.path)) throw new BackupError(`duplicate backup entry: ${entry.path}`)
-    seen.add(entry.path)
-    if (!Number.isInteger(entry.size) || entry.size < 0) throw new BackupError(`invalid size for backup entry ${entry.path}`)
-    if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
-      throw new BackupError(`invalid sha256 for backup entry ${entry.path}`)
+    const record = entry as Record<string, unknown>
+    if (!safeRelative(record.path)) throw new BackupError(`unsafe backup path: ${JSON.stringify(record.path)}`)
+    if (seen.has(record.path)) throw new BackupError(`duplicate backup entry: ${record.path}`)
+    seen.add(record.path)
+    if (typeof record.size !== 'number' || !Number.isInteger(record.size) || record.size < 0) throw new BackupError(`invalid size for backup entry ${record.path}`)
+    if (typeof record.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(record.sha256)) {
+      throw new BackupError(`invalid sha256 for backup entry ${record.path}`)
     }
-    if (entry.mode !== undefined && (!Number.isInteger(entry.mode) || entry.mode < 0 || entry.mode > 0o777)) {
-      throw new BackupError(`invalid mode for backup entry ${entry.path}`)
+    if (record.mode !== undefined && (typeof record.mode !== 'number' || !Number.isInteger(record.mode) || record.mode < 0 || record.mode > 0o777)) {
+      throw new BackupError(`invalid mode for backup entry ${record.path}`)
     }
     return {
-      path: entry.path,
-      size: entry.size,
-      sha256: entry.sha256,
-      mode: entry.mode ?? 0o600,
+      path: record.path,
+      size: record.size,
+      sha256: record.sha256,
+      mode: (record.mode as number | undefined) ?? 0o600,
     }
   })
-  return { ...raw, entries }
+  return { ...manifest, entries } as BackupManifest
 }
 
 /** Read and verify a backup directory: manifest, paths and every entry hash. */
-export function readBackup(backupDir: any) {
+export function readBackup(backupDir: string): BackupReadResult {
   const dir = path.resolve(backupDir)
   if (!exists(dir) || !fs.statSync(dir).isDirectory()) {
     throw new BackupError(`backup directory does not exist: ${dir}`)
   }
   const manifestFile = path.join(dir, BACKUP_MANIFEST)
-  let raw: any
+  let raw: unknown
   try {
     raw = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
-  } catch (err: any) {
-    throw new BackupError(`cannot read backup manifest ${manifestFile}: ${err.message}`)
+  } catch (err) {
+    throw new BackupError(`cannot read backup manifest ${manifestFile}: ${(err as Error).message}`)
   }
   const manifest = validateManifest(raw, dir)
   const storeDir = path.join(dir, BACKUP_STORE_DIR)
   for (const entry of manifest.entries) {
     const file = path.join(storeDir, ...entry.path.split('/'))
-    let stat: any
+    let stat: fs.Stats
     try {
       stat = fs.lstatSync(file)
     } catch {
@@ -263,7 +401,7 @@ export function readBackup(backupDir: any) {
   return { backupDir: dir, storeDir, manifestFile, manifest }
 }
 
-function assertSafeTarget(root: any, rel: any) {
+function assertSafeTarget(root: string, rel: string): void {
   if (!safeRelative(rel)) throw new BackupError(`unsafe restore path: ${JSON.stringify(rel)}`)
   let current = root
   const segments = rel.split('/')
@@ -281,10 +419,10 @@ function assertSafeTarget(root: any, rel: any) {
   }
 }
 
-function currentFiles(root: any) {
-  const files = new Map()
+function currentFiles(root: string): Map<string, { path: string; size: number; sha256: string }> {
+  const files = new Map<string, { path: string; size: number; sha256: string }>()
   if (!exists(root)) return files
-  const walk = (dir: any, prefix: any) => {
+  const walk = (dir: string, prefix: string) => {
     const names = fs.readdirSync(dir).sort()
     for (const name of names) {
       const rel = prefix ? `${prefix}/${name}` : name
@@ -307,15 +445,15 @@ function currentFiles(root: any) {
 }
 
 /** Compute a restore plan from a verified backup without touching the store. */
-export function planRestore({ backupDir, root, exact = false }: any) {
+export function planRestore({ backupDir, root, exact = false }: { backupDir: string; root: string; exact?: boolean }): RestorePlan {
   const verified = readBackup(backupDir)
   const { manifest } = verified
   const targetFiles = currentFiles(root)
-  const changes: any[] = []
+  const changes: RestoreChange[] = []
   for (const entry of manifest.entries) {
     assertSafeTarget(root, entry.path)
     const current = targetFiles.get(entry.path)
-    let action = 'create'
+    let action: RestoreChange['action'] = 'create'
     if (current) action = current.size === entry.size && current.sha256 === entry.sha256 ? 'unchanged' : 'update'
     changes.push({
       path: entry.path,
@@ -326,14 +464,14 @@ export function planRestore({ backupDir, root, exact = false }: any) {
       ...(current && action === 'update' ? { currentSize: current.size, currentSha256: current.sha256 } : {}),
     })
   }
-  const inBackup = new Set(manifest.entries.map((entry: any) => entry.path))
+  const inBackup = new Set(manifest.entries.map((entry) => entry.path))
   const extra = [...targetFiles.values()]
-    .filter((entry: any) => !inBackup.has(entry.path) && !entry.path.startsWith('.restore-quarantine/'))
-    .sort((a: any, b: any) => a.path.localeCompare(b.path))
+    .filter((entry) => !inBackup.has(entry.path) && !entry.path.startsWith('.restore-quarantine/'))
+    .sort((a, b) => a.path.localeCompare(b.path))
   const counts = {
-    create: changes.filter((entry: any) => entry.action === 'create').length,
-    update: changes.filter((entry: any) => entry.action === 'update').length,
-    unchanged: changes.filter((entry: any) => entry.action === 'unchanged').length,
+    create: changes.filter((entry) => entry.action === 'create').length,
+    update: changes.filter((entry) => entry.action === 'update').length,
+    unchanged: changes.filter((entry) => entry.action === 'unchanged').length,
     extra: extra.length,
   }
   return {
@@ -350,7 +488,7 @@ export function planRestore({ backupDir, root, exact = false }: any) {
       sourceRoot: manifest.sourceRoot ?? null,
       kernelVersion: manifest.kernelVersion ?? null,
       count: manifest.count ?? manifest.entries.length,
-      bytes: manifest.bytes ?? manifest.entries.reduce((sum: any, entry: any) => sum + entry.size, 0),
+      bytes: manifest.bytes ?? manifest.entries.reduce((sum, entry) => sum + entry.size, 0),
     },
     manifestFile: verified.manifestFile,
     pendingTransaction: exists(path.join(root, '.tx', 'active.json')),
@@ -358,17 +496,17 @@ export function planRestore({ backupDir, root, exact = false }: any) {
     changes,
     extra,
     verified: true,
-  }
+  } as RestorePlan
 }
 
-function writeBufferAtomic(target: any, bytes: any, mode: any) {
+function writeBufferAtomic(target: string, bytes: Buffer | string, mode?: number): void {
   fs.mkdirSync(path.dirname(target), { recursive: true })
   const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`
   try {
     fs.writeFileSync(tmp, bytes, { mode: mode ?? 0o600 })
     fs.chmodSync(tmp, mode ?? 0o600)
     fs.renameSync(tmp, target)
-  } catch (err: any) {
+  } catch (err) {
     try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
     throw err
   }
@@ -378,38 +516,38 @@ function writeBufferAtomic(target: any, bytes: any, mode: any) {
 /**
  * Check Store, Ledger, and Proposal consistency after a restore completes.
  */
-export function verifyRestoredStoreConsistency({ root }: any) {
-  const storeIssues: any[] = []
-  const proposalIssues: any[] = []
+export function verifyRestoredStoreConsistency({ root }: { root: string }) {
+  const storeIssues: Array<Record<string, unknown>> = []
+  const proposalIssues: Array<Record<string, unknown>> = []
   const ledgerFile = path.join(root, 'ledger.jsonl')
   const memoryFile = path.join(root, 'memory.jsonl')
 
-  const memoryEntries: any[] = []
+  const memoryEntries: RestoredMemoryEntry[] = []
   if (exists(memoryFile)) {
     const tail = inspectJsonlTail(memoryFile)
     if (tail.state === JSONL_TAIL_STATES.TORN) {
       storeIssues.push({ code: 'memory-torn-tail', file: 'memory.jsonl', detail: `${tail.tailBytes} incomplete trailing byte(s)` })
     }
-    const rawLines = fs.readFileSync(memoryFile, 'utf8').split('\n').filter((line: any) => line.trim() !== '')
+    const rawLines = fs.readFileSync(memoryFile, 'utf8').split('\n').filter((line) => line.trim() !== '')
     for (let i = 0; i < rawLines.length; i += 1) {
       try {
-        memoryEntries.push(JSON.parse(rawLines[i]))
-      } catch (err: any) {
-        storeIssues.push({ code: 'memory-invalid-json', file: 'memory.jsonl', line: i + 1, detail: err.message })
+        memoryEntries.push(JSON.parse(rawLines[i]) as RestoredMemoryEntry)
+      } catch (err) {
+        storeIssues.push({ code: 'memory-invalid-json', file: 'memory.jsonl', line: i + 1, detail: (err as Error).message })
       }
     }
   }
 
-  const readProposalBucket = (bucket: any) => {
+  const readProposalBucket = (bucket: string): RestoredProposalEntry[] => {
     const dir = path.join(root, 'proposals', bucket)
     if (!exists(dir)) return []
-    const items: any[] = []
+    const items: RestoredProposalEntry[] = []
     for (const name of fs.readdirSync(dir)) {
       if (!name.endsWith('.json')) continue
       try {
-        items.push(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')))
-      } catch (err: any) {
-        proposalIssues.push({ code: 'proposal-invalid-json', file: `proposals/${bucket}/${name}`, detail: err.message })
+        items.push(JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as RestoredProposalEntry)
+      } catch (err) {
+        proposalIssues.push({ code: 'proposal-invalid-json', file: `proposals/${bucket}/${name}`, detail: (err as Error).message })
       }
     }
     return items
@@ -420,11 +558,11 @@ export function verifyRestoredStoreConsistency({ root }: any) {
   const skillsDir = path.join(root, 'skills')
   const skills = exists(skillsDir)
     ? fs.readdirSync(skillsDir, { withFileTypes: true })
-        .filter((d: any) => d.isDirectory() && exists(path.join(skillsDir, d.name, 'SKILL.md')))
-        .map((d: any) => d.name)
+        .filter((d) => d.isDirectory() && exists(path.join(skillsDir, d.name, 'SKILL.md')))
+        .map((d) => d.name)
     : []
-  const skillSet = new Set(skills)
-  const memoryIds = new Set(memoryEntries.map((m: any) => m?.id).filter(Boolean))
+  const skillSet = new Set<string>(skills)
+  const memoryIds = new Set(memoryEntries.map((m) => m?.id).filter(Boolean))
 
   for (const p of mergedProposals) {
     if (p.scope === 'skill' && typeof p.target === 'string' && !skillSet.has(p.target)) {
@@ -471,9 +609,9 @@ export function verifyRestoredStoreConsistency({ root }: any) {
   }
 }
 
-export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }: any) {
+export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }: { plan: RestorePlan; backupDir: string; exact?: boolean }): RestoreApplyResult {
   const verified = readBackup(backupDir)
-  const byPath = new Map<any, any>(verified.manifest.entries.map((entry: any) => [entry.path, entry]))
+  const byPath = new Map<string, BackupEntry>(verified.manifest.entries.map((entry): [string, BackupEntry] => [entry.path, entry]))
   let written = 0
   for (const change of plan.changes) {
     if (change.action === 'unchanged') continue
@@ -488,8 +626,8 @@ export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }
     writeBufferAtomic(target, bytes, entry.mode)
     written += 1
   }
-  const quarantinedExtra: any[] = []
-  let quarantineDir = null
+  const quarantinedExtra: string[] = []
+  let quarantineDir: string | null = null
   if (exact && Array.isArray(plan.extra) && plan.extra.length > 0) {
     const stamp = `${Date.now().toString(36)}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`
     quarantineDir = path.join(plan.root, '.restore-quarantine', stamp)

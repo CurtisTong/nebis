@@ -12,11 +12,34 @@
  * are additive (`row.diagnosis`, `defect.diagnosis`, top-level `diagnostics`).
  */
 import { PROBLEM_GROUPS } from './inspect-shared.js'
+import type { Diagnosis, DiagnosticEntry, AdapterMcpEntry } from './inspect-shared.js'
 import { oneLine } from './util.js'
 
 const SETUP_TOOLS = new Set(['claude-code', 'codex', 'zcode'])
 
-export const doctorAdvice: any = {
+export interface AdapterDiagnosisRow {
+  id: string
+  label?: string
+  status?: string
+  verdict?: string
+  packageName?: string
+  mcp?: {
+    problem?: string | null
+    entries?: AdapterMcpEntry[]
+  }
+  [key: string]: unknown
+}
+
+export interface DiagnosisOptions {
+  kernelOnPath?: string | boolean | null
+  lang?: string
+}
+
+export interface DefectDiagnosisOptions extends DiagnosisOptions {
+  rows?: AdapterDiagnosisRow[]
+}
+
+export const doctorAdvice: Record<string, string> = {
   kernelNotOnPath: 'PATH 中找不到 nebis，请运行 npm i -g @nebis/cli 或为钩子指定绝对路径',
   configuredNeverTriggered: '保留期内未发现宿主记录，请检查钩子权限并完成一次真实会话',
   mcpConfigInvalid: 'MCP 配置无效，请修复 JSON 或 mcpServers.nebis 条目；命令路径不存在时重新运行 nebis adapters --apply --tool <id> --write 刷新路径',
@@ -44,12 +67,12 @@ export const doctorAdvice: any = {
   pendingMissingReplay: '提案引用的回放记录已丢失，请重新回放或拒绝提案',
 }
 
-const LABELS = Object.fromEntries(PROBLEM_GROUPS)
+const LABELS: Record<string, string> = Object.fromEntries(PROBLEM_GROUPS)
 
 /** Relative path (with anchor) to the recovery manual shipped in this repo. */
 export const RECOVERY_GUIDE = 'docs/guides/recovery.zh-CN.md'
 
-const GUIDE_BY_CODE: any = {
+const GUIDE_BY_CODE: Record<string, string> = {
   'not-on-path': 'install-failed',
   'configured-never-triggered': 'hook-not-triggered',
   'configured-mcp-awaiting-use': 'hook-not-triggered',
@@ -64,7 +87,7 @@ const GUIDE_BY_CODE: any = {
   'ledger-chain-mismatch': 'ledger-chain',
 }
 
-const GUIDE_BY_KEY: any = {
+const GUIDE_BY_KEY: Record<string, string> = {
   unreadableMemory: 'memory-corrupted',
   mergeConflicts: 'memory-corrupted',
   droppedTurns: 'permission-lock',
@@ -74,12 +97,12 @@ const GUIDE_BY_KEY: any = {
   mandatoryTeamOverrides: 'export-exit-3',
 }
 
-function withGuide(diagnosis: any, key: any) {
-  const anchor = GUIDE_BY_CODE[diagnosis.code] ?? GUIDE_BY_KEY[key] ?? GUIDE_BY_KEY[diagnosis.code] ?? 'doctor-diagnostics'
+function withGuide(diagnosis: Omit<Diagnosis, 'guide'>, key: string | null): Diagnosis {
+  const anchor = GUIDE_BY_CODE[diagnosis.code] ?? GUIDE_BY_KEY[key as string] ?? GUIDE_BY_KEY[diagnosis.code] ?? 'doctor-diagnostics'
   return { ...diagnosis, guide: `${RECOVERY_GUIDE}#${anchor}` }
 }
 
-const EN_ADVICE: any = {
+const EN_ADVICE: Record<string, string> = {
   kernelNotOnPath: 'Install the CLI globally or re-wire hooks with an absolute --command',
   configuredNeverTriggered: 'Check hook trust and permissions, complete one real session, then re-run doctor',
   mcpConfigInvalid: 'Fix the MCP entry or re-run adapters --apply --tool <id> --write',
@@ -108,17 +131,17 @@ const EN_ADVICE: any = {
   pendingMissingReplay: 'Re-run the replay task or reject the proposal',
 }
 
-function pick(lang: any, en: any, zh: any) {
+function pick(lang: string, en: string, zh: string): string {
   return lang === 'zh' ? zh : en
 }
 
-function setupCommand(row: any) {
+function setupCommand(row: AdapterDiagnosisRow) {
   return SETUP_TOOLS.has(row.id)
     ? `nebis setup --tool ${row.id} --scope project --write`
     : `nebis adapters --apply --tool ${row.id} --scope project --write`
 }
 
-function mcpRepairCommand(id: any, scope: any, detail: any) {
+function mcpRepairCommand(id: string, scope: string, detail: string): string | null {
   const missing = /^command does not exist: (.+)$/.exec(detail)
   if (!missing) return null
   const base = missing[1].trim().split(/[\\/]/).pop()?.toLowerCase() ?? ''
@@ -126,7 +149,7 @@ function mcpRepairCommand(id: any, scope: any, detail: any) {
   return recognized.includes(base) ? `nebis adapters --apply --tool ${id} --scope ${scope} --write` : null
 }
 
-function adapterVerb(row: any) {
+function adapterVerb(row: AdapterDiagnosisRow) {
   const id = row.id
   return {
     setup: setupCommand(row),
@@ -136,7 +159,7 @@ function adapterVerb(row: any) {
 }
 
 /** Diagnosis for one adapter row from `doctor --json`. */
-function adapterDiagnosisCore(row: any, { kernelOnPath = true, lang = 'en' }: any = {}) {
+function adapterDiagnosisCore(row: AdapterDiagnosisRow, { kernelOnPath = true, lang = 'en' }: DiagnosisOptions = {}): Omit<Diagnosis, 'guide'> {
   const verdict = row.verdict ?? row.status ?? 'absent'
   const label = row.label ?? row.id
   const { setup, apply, plugin } = adapterVerb(row)
@@ -195,7 +218,7 @@ function adapterDiagnosisCore(row: any, { kernelOnPath = true, lang = 'en' }: an
       }
     case 'mcp-config-invalid': {
       const detail = row.mcp?.problem ?? 'invalid mcpServers entry'
-      const scope = row.mcp?.entries?.find((entry: any) => entry.problem !== null)?.scope ?? 'user'
+      const scope = row.mcp?.entries?.find((entry) => entry.problem !== null)?.scope ?? 'user'
       const repair = mcpRepairCommand(row.id, scope, detail)
       const invalidJson = /invalid JSON/i.test(detail)
       return {
@@ -303,18 +326,19 @@ function adapterDiagnosisCore(row: any, { kernelOnPath = true, lang = 'en' }: an
   }
 }
 
-export function adapterDiagnosis(row: any, options: any = {}) {
+export function adapterDiagnosis(row: AdapterDiagnosisRow, options: DiagnosisOptions = {}): Diagnosis {
   return withGuide(adapterDiagnosisCore(row, options), null)
 }
 
-function itemDetail(item: any) {
+function itemDetail(item: unknown): string {
   if (item === null || item === undefined) return ''
   if (typeof item === 'string') return item
-  return String(item.reason ?? item.detail ?? item.message ?? item.note ?? item.problem ?? '')
+  const record = item as Record<string, unknown>
+  return String(record.reason ?? record.detail ?? record.message ?? record.note ?? record.problem ?? '')
 }
 
 /** Diagnosis for one entry of a `doctor --json` defect group. */
-function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', rows = [], kernelOnPath = true }: any = {}) {
+function defectDiagnosisCore(key: string, item: unknown, index: number, { lang = 'en', rows = [], kernelOnPath = true }: DefectDiagnosisOptions = {}): Diagnosis {
   const label = LABELS[key] ?? key
   const zh = lang === 'zh'
 
@@ -336,11 +360,12 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
     }
   }
   if (key === 'mcpConfigInvalid') {
-    const id = item?.id ?? 'unknown'
-    const scope = item?.scope ?? 'user'
-    const detail = item?.reason ?? 'invalid mcpServers entry'
-    const repair = mcpRepairCommand(id, scope, detail)
-    const invalidJson = /invalid JSON/i.test(detail)
+    const record = (item ?? {}) as Record<string, unknown>
+    const id = record.id ?? 'unknown'
+    const scope = record.scope ?? 'user'
+    const detail = record.reason ?? 'invalid mcpServers entry'
+    const repair = mcpRepairCommand(id as string, scope as string, detail as string)
+    const invalidJson = /invalid JSON/i.test(detail as string)
     return {
       code: 'mcp-config-invalid',
       severity: 'warning',
@@ -356,8 +381,8 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
             `请重新写入 ${id} 的受管 MCP 条目以刷新固定命令路径；写入前会在配置旁保留备份。`)
         : invalidJson
           ? pick(lang,
-              `Fix the JSON syntax in ${item?.file ?? 'the host configuration'} by hand (invalid JSON is never overwritten), then run doctor again.`,
-              `请手动修复 ${item?.file ?? '宿主配置'} 中的 JSON 语法（无效 JSON 不会被自动覆盖），然后重新运行 doctor。`)
+              `Fix the JSON syntax in ${record.file ?? 'the host configuration'} by hand (invalid JSON is never overwritten), then run doctor again.`,
+              `请手动修复 ${record.file ?? '宿主配置'} 中的 JSON 语法（无效 JSON 不会被自动覆盖），然后重新运行 doctor。`)
           : pick(lang,
               `Fix the ${id} MCP entry by hand (unrecognized entries are never overwritten), or remove it and re-run the adapter command.`,
               `请手动修复 ${id} 的 MCP 条目（无法识别的条目不会被自动覆盖），或删除后重新运行适配器命令写入。`),
@@ -366,8 +391,9 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
     }
   }
   if (key === 'pendingTransactions') {
-    const scope = item?.scope ?? 'project'
-    const state = item?.status ?? 'unfinished'
+    const record = (item ?? {}) as Record<string, unknown>
+    const scope = record.scope ?? 'project'
+    const state = record.status ?? 'unfinished'
     return {
       code: 'pending-transaction',
       severity: 'warning',
@@ -375,8 +401,8 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
         `A ${state} store transaction journal remains in ${scope} scope (${itemDetail(item) || 'unfinished transaction'}).`,
         `${scope} 作用域仍存在 ${state} 的存储事务日志（${itemDetail(item) || '未完成事务'}）。`),
       impact: pick(lang,
-        `Writes are blocked with ${item?.errorCode ?? 'ERR_TX_PENDING'} until the journal is resumed or archived.`,
-        `在事务恢复或归档前，写入会以 ${item?.errorCode ?? 'ERR_TX_PENDING'} 被阻断。`),
+        `Writes are blocked with ${record.errorCode ?? 'ERR_TX_PENDING'} until the journal is resumed or archived.`,
+        `在事务恢复或归档前，写入会以 ${record.errorCode ?? 'ERR_TX_PENDING'} 被阻断。`),
       remediation: pick(lang,
         'Resume proposal accept if the transaction is valid, or archive the journal with --recover-tx --write to unlock writes.',
         '事务有效时请恢复 proposal accept；否则用 --recover-tx --write 归档日志并解除写入阻塞。'),
@@ -385,16 +411,17 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
     }
   }
   if (key === 'incompleteLedgers') {
-    const scope = item?.scope ?? 'project'
+    const record = (item ?? {}) as Record<string, unknown>
+    const scope = record.scope ?? 'project'
     return {
       code: 'ledger-torn',
       severity: 'warning',
       reason: pick(lang,
-        `ledger.jsonl in ${scope} scope ends with ${item?.tailBytes ?? '?'} incomplete byte(s) at offset ${item?.tailStart ?? '?'}; ledger appends are blocked.`,
-        `${scope} 作用域的 ledger.jsonl 末尾在偏移 ${item?.tailStart ?? '?'} 处有 ${item?.tailBytes ?? '?'} 个不完整字节；追加写入已阻断。`),
+        `ledger.jsonl in ${scope} scope ends with ${record.tailBytes ?? '?'} incomplete byte(s) at offset ${record.tailStart ?? '?'}; ledger appends are blocked.`,
+        `${scope} 作用域的 ledger.jsonl 末尾在偏移 ${record.tailStart ?? '?'} 处有 ${record.tailBytes ?? '?'} 个不完整字节；追加写入已阻断。`),
       impact: pick(lang,
-        `New audit events and store mutations that need the ledger are refused with ${item?.errorCode ?? 'ERR_LEDGER_TORN'}.`,
-        `需要写入账本的新审计事件与存储变更会以 ${item?.errorCode ?? 'ERR_LEDGER_TORN'} 被拒绝。`),
+        `New audit events and store mutations that need the ledger are refused with ${record.errorCode ?? 'ERR_LEDGER_TORN'}.`,
+        `需要写入账本的新审计事件与存储变更会以 ${record.errorCode ?? 'ERR_LEDGER_TORN'} 被拒绝。`),
       remediation: pick(lang,
         'Preserve the torn tail in .ledger-quarantine/ and record the repair; quarantine archives stay until manually reviewed and deleted.',
         '请把残缺尾部保存到 .ledger-quarantine/ 并记录修复；隔离归档会保留到人工审阅后删除。'),
@@ -403,13 +430,14 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
     }
   }
   if (key === 'ledgerIntegrity') {
-    const scope = item?.scope ?? 'project'
+    const record = (item ?? {}) as Record<string, unknown>
+    const scope = record.scope ?? 'project'
     return {
       code: 'ledger-chain-mismatch',
       severity: 'warning',
       reason: pick(lang,
-        `ledger.jsonl hash-chain verification failed in ${scope} scope: ${item?.detail ?? 'chain mismatch'}.`,
-        `${scope} 作用域的 ledger.jsonl 哈希链校验失败：${item?.detail ?? '链不匹配'}。`),
+        `ledger.jsonl hash-chain verification failed in ${scope} scope: ${record.detail ?? 'chain mismatch'}.`,
+        `${scope} 作用域的 ledger.jsonl 哈希链校验失败：${record.detail ?? '链不匹配'}。`),
       impact: pick(lang,
         `The audit trail can no longer be trusted as intact; doctor and skill-admission reports fail closed until it is investigated.`,
         '审计轨迹不再可信；调查清楚前，doctor 与技能准入报告会 fail closed。'),
@@ -421,16 +449,17 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
     }
   }
   if (key === 'configuredNeverTriggered' && typeof item === 'string') {
-    const row = rows.find((entry: any) => entry.id === item)
+    const row = rows.find((entry) => entry.id === item)
     if (row) return adapterDiagnosis(row, { lang, kernelOnPath })
   }
   if (key === 'pluginNotInstalled' && typeof item === 'string') {
-    const row = rows.find((entry: any) => entry.id === item)
+    const row = rows.find((entry) => entry.id === item)
     if (row) return adapterDiagnosis(row, { lang, kernelOnPath })
   }
 
   const detail = itemDetail(item)
-  const advice = typeof item === 'object' && item?.advice ? item.advice : null
+  const record = item !== null && typeof item === 'object' ? (item as Record<string, unknown>) : null
+  const advice = record?.advice ? record.advice : null
   const fallbackReason = zh
     ? `${label}${detail ? `：${detail}` : ''}`
     : `${label}${detail ? `: ${detail}` : ''}`
@@ -443,39 +472,39 @@ function defectDiagnosisCore(key: any, item: any, index: any, { lang = 'en', row
       '问题解决前，采集、审阅或审计的可信度会下降。'),
     remediation: zh
       ? (doctorAdvice[key] ?? '请检查列出的条目并重新运行 nebis doctor。')
-      : (advice ?? EN_ADVICE[key] ?? 'Inspect the listed entry and run nebis doctor again after fixing it.'),
+      : ((advice ?? EN_ADVICE[key] ?? 'Inspect the listed entry and run nebis doctor again after fixing it.') as string),
     nextCommand: null,
     expectedExitCode: null,
   }
 }
 
-export function defectDiagnosis(key: any, item: any, index: any, options: any = {}) {
+export function defectDiagnosis(key: string, item: unknown, index: number, options: DefectDiagnosisOptions = {}): Diagnosis {
   return withGuide(defectDiagnosisCore(key, item, index, options), key)
 }
 
-function isObject(value: any) {
+function isObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
 /** Return a copy of `defects` with `.diagnosis` attached to object entries. */
-export function attachDefectDiagnoses(defects: any, { lang = 'en', rows = [], kernelOnPath = true }: any = {}) {
-  const next: any = {}
+export function attachDefectDiagnoses<T extends Record<string, unknown>>(defects: T, { lang = 'en', rows = [], kernelOnPath = true }: DefectDiagnosisOptions = {}): T {
+  const next: Record<string, unknown> = {}
   for (const [key, value] of Object.entries(defects)) {
     if (!Array.isArray(value)) {
       next[key] = value
       continue
     }
-    next[key] = value.map((item: any, index: any) => {
+    next[key] = value.map((item: unknown, index: number) => {
       const diagnosis = defectDiagnosis(key, item, index, { lang, rows, kernelOnPath })
       return isObject(item) ? { ...item, diagnosis } : item
     })
   }
-  return next
+  return next as T
 }
 
 /** Flatten adapter and defect diagnoses for `doctor --json` and text views. */
-export function collectDiagnostics(rows: any, defects: any, { lang = 'en', kernelOnPath = true }: any = {}) {
-  const diagnostics: any[] = []
+export function collectDiagnostics(rows: AdapterDiagnosisRow[], defects: unknown, { lang = 'en', kernelOnPath = true }: DiagnosisOptions = {}): DiagnosticEntry[] {
+  const diagnostics: DiagnosticEntry[] = []
   for (const row of rows) {
     const diagnosis = adapterDiagnosis(row, { lang, kernelOnPath })
     diagnostics.push({
@@ -485,9 +514,9 @@ export function collectDiagnostics(rows: any, defects: any, { lang = 'en', kerne
       target: { kind: 'adapter', id: row.id },
     })
   }
-  for (const [key, value] of Object.entries(defects)) {
+  for (const [key, value] of Object.entries(defects as Record<string, unknown>)) {
     if (!Array.isArray(value)) continue
-    value.forEach((item: any, index: any) => {
+    value.forEach((item: unknown, index: number) => {
       const diagnosis = defectDiagnosis(key, item, index, { lang, rows, kernelOnPath })
       diagnostics.push({
         ...diagnosis,
@@ -509,19 +538,19 @@ export function collectDiagnostics(rows: any, defects: any, { lang = 'en', kerne
 }
 
 /** Terminal lines for the actionable diagnoses; both languages share the schema. */
-export function renderDiagnosisLines(diagnostics: any, lang: any = 'en') {
+export function renderDiagnosisLines(diagnostics: DiagnosticEntry[], lang: string = 'en'): string[] {
   const zh = lang === 'zh'
-  const visible = diagnostics.filter((diag: any) => {
+  const visible = diagnostics.filter((diag) => {
     if (diag.source === 'adapter') {
       if (diag.code === 'live' || diag.code === 'absent' || diag.code === 'plugin-not-installed') return false
       // The defect entry for an invalid MCP file names the exact file and scope.
       if (diag.code === 'mcp-config-invalid') return false
       return true
     }
-    return !['configuredNeverTriggered', 'pluginNotInstalled'].includes(diag.key)
+    return !['configuredNeverTriggered', 'pluginNotInstalled'].includes(diag.key as string)
   })
   if (visible.length === 0) return []
-  const targetOf = (diag: any) => {
+  const targetOf = (diag: DiagnosticEntry) => {
     if (diag.source === 'adapter') return oneLine(diag.adapterId)
     const parts = [diag.key]
     if (diag.target?.scope) parts.push(diag.target.scope)

@@ -1,7 +1,11 @@
 /**
  * Client-side boot, modals and event wiring for the offline asset library.
  */
-export function buildAssetsClientBoot({ iconDataUri }: any) {
+export interface AssetsClientBootDeps {
+  iconDataUri: string
+}
+
+export function buildAssetsClientBoot({ iconDataUri }: AssetsClientBootDeps) {
   return `  function renderTeamTab(d) {
     var container = el('div');
     var shareable = d.assets.filter(function (a) { return a.shareReady; });

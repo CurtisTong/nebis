@@ -5,17 +5,31 @@
  * projections. Nothing here writes, changes ranking, or adds policy fields.
  */
 import { isLearnable } from './record.js'
-import { readBatch, readCounter, readQueueSince } from './store.js'
+import { readBatch, readCounter, readQueueSince, type BatchRecord, type CounterState, type StoreError } from './store.js'
+
+export interface ReflectionStateOptions {
+  cwd?: string
+  counter?: CounterState | null
+  batch?: BatchRecord | null
+  onWarning?: (err: StoreError) => void
+}
+
+export interface ReflectionState {
+  counter: CounterState
+  batch: BatchRecord | null
+  learnableInWindow: number
+  reflectWouldOpen: boolean
+}
 
 /** Current reflection/capture window for one scope. */
-export function readReflectionState(scope: any, { cwd, counter = null, batch = undefined, onWarning = () => {} }: any = {}) {
+export function readReflectionState(scope: string, { cwd, counter = null, batch = undefined, onWarning = () => {} }: ReflectionStateOptions = {}): ReflectionState {
   const activeCounter = counter ?? readCounter(scope, {
     cwd,
-    onError: (err: any) => onWarning(err),
+    onError: (err) => onWarning(err),
   })
   const openBatch = batch !== undefined
     ? batch
-    : readBatch(scope, { cwd, onError: (err: any) => onWarning(err) })
+    : readBatch(scope, { cwd, onError: (err) => onWarning(err) })
   const sinceMs = new Date(activeCounter?.since ?? 0).getTime()
   const since = Number.isFinite(sinceMs) ? sinceMs : 0
   const records = readQueueSince(scope, since, { cwd, onError: () => {} })
@@ -26,6 +40,42 @@ export function readReflectionState(scope: any, { cwd, counter = null, batch = u
     learnableInWindow,
     reflectWouldOpen: !openBatch && learnableInWindow > 0,
   }
+}
+
+export interface LifecycleNextAction {
+  stage: string
+  action: string
+  count: number
+  command: string
+  reason: string
+  [key: string]: unknown
+}
+
+export interface LifecycleOverviewInput {
+  scope?: string
+  batch?: unknown
+  learnableInWindow?: number
+  reflectWouldOpen?: boolean
+  pendingProposals?: number
+  pendingVerification?: { byLevel?: Record<string, unknown> } | null
+  captured?: number
+  dropped?: number
+  activeMemory?: number
+  skills?: number
+}
+
+export interface LifecycleOverviewResult {
+  scope: string | undefined
+  stages: {
+    capture: Record<string, unknown>
+    reflect: Record<string, unknown>
+    propose: Record<string, unknown>
+    verify: Record<string, unknown>
+    review: Record<string, unknown>
+    recall: Record<string, unknown>
+  }
+  nextActions: LifecycleNextAction[]
+  [key: string]: unknown
 }
 
 /**
@@ -43,15 +93,16 @@ export function buildLifecycleOverview({
   dropped = 0,
   activeMemory = 0,
   skills = 0,
-}: any = {}) {
+}: LifecycleOverviewInput = {}): LifecycleOverviewResult {
+  const openBatch = batch as { id?: string | null; records?: unknown[]; attempts?: number } | null | undefined
   const scoped = `--scope ${scope}`
   const levels = pendingVerification?.byLevel ?? {}
-  const nextActions: any[] = []
-  if (batch) {
+  const nextActions: LifecycleNextAction[] = []
+  if (openBatch) {
     nextActions.push({
       stage: 'Reflect',
       action: 'reflect',
-      count: Array.isArray(batch.records) ? batch.records.length : 0,
+      count: Array.isArray(openBatch.records) ? openBatch.records.length : 0,
       command: `nebis reflect --compact ${scoped}`,
       reason: 'reflection-batch-open',
     })
@@ -83,16 +134,16 @@ export function buildLifecycleOverview({
         nextCommand: 'nebis add "<rule>" --draft',
       },
       reflect: {
-        due: Boolean(batch),
-        batchId: batch?.id ?? null,
-        records: Array.isArray(batch?.records) ? batch.records.length : 0,
-        attempts: batch?.attempts ?? 0,
+        due: Boolean(openBatch),
+        batchId: openBatch?.id ?? null,
+        records: Array.isArray(openBatch?.records) ? openBatch.records.length : 0,
+        attempts: openBatch?.attempts ?? 0,
         learnableInWindow,
-        nextCommand: batch || reflectWouldOpen ? `nebis reflect --compact ${scoped}` : null,
+        nextCommand: openBatch || reflectWouldOpen ? `nebis reflect --compact ${scoped}` : null,
       },
       propose: {
         pending: pendingProposals,
-        nextCommand: batch
+        nextCommand: openBatch
           ? `nebis propose --file <proposal.json> ${scoped}`
           : pendingProposals > 0
             ? `nebis proposal show <id> ${scoped}`

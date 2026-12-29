@@ -21,6 +21,49 @@ const COMMON_WORDS = new Set([
 
 const MAX_ALIAS_SCORE = 4
 
+/** One candidate document passed to the hybrid scorer. */
+export interface HybridDocument {
+  title?: unknown
+  text?: unknown
+  aliases?: unknown
+}
+
+export interface HybridOptions {
+  automatic?: boolean
+  groups?: readonly (readonly string[])[]
+}
+
+export interface HybridBreakdown {
+  lexical: number
+  bm25: number
+  stem: number
+  alias: number
+  bilingual: number
+  semantic: number
+}
+
+export interface HybridMatch {
+  lexicalScore: number
+  bm25Score?: number
+  stemScore?: number
+  semanticScore: number
+  groups: number[]
+  bilingualHits?: number
+  aliases?: string[]
+  [key: string]: unknown
+}
+
+export interface HybridScore {
+  score: number
+  breakdown?: HybridBreakdown
+  match?: HybridMatch
+}
+
+export interface RecallProvider {
+  id: string
+  score(query: unknown, docs: readonly HybridDocument[], opts?: HybridOptions): HybridScore[]
+}
+
 /**
  * Curated, high-precision built-in bilingual engineering concepts.
  * Kept deliberately tight so negative/off-topic queries do not falsely match.
@@ -54,13 +97,13 @@ const BUILTIN_BILINGUAL_CONCEPTS = [
   ['incident', 'postmortem', 'root cause', '故障', '复盘', '根因', '事后总结'],
 ]
 
-export function normalizeRecallText(text: any, automatic: any = false) {
+export function normalizeRecallText(text: unknown, automatic: boolean = false): string {
   let normalized = String(text ?? '').normalize('NFKC')
   // 问句和操作用语不能给自动召回凑分。保留 CAN、FIX 等全大写技术缩写。
   if (automatic) {
     normalized = normalized
       .replace(/为什么|是什么|什么是|什么意思|怎么|如何|请问|解释一下|帮我|修复|排查一下/gu, ' ')
-      .replace(/\b(?:what|why|how|is|are|do|does|can|could|you|to|explain|fix|please)\b/gi, (word: any) =>
+      .replace(/\b(?:what|why|how|is|are|do|does|can|could|you|to|explain|fix|please)\b/gi, (word) =>
         word === word.toUpperCase() ? word : ' ',
       )
   }
@@ -71,7 +114,7 @@ export function normalizeRecallText(text: any, automatic: any = false) {
  * Lightweight, safe English stemmer for common inflections without mangling
  * short technical identifiers (e.g. `css`, `sql`, `npm`, `pnpm`, `api`).
  */
-export function stemToken(word: any) {
+export function stemToken(word: string): string {
   if (!/^[a-z]{5,}$/.test(word)) return word
   if (word.endsWith('ies') && word.length >= 6) return `${word.slice(0, -3)}y`
   if (word.endsWith('ing') && word.length >= 7) return word.slice(0, -3)
@@ -84,9 +127,9 @@ export function stemToken(word: any) {
 }
 
 /** Extract term frequencies (for BM25) excluding stopwords in one scan. */
-export function extractTermCounts(normalized: any) {
-  const counts = new Map()
-  const add = (tok: any) => {
+export function extractTermCounts(normalized: string): Map<string, number> {
+  const counts = new Map<string, number>()
+  const add = (tok: string) => {
     if (!tok || COMMON_WORDS.has(tok)) return
     counts.set(tok, (counts.get(tok) ?? 0) + 1)
   }
@@ -102,11 +145,11 @@ export function extractTermCounts(normalized: any) {
 }
 
 /** Extract lexical terms (Han bigrams + ASCII identifiers) excluding stopwords. */
-export function extractTerms(normalized: any) {
+export function extractTerms(normalized: string): Set<string> {
   return new Set(extractTermCounts(normalized).keys())
 }
 
-export function containsPhrase(text: any, phrase: any) {
+export function containsPhrase(text: string, phrase: string): boolean {
   for (let i = text.indexOf(phrase); i !== -1; i = text.indexOf(phrase, i + 1)) {
     if (/^[a-z0-9]/.test(phrase) && /[a-z0-9]/.test(text[i - 1] ?? '')) continue
     if (/[a-z0-9]$/.test(phrase) && /[a-z0-9]/.test(text[i + phrase.length] ?? '')) continue
@@ -119,7 +162,7 @@ export function containsPhrase(text: any, phrase: any) {
  * Deterministic lexical similarity for duplicate guidance hints. Returns the
  * shared term count, Jaccard similarity, and containment of the shorter text.
  */
-export function textSimilarity(a: any, b: any) {
+export function textSimilarity(a: unknown, b: unknown): { shared: number; jaccard: number; containment: number } {
   const left = extractTerms(normalizeRecallText(a))
   const right = extractTerms(normalizeRecallText(b))
   if (!left.size || !right.size) return { shared: 0, jaccard: 0, containment: 0 }
@@ -133,7 +176,7 @@ export function textSimilarity(a: any, b: any) {
   }
 }
 
-function noteMatches(note: any, prompt: any, queryTerms: any) {
+function noteMatches(note: unknown, prompt: string, queryTerms: ReadonlySet<string>): { matched: boolean; overlap: number; coverage: number } {
   const text = normalizeRecallText(note)
   if (!text) return { matched: false, overlap: 0, coverage: 0 }
   const terms = extractTerms(text)
@@ -153,7 +196,11 @@ function noteMatches(note: any, prompt: any, queryTerms: any) {
  * receives a small, bounded boost. Pure lexical/semantic-term matching, with
  * no model or network calls.
  */
-export function evaluateApplicationNotes({ when = '', notWhen = '' }: any = {}, queryText: any = '', { automatic = false }: any = {}) {
+export function evaluateApplicationNotes(
+  { when = '', notWhen = '' }: { when?: unknown; notWhen?: unknown } = {},
+  queryText: unknown = '',
+  { automatic = false }: { automatic?: boolean } = {},
+): { applicable: boolean; boost: number; reason: string | null; overlap: number; coverage: number; matchedNote?: string; matched?: boolean } {
   const prompt = normalizeRecallText(queryText, automatic)
   const queryTerms = extractTerms(prompt)
   if (!queryTerms.size) return { applicable: true, boost: 1, reason: null, overlap: 0, coverage: 0 }
@@ -176,12 +223,12 @@ export function evaluateApplicationNotes({ when = '', notWhen = '' }: any = {}, 
 // Knowledge Applicability
 // ---------------------------------------------------------------------------
 
-function normalizeSlash(value: any) {
+function normalizeSlash(value: unknown): string {
   return String(value ?? '').trim().replace(/\\/g, '/').replace(/^\.\//, '')
 }
 
 /** Convert a simple glob pattern (*, **, ?) into a RegExp. */
-export function globToRegExp(pattern: any) {
+export function globToRegExp(pattern: unknown): RegExp {
   const normalized = normalizeSlash(pattern)
   let regex = '^'
   for (let i = 0; i < normalized.length; i += 1) {
@@ -210,7 +257,7 @@ export function globToRegExp(pattern: any) {
   return new RegExp(regex, 'i')
 }
 
-export function matchGlob(pattern: any, filePath: any) {
+export function matchGlob(pattern: unknown, filePath: unknown): boolean {
   const target = normalizeSlash(filePath).replace(/\/+$/, '')
   const pat = normalizeSlash(pattern).replace(/\/+$/, '')
   if (!target || !pat) return false
@@ -228,8 +275,8 @@ export function matchGlob(pattern: any, filePath: any) {
 /**
  * Extract file-like paths mentioned in a prompt plus any explicit caller paths.
  */
-export function extractContextPaths(prompt: any = '', explicitPaths: any = []) {
-  const found = new Set()
+export function extractContextPaths(prompt: unknown = '', explicitPaths: unknown = []): string[] {
+  const found = new Set<string>()
   if (Array.isArray(explicitPaths)) {
     for (const p of explicitPaths) {
       if (typeof p === 'string' && p.trim()) found.add(normalizeSlash(p))
@@ -242,7 +289,7 @@ export function extractContextPaths(prompt: any = '', explicitPaths: any = []) {
   const text = String(prompt ?? '')
   // Match relative paths with at least one slash or a known file extension.
   const pathPattern = /(?:^|[\s`'"(\[])((?:[a-zA-Z0-9._-]+\/)+[a-zA-Z0-9._-]+|[a-zA-Z0-9._-]+\.(?:mjs|cjs|js|ts|tsx|jsx|java|py|go|rs|sql|yaml|yml|json|toml|md|css|scss|html|sh|xml|gradle|kt))(?=$|[\s`'".,:;)\]])/g
-  let m: any
+  let m: RegExpExecArray | null
   while ((m = pathPattern.exec(text)) !== null) {
     const candidate = normalizeSlash(m[1])
     if (candidate && !/^https?:\/\//i.test(candidate)) {
@@ -255,18 +302,39 @@ export function extractContextPaths(prompt: any = '', explicitPaths: any = []) {
 /**
  * Normalize applicability metadata from either a memory entry or skill frontmatter.
  */
-export function normalizeApplicability(raw: any = {}): any {
-  const app = raw && typeof raw.applicability === 'object' && !Array.isArray(raw.applicability)
+export interface Applicability {
+  paths: string[]
+  taskTypes: string[]
+  os: string[]
+  stack: string[]
+}
+
+export interface ApplicabilityContext {
+  platform?: string
+  taskType?: string
+  activeStacks?: ReadonlySet<unknown>
+  paths?: readonly string[]
+}
+
+export interface ApplicabilityResult {
+  applicable: boolean
+  boost: number
+  reason?: string
+  matchedPaths?: string[]
+}
+
+export function normalizeApplicability(raw: Record<string, unknown> | null | undefined = {}): Applicability {
+  const app = (raw && typeof raw.applicability === 'object' && !Array.isArray(raw.applicability)
     ? raw.applicability
-    : {}
-  const listOf = (val: any) =>
+    : {}) as Record<string, unknown>
+  const listOf = (val: unknown): string[] =>
     Array.isArray(val)
-      ? [...new Set(val.filter((item: any) => typeof item === 'string' && item.trim()).map((item: any) => item.trim()))]
+      ? [...new Set(val.filter((item): item is string => typeof item === 'string' && item.trim() !== '').map((item) => item.trim()))]
       : []
   const paths = [...new Set([...listOf(app.paths), ...listOf(raw?.paths)])].map(normalizeSlash)
-  const taskTypes = [...new Set([...listOf(app.taskTypes), ...listOf(raw?.taskTypes)])].map((t: any) => t.toLowerCase())
-  const osList = [...new Set([...listOf(app.os), ...listOf(raw?.os)])].map((o: any) => o.toLowerCase())
-  const stack = [...new Set([...listOf(app.stack), ...listOf(app.languages), ...listOf(raw?.languages)])].map((s: any) =>
+  const taskTypes = [...new Set([...listOf(app.taskTypes), ...listOf(raw?.taskTypes)])].map((t) => t.toLowerCase())
+  const osList = [...new Set([...listOf(app.os), ...listOf(raw?.os)])].map((o) => o.toLowerCase())
+  const stack = [...new Set([...listOf(app.stack), ...listOf(app.languages), ...listOf(raw?.languages)])].map((s) =>
     s.toLowerCase(),
   )
   return { paths, taskTypes, os: osList, stack }
@@ -276,7 +344,7 @@ export function normalizeApplicability(raw: any = {}): any {
  * Evaluate whether a knowledge item applies to the current task context.
  * Returns `{ applicable, boost, reason?, matchedPaths? }`.
  */
-export function evaluateApplicability(declared: any, context: any = {}): any {
+export function evaluateApplicability(declared: Applicability | null | undefined, context: ApplicabilityContext = {}): ApplicabilityResult {
   const app = declared ?? { paths: [], taskTypes: [], os: [], stack: [] }
   const platform = (context.platform ?? process.platform).toLowerCase()
   if (app.os.length > 0 && !app.os.includes(platform)) {
@@ -286,13 +354,13 @@ export function evaluateApplicability(declared: any, context: any = {}): any {
   if (app.taskTypes.length > 0 && taskType && taskType !== 'default' && !app.taskTypes.includes(taskType)) {
     return { applicable: false, boost: 0, reason: 'task-type-mismatch' }
   }
-  const activeStacks = context.activeStacks instanceof Set ? context.activeStacks : new Set()
-  if (app.stack.length > 0 && activeStacks.size > 0 && !app.stack.some((s: any) => activeStacks.has(s))) {
+  const activeStacks = context.activeStacks instanceof Set ? context.activeStacks : new Set<unknown>()
+  if (app.stack.length > 0 && activeStacks.size > 0 && !app.stack.some((s) => activeStacks.has(s))) {
     return { applicable: false, boost: 0, reason: 'stack-mismatch' }
   }
-  const ctxPaths = Array.isArray(context.paths) ? context.paths : []
+  const ctxPaths: readonly string[] = Array.isArray(context.paths) ? context.paths : []
   if (app.paths.length > 0 && ctxPaths.length > 0) {
-    const matchedPaths = ctxPaths.filter((fp: any) => app.paths.some((pat: any) => matchGlob(pat, fp)))
+    const matchedPaths = ctxPaths.filter((fp) => app.paths.some((pat) => matchGlob(pat, fp)))
     if (matchedPaths.length === 0) {
       return { applicable: false, boost: 0, reason: 'path-mismatch' }
     }
@@ -312,18 +380,21 @@ const CONFIDENCE_WORDS = { high: 0.85, medium: 0.65, low: 0.4 }
 /**
  * Resolve deterministic confidence in [0.2, 1.0] for a memory or skill entry.
  */
-export function resolveConfidence(entry: any = {}, { kind = 'memory', scope = 'project', mandatory = false }: any = {}) {
+export function resolveConfidence(
+  entry: { confidence?: unknown; promotedFrom?: unknown; evidence?: unknown; verificationTier?: unknown } = {},
+  { kind = 'memory', scope = 'project', mandatory = false }: { kind?: string; scope?: string; mandatory?: boolean } = {},
+): number {
   if (mandatory === true) return 1.0
   const raw = entry?.confidence
   if (typeof raw === 'number' && Number.isFinite(raw)) {
     return Number(Math.min(1, Math.max(0.2, raw)).toFixed(3))
   }
   if (typeof raw === 'string' && raw.trim().toLowerCase() in CONFIDENCE_WORDS) {
-    return (CONFIDENCE_WORDS as any)[raw.trim().toLowerCase()]
+    return (CONFIDENCE_WORDS as Record<string, number>)[raw.trim().toLowerCase()]
   }
   let score = kind === 'skill' ? (scope === 'team' ? 0.75 : 0.7) : 0.65
   if (Array.isArray(entry?.promotedFrom)) {
-    const uniqueRoots = new Set(entry.promotedFrom.filter((r: any) => typeof r === 'string' && r.trim()).map((r: any) => path.resolve(r.trim())))
+    const uniqueRoots = new Set(entry.promotedFrom.filter((r): r is string => typeof r === 'string' && r.trim() !== '').map((r) => path.resolve(r.trim())))
     if (uniqueRoots.size >= 2) score += 0.12
   }
   if (Array.isArray(entry?.evidence) && entry.evidence.length >= 2) {
@@ -342,7 +413,7 @@ export function resolveConfidence(entry: any = {}, { kind = 'memory', scope = 'p
  * so implicit scope priority (`project > team > user > builtin`) stays intact
  * on equal-relevance hits.
  */
-export function confidenceFactor(confidence: any, { explicit = true }: any = {}) {
+export function confidenceFactor(confidence: unknown, { explicit = true }: { explicit?: boolean } = {}): number {
   if (!explicit) return 1
   const c = typeof confidence === 'number' && Number.isFinite(confidence) ? Math.min(1, Math.max(0.2, confidence)) : 0.65
   return Number((0.85 + ((c - 0.2) / 0.8) * 0.3).toFixed(4))
@@ -363,31 +434,35 @@ export function confidenceFactor(confidence: any, { explicit = true }: any = {})
  * Each doc in `docs` has: `{ title, text, aliases }`.
  * Returns an array of `{ score, match }` aligned with `docs`.
  */
-export function scoreHybridDocuments(queryText: any, docs: any, { automatic = false, groups = [] }: any = {}) {
+export function scoreHybridDocuments(
+  queryText: unknown,
+  docs: readonly HybridDocument[],
+  { automatic = false, groups = [] }: HybridOptions = {},
+): HybridScore[] {
   const prompt = normalizeRecallText(queryText, automatic)
   const queryTerms = extractTerms(prompt)
   const queryStems = new Set([...queryTerms].map(stemToken))
 
   const customConcepts = groups
-    .map((phrases: any, i: any) => ({
+    .map((phrases, i) => ({
       index: i + 1,
       phrases,
-      stated: phrases.filter((phrase: any) => containsPhrase(prompt, phrase)),
+      stated: phrases.filter((phrase) => containsPhrase(prompt, phrase)),
     }))
-    .filter((group: any) => group.stated.length > 0)
+    .filter((group) => group.stated.length > 0)
 
-  const builtinConcepts = BUILTIN_BILINGUAL_CONCEPTS.map((phrases: any, i: any) => ({
+  const builtinConcepts = BUILTIN_BILINGUAL_CONCEPTS.map((phrases, i) => ({
     index: i + 1,
     phrases,
-    stated: phrases.filter((phrase: any) => containsPhrase(prompt, phrase)),
-  })).filter((group: any) => group.stated.length > 0)
+    stated: phrases.filter((phrase) => containsPhrase(prompt, phrase)),
+  })).filter((group) => group.stated.length > 0)
 
   if (!queryTerms.size && !customConcepts.length && !builtinConcepts.length) {
     return docs.map(() => ({ score: 0 }))
   }
 
   // Pre-tokenize corpus to compute document frequencies (IDF) and avgdl for BM25.
-  const tokenized = docs.map((doc: any) => {
+  const tokenized = docs.map((doc) => {
     const label = normalizeRecallText(doc.title ?? '')
     const content = normalizeRecallText(doc.text ?? '')
     const labelCounts = extractTermCounts(label)
@@ -409,17 +484,17 @@ export function scoreHybridDocuments(queryText: any, docs: any, { automatic = fa
       docTerms,
       docStems,
       docLen: Math.max(1, docLen),
-      aliases: Array.isArray(doc.aliases) ? doc.aliases : [],
+      aliases: (Array.isArray(doc.aliases) ? doc.aliases : []) as unknown[],
     }
   })
 
   const N = Math.max(1, tokenized.length)
-  const avgdl = tokenized.reduce((sum: any, d: any) => sum + d.docLen, 0) / N
-  const df = new Map()
+  const avgdl = tokenized.reduce((sum, d) => sum + d.docLen, 0) / N
+  const df = new Map<string, number>()
   for (const d of tokenized) {
     for (const term of d.docTerms) df.set(term, (df.get(term) ?? 0) + 1)
   }
-  const idf = (term: any) => Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5))
+  const idf = (term: string) => Math.log(1 + (N - (df.get(term) ?? 0) + 0.5) / ((df.get(term) ?? 0) + 0.5))
 
   const k1 = 1.2
   // Nebis memory claims and skill descriptions are already bounded short summaries;
@@ -427,7 +502,7 @@ export function scoreHybridDocuments(queryText: any, docs: any, { automatic = fa
   // rules or breaking equal-match scope precedence (project > team > user > builtin).
   const b = 0
 
-  return tokenized.map((doc: any) => {
+  return tokenized.map((doc) => {
     // Channel 1: Exact lexical + BM25/IDF
     let lexicalScore = 0
     let bm25Raw = 0
@@ -452,7 +527,7 @@ export function scoreHybridDocuments(queryText: any, docs: any, { automatic = fa
 
     // Channel 3: Per-entry aliases (capped)
     let aliasScore = 0
-    const matchedAliases: any[] = []
+    const matchedAliases: string[] = []
     if (doc.aliases.length > 0) {
       let phraseHits = 0
       const aliasTermHits = new Set()
@@ -485,8 +560,8 @@ export function scoreHybridDocuments(queryText: any, docs: any, { automatic = fa
 
     // Channel 4: Custom semantic groups + built-in bilingual concept bridge
     // When custom semantic groups already matched, do not double-count with built-in concepts.
-    const present = (phrase: any) => containsPhrase(doc.label, phrase) || containsPhrase(doc.content, phrase)
-    const matchedGroups: any[] = []
+    const present = (phrase: string) => containsPhrase(doc.label, phrase) || containsPhrase(doc.content, phrase)
+    const matchedGroups: number[] = []
     for (const { index, phrases, stated } of customConcepts) {
       if (!stated.some(present) && phrases.some(present)) matchedGroups.push(index)
     }
@@ -536,18 +611,19 @@ export function scoreHybridDocuments(queryText: any, docs: any, { automatic = fa
  * Default kernel provider is purely offline (zero external dependencies, zero
  * network/vector DB calls). Custom providers only need `{ id, score(query, docs, opts) }`.
  */
-export function createHybridRecallProvider() {
+export function createHybridRecallProvider(): RecallProvider {
   return {
     id: 'hybrid-offline',
-    score(query: any, docs: any, opts: any = {}) {
+    score(query: unknown, docs: readonly HybridDocument[], opts: HybridOptions = {}) {
       return scoreHybridDocuments(query, docs, opts)
     },
   }
 }
 
-export function resolveRecallProvider(custom: any = null) {
-  if (custom && typeof custom.id === 'string' && typeof custom.score === 'function') {
-    return custom
+export function resolveRecallProvider(custom: unknown = null): RecallProvider {
+  const candidate = custom as { id?: unknown; score?: unknown } | null | undefined
+  if (candidate && typeof candidate.id === 'string' && typeof candidate.score === 'function') {
+    return custom as RecallProvider
   }
   return createHybridRecallProvider()
 }

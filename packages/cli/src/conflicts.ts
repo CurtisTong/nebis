@@ -7,12 +7,44 @@ import { layout, listSkills, readMemory, readSkill } from './store.js'
 import { teamForConfig } from './team.js'
 import { oneLine } from './text.js'
 import { sha256 } from './util.js'
+import type { CliFlags } from './types.js'
+
+/** A knowledge document (memory claim or skill body) scanned for conflicts. */
+interface ConflictDocument {
+  kind: string
+  scope: string
+  id: string
+  text?: string
+}
+
+interface TextDocument extends ConflictDocument {
+  text: string
+}
+
+interface ConflictSource {
+  kind: string
+  scope: string
+  id: string
+  line: number
+}
+
+interface SkillDocument {
+  name: string
+  status?: string
+  text?: string
+}
+
+interface ConflictItem<T> {
+  key: string
+  reason: string
+  sources: T[]
+}
 
 // 与 recall 一样，先处理同名覆盖，再判断正文是否适用。
-function* documents(scope: any, cwd: any, warnings: any, { home, env }: any = {}) {
+function* documents(scope: string, cwd: string, warnings: string[], { home, env }: { home?: string; env?: NodeJS.ProcessEnv } = {}): Generator<TextDocument> {
   const project = findProjectRoot(cwd)
-  const names = new Set([INDEX_SKILL, MEMORY_SKILL])
-  const claims = new Set()
+  const names = new Set<string>([INDEX_SKILL, MEMORY_SKILL])
+  const claims = new Set<string>()
   const storeOpts = home ? { cwd, home } : { cwd }
   for (const level of scope === 'user' ? ['user'] : ['project', 'team', 'user', 'builtin']) {
     if (level === 'project' && !project) continue
@@ -29,7 +61,7 @@ function* documents(scope: any, cwd: any, warnings: any, { home, env }: any = {}
         yield { kind: 'memory', scope: level, id: row.id, text: row.claim }
       }
     }
-    const skills = team?.skills ?? listSkills(level, storeOpts).map((name: any) => ({ name }))
+    const skills: SkillDocument[] = team?.skills ?? listSkills(level, storeOpts).map((name) => ({ name }))
     for (const skill of skills) {
       const { name } = skill
       if (names.has(name)) continue
@@ -47,7 +79,7 @@ function* documents(scope: any, cwd: any, warnings: any, { home, env }: any = {}
 
 const excluded = /示例|例子|例如|比如|样例|假设|历史|旧版|已废弃|已撤销|模块|子项目|前端|后端|\b(?:examples?|samples?|fixtures?|deprecated|legacy|modules?|frontend|backend)\b/i
 
-function* statements(text: any, kind: any) {
+function* statements(text: string, kind: string): Generator<{ line: number; statement: string }> {
   const lines = text.split(/\r?\n/)
   let header = kind === 'skill' && lines[0].trim() === '---'
   let fence = ''
@@ -81,9 +113,9 @@ const sensitive = /password|passwd|secret|token|credential|api[_.-]?key|private[
 const manager = /^(?:npm|pnpm|yarn|bun)$/i
 
 // 限定为整句声明，避免把条件分支、命令片段或不同模块的局部规则当作全局约束。
-function constraint(statement: any) {
+function constraint(statement: string): { key: string; value: string; negative: boolean } | undefined {
   const body = statement.replace(/^(?:本项目|当前项目|本仓库|项目|仓库|this project\b|this repo\b)\s*:?\s*/i, '')
-  const action = body.match(/^(禁止|不得|不要|不允许|严禁|禁用|不能|避免|never\b|do not\b|must not\b)?\s*(?:必须|统一|默认|始终|仅|只|强制|must\b|always\b)*\s*(使用|采用|用|启用|use\b|uses\b|enable\b)?\s*/i)
+  const action = body.match(/^(禁止|不得|不要|不允许|严禁|禁用|不能|避免|never\b|do not\b|must not\b)?\s*(?:必须|统一|默认|始终|仅|只|强制|must\b|always\b)*\s*(使用|采用|用|启用|use\b|uses\b|enable\b)?\s*/i)!
   const negative = Boolean(action[1])
   const target = body.slice(action[0].length)
   const jdk = target.match(/^(?:jdk|java)(?:\s*版本|\s+version)?\s*(?:为|是|[:=-])?\s*v?(\d{1,2})(?:\.0)?$/i)
@@ -104,37 +136,37 @@ function constraint(statement: any) {
 }
 
 // 报告对标识脱敏，召回在内存中用原始来源判断，以免遮蔽其他库的同名条目。
-export function detectConflicts(documents: any) {
-  return findConflicts(documents, ({ kind, scope, id }: any, line: any) => {
+export function detectConflicts(documents: Iterable<TextDocument>): ConflictItem<ConflictSource>[] {
+  return findConflicts(documents, ({ kind, scope, id }, line) => {
     const safeId = /^[a-z0-9][\w-]{0,63}$/i.test(id) && !sensitive.test(id) ? id : `redacted-${sha256(id).slice(0, 12)}`
     return { kind, scope, id: safeId, line }
   })
 }
 
-export function conflictFilter(documents: any) {
-  const key = ({ kind, scope, id }: any) => `${scope}:${kind}:${id}`
-  const blocked = new Set(findConflicts(documents, key).flatMap((item: any) => item.sources))
-  return (hit: any) => blocked.has(key(hit))
+export function conflictFilter(documents: Iterable<TextDocument>) {
+  const key = ({ kind, scope, id }: ConflictDocument) => `${scope}:${kind}:${id}`
+  const blocked = new Set(findConflicts(documents, key).flatMap((item) => item.sources))
+  return (hit: ConflictDocument) => blocked.has(key(hit))
 }
 
-function findConflicts(documents: any, sourceOf: any) {
-  const groups = new Map()
+function findConflicts<T>(documents: Iterable<TextDocument>, sourceOf: (doc: TextDocument, line: number) => T): ConflictItem<T>[] {
+  const groups = new Map<string, Map<string, { required: T[]; forbidden: T[] }>>()
   for (const doc of documents) {
     for (const { line, statement } of statements(doc.text, doc.kind)) {
       const rule = constraint(statement)
       if (!rule) continue
       if (!groups.has(rule.key)) groups.set(rule.key, new Map())
-      const values = groups.get(rule.key)
+      const values = groups.get(rule.key)!
       if (!values.has(rule.value)) values.set(rule.value, { required: [], forbidden: [] })
-      const bucket = values.get(rule.value)
+      const bucket = values.get(rule.value)!
       const sources = rule.negative ? bucket.forbidden : bucket.required
       sources.push(sourceOf(doc, line))
     }
   }
-  const items: any[] = []
+  const items: ConflictItem<T>[] = []
   for (const [key, values] of groups) {
-    const required = [...values.values()].filter((v: any) => v.required.length)
-    if (required.length > 1) items.push({ key, reason: 'different-values', sources: required.flatMap((v: any) => v.required) })
+    const required = [...values.values()].filter((v) => v.required.length)
+    if (required.length > 1) items.push({ key, reason: 'different-values', sources: required.flatMap((v) => v.required) })
     for (const { required: yes, forbidden: no } of required) {
       if (no.length) items.push({ key, reason: 'opposite-requirements', sources: [...yes, ...no] })
     }
@@ -142,24 +174,24 @@ function findConflicts(documents: any, sourceOf: any) {
   return items
 }
 
-export function buildConflicts(scope: any, cwd: any, opts: any = {}) {
-  const warnings: any[] = []
+export function buildConflicts(scope: string, cwd: string, opts: { home?: string; env?: NodeJS.ProcessEnv } = {}) {
+  const warnings: string[] = []
   const items = detectConflicts(documents(scope, cwd, warnings, opts))
   return { scope, total: items.length, items, warnings, note: 'Candidates for manual review only. No knowledge was changed or deleted.' }
 }
 
 /** Pure data summary reused by `nebis ui`; conflicts are already redacted. */
-export function conflictsSummary(scope: any, cwd: any, opts: any = {}) {
+export function conflictsSummary(scope: string, cwd: string, opts: { home?: string; env?: NodeJS.ProcessEnv } = {}) {
   const report = buildConflicts(scope, cwd, opts)
   return {
     scope: report.scope,
     total: report.total,
     count: report.total,
-    items: report.items.map(({ key, reason, sources }: any) => ({
+    items: report.items.map(({ key, reason, sources }) => ({
       key,
       reason,
       summary: `${key}: ${reason}`,
-      sources: sources.map(({ scope: sourceScope, kind, id, line }: any) => ({ scope: sourceScope, kind, id, line })),
+      sources: sources.map(({ scope: sourceScope, kind, id, line }) => ({ scope: sourceScope, kind, id, line })),
       command: 'nebis conflicts',
     })),
     warnings: report.warnings,
@@ -167,15 +199,15 @@ export function conflictsSummary(scope: any, cwd: any, opts: any = {}) {
   }
 }
 
-export function cmdConflicts(flags: any, args: any, cwd: any) {
-  if (args.length || Object.entries(flags).some(([key, value]: any) => value !== false && !['scope', 'json'].includes(key))) {
+export function cmdConflicts(flags: CliFlags, args: string[], cwd: string) {
+  if (args.length || Object.entries(flags).some(([key, value]) => value !== false && !['scope', 'json'].includes(key))) {
     die('conflicts is read-only and accepts only --scope and --json', 2)
   }
   const report = buildConflicts(resolvedScope(flags, cwd), cwd)
   const lines = [`Conflict candidates (${report.scope}) · ${report.total}`]
   for (const { key, reason, sources } of report.items) {
-    lines.push(`${key}  ${reason}`, ...sources.map((s: any) => `  [${s.scope}/${s.kind}] ${s.id}:${s.line}`))
+    lines.push(`${key}  ${reason}`, ...sources.map((s) => `  [${s.scope}/${s.kind}] ${s.id}:${s.line}`))
   }
-  lines.push(...report.warnings.map((warning: any) => `! ${warning}`), report.note)
+  lines.push(...report.warnings.map((warning) => `! ${warning}`), report.note)
   out(report, flags.json, lines.join('\n'))
 }

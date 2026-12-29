@@ -1,18 +1,123 @@
+import type { MouseEvent as ReactMouseEvent, ReactElement, ReactNode } from 'react'
 import { MAX_REASON } from '../constants.js'
 import { h } from '../host.js'
 import { failure, fill, formatters, ownElement, reveal, rowShown, shortcutRequest, slugOf, word } from '../store.js'
+import type { ActionKind, ActionState, Assistant, ButtonClick, Filter, KnowledgeView, OnChain, OpenKind, Page, PanelState, PendingRow, ProposalSummary, RefusalCodeRow, RejectedSummary, ShortcutControls, ShortcutState, Store, Trace, Translator, WhyState } from '../store.js'
 import { Drawer, RefButton, TracePanel, Verdict, Why } from './chains.js'
 import { reviewHistory } from './workspace.js'
 
+    export interface ButtonProps {
+      className?: string
+      disabled?: boolean
+      'aria-expanded'?: boolean | 'true' | 'false'
+      'aria-controls'?: string
+      'aria-describedby'?: string
+      'aria-pressed'?: boolean | 'true' | 'false'
+      key?: string
+      autoFocus?: boolean
+      title?: string
+    }
 
+    export interface VerdictFilterProps {
+      t: Translator
+      value: Filter
+      counts: Record<string, number>
+      onChange: (value: Filter) => void
+    }
+
+    export interface ApprovalSummaryProps {
+      id: string
+      summary?: ProposalSummary | null
+      row?: PendingRow | null
+      t: Translator
+      busy?: boolean
+      error: string | null
+      onConfirm?: () => void
+      onCancel: () => void
+      onRetry?: () => void
+      onRefuse?: (() => void) | null
+      onChain?: OnChain
+      why?: WhyState | null
+      onWhy?: () => void
+    }
+
+    export interface RefuseFormProps {
+      id: string
+      reason: string
+      t: Translator
+      busy?: boolean
+      gone?: boolean
+      error: string | null
+      onReason: (reason: string) => void
+      onConfirm: () => void
+      onCancel: () => void
+    }
+
+    export interface ActionDrawerProps {
+      action: ActionState
+      row?: PendingRow | null
+      error: string | null
+      t: Translator
+      onReason: (reason: string) => void
+      onConfirm: () => void
+      onCancel: () => void
+      onRetry: () => void
+      onRefuse?: (id: string) => void
+      onChain?: OnChain
+      why?: WhyState | null
+      onWhy?: () => void
+    }
+
+    export interface ProposalIconProps {
+      scope?: string | null
+    }
+
+    export interface PendingProps {
+      rows: PendingRow[]
+      t: Translator
+      onTrace: (id: string, opener: HTMLElement | null) => void
+      onAction: (kind: ActionKind, id: string, opener: HTMLElement | null) => void
+      active?: string | null
+      trace: Trace | null
+      tracing: boolean
+      traceError: string | null
+      action?: ActionState | null
+      error: string | null
+      onReason: (reason: string) => void
+      onConfirm: () => void
+      onCancel: () => void
+      onRetry: () => void
+      onRefuse: (id: string) => void
+      onChain?: OnChain
+      filter: Filter
+      why?: WhyState | null
+      onWhy: () => void
+    }
+
+    export interface RefusalsProps {
+      rejected: RejectedSummary
+      t: Translator
+    }
+
+    export interface ByToolProps {
+      rows?: { tool?: unknown; records?: unknown; failed?: unknown; corrections?: unknown }[] | null
+      t: Translator
+    }
+
+    interface RefusalGroup {
+      category: string
+      tone?: string | null
+      label?: string | null
+      rows: RefusalCodeRow[]
+    }
 
     /** Which of the waiting proposals the table shows. */
-    export function VerdictFilter(props: any) {
+    export function VerdictFilter(props: VerdictFilterProps) {
       const { t, value, counts, onChange } = props
       return h(
         'div',
         { className: 'nb-filter', role: 'group', 'aria-label': t('filter.label') },
-        ['all', 'pass', 'refused'].map((key: any) =>
+        (['all', 'pass', 'refused'] as Filter[]).map((key) =>
           h(
             'button',
             {
@@ -50,7 +155,7 @@ import { reviewHistory } from './workspace.js'
      * the gate is paid here, in reading, rather than in the absence of a
      * button.
      */
-    export function ApprovalSummary(props: any) {
+    export function ApprovalSummary(props: ApprovalSummaryProps) {
       const { id, summary, row, t, busy, error, onConfirm, onCancel, onRetry, onRefuse, onChain, why, onWhy } = props
       // The row can leave the table while this panel is open — another window,
       // or a terminal, decided the proposal. The panel is not taken away from
@@ -81,7 +186,7 @@ import { reviewHistory } from './workspace.js'
       // kernel's own sentence as the reason — a button labelled "merge" would do
       // the opposite of what it says, so it is not offered. A veto the kernel
       // could not evaluate is not a prediction at all.
-      const veto = gone ? null : row.veto ?? null
+      const veto = row?.veto ?? null
       const vetoType = typeof veto?.type === 'string' ? veto.type : null
       // Whether `accept` settles a proposal it refuses is the kernel's answer, and a
       // kernel that states it is believed; an older one does not, and then the types
@@ -94,14 +199,14 @@ import { reviewHistory } from './workspace.js'
       const waiting = !gone && !decided
       const canMerge = waiting && mergeable
       const body = typeof proposal.patch?.after === 'string' ? proposal.patch.after : null
-      const warnings: any[] = []
+      const warnings: string[] = []
       if (typeof summary.rollbackWarning === 'string') warnings.push(summary.rollbackWarning)
       if (typeof summary.shadowWarning === 'string') warnings.push(summary.shadowWarning)
       for (const note of Array.isArray(summary.notes) ? summary.notes : []) warnings.push(String(note))
       const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
       const provenance = Array.isArray(summary.evidenceProvenance) ? summary.evidenceProvenance : []
-      const rows: any[] = []
-      const add = (key: any, value: any) => {
+      const rows: ReactElement[] = []
+      const add = (key: string, value: ReactNode) => {
         if (value === null || value === undefined || value === '') return
         rows.push(
           h(
@@ -134,7 +239,7 @@ import { reviewHistory } from './workspace.js'
         if (kind !== null) add(t('act.kind'), formatters.text(kind, 40))
 
         if (Array.isArray(proposal.tags) && proposal.tags.length > 0) {
-          add(t('act.tags'), proposal.tags.map((tag: any) => formatters.text(tag, 40)).join(', '))
+          add(t('act.tags'), proposal.tags.map((tag) => formatters.text(tag, 40)).join(', '))
         }
         const applies = [
           typeof proposal.validFrom === 'string' ? fill(t('act.appliesFrom'), { d: formatters.day(proposal.validFrom) }) : null,
@@ -167,10 +272,10 @@ import { reviewHistory } from './workspace.js'
           h(
             'div',
             { className: 'nb-approve__list' },
-            evidence.map((entry: any, index: any) => {
-              const seen = provenance.find((candidate: any) => candidate?.session === entry?.session && candidate?.signal === entry?.signal)
+            evidence.map((entry, index) => {
+              const seen = provenance.find((candidate) => candidate?.session === entry?.session && candidate?.signal === entry?.signal)
               const split = Object.entries(seen?.layers ?? {})
-                .map(([layer, n]: any) => `${layer} ${n}`)
+                .map(([layer, n]) => `${layer} ${n}`)
                 .join(', ')
               const detail =
                 seen === undefined
@@ -190,7 +295,7 @@ import { reviewHistory } from './workspace.js'
       }
       const measured = summary.measured
       if (measured !== null && typeof measured === 'object') {
-        const command = (label: any, text: any) =>
+        const command = (label: ReactNode, text: ReactNode) =>
           h('div', null, h('span', { className: 'nb-approve__key' }, `${label} `), h('code', { className: 'nb-code nb-code--inline' }, text))
         add(
           t('act.measured'),
@@ -238,7 +343,7 @@ import { reviewHistory } from './workspace.js'
               'div',
               { className: 'nb-approve__warnings' },
               h('div', { className: 'nb-approve__key' }, t('act.warnings')),
-              ...warnings.map((warning: any, index: any) => h('div', { key: index, className: 'nb-note' }, `· ${warning}`)),
+              ...warnings.map((warning, index) => h('div', { key: index, className: 'nb-note' }, `· ${warning}`)),
             )
           : null,
         gone
@@ -303,7 +408,7 @@ import { reviewHistory } from './workspace.js'
      * record `manual`, which tells the next reader nothing.) The next person to
      * read the proposal is the one who benefits from a reason.
      */
-    export function RefuseForm(props: any) {
+    export function RefuseForm(props: RefuseFormProps) {
       const { id, reason, t, busy, gone, onReason, onConfirm, onCancel, error } = props
       const field = `nb-reason-${slugOf(id)}`
       const written = reason.trim().length > 0
@@ -319,7 +424,7 @@ import { reviewHistory } from './workspace.js'
           value: reason,
           rows: 3,
           maxLength: MAX_REASON,
-          onChange: (event: any) => onReason(event.target.value),
+          onChange: (event) => onReason((event.target as HTMLTextAreaElement).value),
         }),
         h(
           'div',
@@ -354,7 +459,7 @@ import { reviewHistory } from './workspace.js'
      * has left the table, because a document somebody is reading must not vanish
      * because the store changed underneath them.
      */
-    export function ActionDrawer(props: any) {
+    export function ActionDrawer(props: ActionDrawerProps) {
       const { action, row, error, t, onReason, onConfirm, onCancel, onRetry, onRefuse, onChain, why, onWhy } = props
       return h(
         Drawer,
@@ -389,7 +494,7 @@ import { reviewHistory } from './workspace.js'
       )
     }
 
-    export function ProposalIcon({ scope }: any) {
+    export function ProposalIcon({ scope }: ProposalIconProps) {
       const path = scope === 'skill'
         ? 'M8 6 3 12l5 6m8-12 5 6-5 6m-3-14-2 16'
         : 'M6 3.5h12a1 1 0 0 1 1 1V21l-7-4-7 4V4.5a1 1 0 0 1 1-1ZM9 8h6m-6 4h4'
@@ -400,7 +505,7 @@ import { reviewHistory } from './workspace.js'
       )
     }
 
-    export function Pending(props: any) {
+    export function Pending(props: PendingProps) {
       const {
         rows,
         t,
@@ -426,19 +531,19 @@ import { reviewHistory } from './workspace.js'
       // The filter narrows by the kernel's own verdict field; it counts nothing.
       // A row with a panel open stays whatever the filter says: narrowing the
       // list must not take away the document being read.
-      const visible = rows.filter((row: any) => rowShown(row, filter) || row?.id === action?.id || row?.id === active)
+      const visible = rows.filter((row) => rowShown(row, filter) || row?.id === action?.id || row?.id === active)
       if (visible.length === 0) return h('div', { className: 'nb-empty' }, h('span', null, t('filter.none')))
       return h(
         'ul',
         { className: 'nb-inbox', 'aria-label': t('section.pending') },
-        visible.map((row: any) => {
+        visible.map((row) => {
           const open = active === row.id
           const acting = action?.id === row.id
           const reviewing = acting && action.kind === 'approve'
           const refusing = acting && action.kind === 'reject'
           const drawerId = `nb-drawer-${slugOf(row.id)}`
           const claim = typeof row.claim === 'string' ? row.claim.trim() : ''
-          const age = Number.isFinite(row.ageDays) && row.ageDays >= 0
+          const age = Number.isFinite(row.ageDays) && (row.ageDays ?? 0) >= 0
             ? row.ageDays === 0
               ? t('pending.underDay')
               : `${row.ageDays} ${row.ageDays === 1 ? t('unit.day') : t('unit.days')}`
@@ -451,7 +556,7 @@ import { reviewHistory } from './workspace.js'
             row.confidence && word(t, `confidence.${row.confidence}`, row.confidence),
             age,
           ].filter(Boolean)
-          const control = (label: any, expanded: any, click: any, primary: any = false) => h(
+          const control = (label: string, expanded: boolean, click: (opener: HTMLElement | null) => void, primary: boolean = false) => h(
             'button',
             {
               type: 'button',
@@ -459,7 +564,7 @@ import { reviewHistory } from './workspace.js'
               className: primary ? 'nb-btn nb-review' : 'nb-btn',
               'aria-expanded': expanded ? 'true' : 'false',
               'aria-controls': expanded ? drawerId : undefined,
-              onClick: (event: any) => click(event?.currentTarget ?? null),
+              onClick: (event) => click(event?.currentTarget ?? null),
             },
             t(label),
           )
@@ -480,9 +585,9 @@ import { reviewHistory } from './workspace.js'
               h(
                 'div',
                 { className: 'nb-actions' },
-                control(row.veto ? 'act.reasonReview' : 'act.review', reviewing, (el: any) => onAction('approve', row.id, el), true),
-                control(open ? 'trace.close' : 'act.trace', open, (el: any) => onTrace(row.id, el)),
-                control('act.reject', refusing, (el: any) => onAction('reject', row.id, el)),
+                control(row.veto ? 'act.reasonReview' : 'act.review', reviewing, (el) => onAction('approve', row.id, el), true),
+                control(open ? 'trace.close' : 'act.trace', open, (el) => onTrace(row.id, el)),
+                control('act.reject', refusing, (el) => onAction('reject', row.id, el)),
               ),
             ),
             open ? h(
@@ -496,7 +601,7 @@ import { reviewHistory } from './workspace.js'
       )
     }
 
-    export function Refusals(props: any) {
+    export function Refusals(props: RefusalsProps) {
       const { rejected, t } = props
       const rows = Array.isArray(rejected.byCode) ? rejected.byCode : []
       const unclassified = typeof rejected.unclassified === 'number' ? rejected.unclassified : 0
@@ -508,12 +613,12 @@ import { reviewHistory } from './workspace.js'
           h('span', null, t('refusals.none')),
         )
       }
-      const groups = new Map()
+      const groups = new Map<string, RefusalGroup>()
       for (const row of rows) {
         const key = String(row.category)
         // The kernel writes the category's sentence; the page keeps no table of
         // its own for what a category means.
-        const group = groups.get(key) ?? { category: key, tone: row.tone, label: row.label ?? null, rows: [] }
+        const group: RefusalGroup = groups.get(key) ?? { category: key, tone: row.tone, label: row.label ?? null, rows: [] }
         if (group.label === null && typeof row.label === 'string') group.label = row.label
         group.rows.push(row)
         groups.set(key, group)
@@ -521,7 +626,7 @@ import { reviewHistory } from './workspace.js'
       return h(
         'div',
         null,
-        Array.from(groups.values()).map((group: any) =>
+        Array.from(groups.values()).map((group) =>
           h(
             'div',
             { key: group.category, className: 'nb-refusals__group' },
@@ -534,7 +639,7 @@ import { reviewHistory } from './workspace.js'
               // said nothing twice.
               h('span', { className: 'nb-note' }, formatters.text(group.label ?? group.category, 120)),
             ),
-            ...group.rows.map((row: any) => {
+            ...group.rows.map((row) => {
               // A person's refusal has the code `manual`, whose "advice" is the
               // statement "a human said no" — printed under a heading that already
               // says that, it reads as a step to take. The person's own words are
@@ -562,7 +667,7 @@ import { reviewHistory } from './workspace.js'
     }
 
     /** Where the turns came from: one row per tool, in the kernel's own order. */
-    export function ByTool(props: any) {
+    export function ByTool(props: ByToolProps) {
       const { rows, t } = props
       if (!Array.isArray(rows) || rows.length === 0) return null
       return h(
@@ -584,7 +689,7 @@ import { reviewHistory } from './workspace.js'
         h(
           'tbody',
           null,
-          rows.map((row: any) =>
+          rows.map((row) =>
             h(
               'tr',
               { key: String(row?.tool) },
@@ -599,16 +704,16 @@ import { reviewHistory } from './workspace.js'
     }
 
     // 同时只展开一项快捷操作。读取可以随时关闭，提交期间防止再次确认。
-    export function shortcutControls(store: any, localeOf: any, restoreFocus: any) {
+    export function shortcutControls(store: Store, localeOf: () => string | null, restoreFocus: (kind: OpenKind) => void): ShortcutControls {
       // 搜索和效果各自保留筛选。恢复任务预览时仍需人工确认，由宿主复核令牌。
-      const slot = (state: any) => state.page === 'knowledge' ? state.knowledgeView : state.page
-      const initial = (key: any) => key === 'activity' ? { view: 'history' } : key === 'inbox' ? null : { view: key }
-      const saved = (state: any) => {
+      const slot = (state: Pick<PanelState, 'page' | 'knowledgeView'>): string => state.page === 'knowledge' ? state.knowledgeView : state.page
+      const initial = (key: string): ShortcutState | null => key === 'activity' ? { view: 'history' } : key === 'inbox' ? null : { view: key }
+      const saved = (state: PanelState): Record<string, ShortcutState> => {
         const panel = state.shortcut
         if (!panel || !['search', 'knowledge', 'undo'].includes(panel.view)) return state.savedPanels
         return { ...state.savedPanels, [slot(state)]: panel }
       }
-      const navigate = (page: any, knowledgeView: any = undefined) => {
+      const navigate = (page: Page, knowledgeView: KnowledgeView | undefined = undefined): Promise<void> | void => {
         const state = store.get()
         if (state.shortcut?.writing || state.action?.busy) return
         const next = { page, knowledgeView: knowledgeView ?? state.knowledgeView }
@@ -620,7 +725,7 @@ import { reviewHistory } from './workspace.js'
         if (page !== state.page) ownElement(`nb-nav-${page}`)?.focus?.()
         store.set({ ...next, savedPanels, shortcut })
         if (key === 'corrections') return run('corrections')
-        if (key === 'knowledge' && !shortcut.busy && (!shortcut.value || shortcut.revision !== state.meta.revision)) {
+        if (key === 'knowledge' && !shortcut?.busy && (!shortcut?.value || shortcut?.revision !== state.meta!.revision)) {
           return run('knowledge')
         }
       }
@@ -634,36 +739,36 @@ import { reviewHistory } from './workspace.js'
         if (state.shortcut?.view === 'undo' || state.shortcut?.view === 'rollback') {
           // 撤销表单会卸载历史列表，因此返回时按提案编号聚焦新挂载的按钮。
           const id = state.shortcut.id
-          const canReturn = state.shortcut.view === 'undo' && reviewHistory(state.meta.assistant).some(
-            (item: any) => item.kind === 'merged' && item.id === id && item.canRollback === true,
+          const canReturn = state.shortcut.view === 'undo' && reviewHistory(state.meta!.assistant!).some(
+            (item) => item.kind === 'merged' && item.id === id && item.canRollback === true,
           )
           if (!canReturn) ownElement('nb-nav-activity')?.focus?.()
           store.set({ shortcut: { view: 'history', focusId: canReturn ? id : null }, savedPanels })
           return
         }
-        const overlay = ['mode', 'confirm', 'doctor'].includes(state.shortcut?.view)
+        const overlay = ['mode', 'confirm', 'doctor'].includes(state.shortcut?.view ?? '')
         store.set({ shortcut: overlay && previous ? previous : initial(key), savedPanels })
         restoreFocus('shortcut')
       }
-      const edit = (patch: any) => {
+      const edit = (patch: Partial<ShortcutState>) => {
         const current = store.get().shortcut
         if (current && !current.busy) store.set({ shortcut: { ...current, error: null, errorKey: null, ...patch } })
       }
-      const run = async (op: any, params: any = {}) => {
+      const run = async (op: string, params: Record<string, unknown> = {}) => {
         const { shortcut: active, meta } = store.get()
         const shortcut = active
         if (!meta?.assistant || !shortcut || shortcut.busy) return
         const writing = ['settings', 'reflect', 'apply', 'rollback', 'correctionConfirm', 'correctionSuggest', 'governConfirm'].includes(op)
-        const waiting = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
+        const waiting: ShortcutState = { ...shortcut, expired: false, busy: true, writing, error: null, errorKey: null, value: null }
         store.set({ shortcut: waiting })
         const answer = await shortcutRequest(op, localeOf(), params)
         const current = store.get()
-        const result = answer.ok
+        const result: ShortcutState = answer.ok
           ? { ...shortcut, expired: false, view: op, value: answer.value, revision: meta.revision, error: null, errorKey: null }
           : { ...shortcut, value: op === 'correctionPreview' ? shortcut.value : null, ...failure(answer, 'quick.failed') }
         if (current.shortcut !== waiting) {
           // 切页前发出的查询只更新原页，不能抢走当前页的焦点。
-          const key = Object.keys(current.savedPanels).find((name: any) => current.savedPanels[name] === waiting)
+          const key = Object.keys(current.savedPanels).find((name) => current.savedPanels[name] === waiting)
           if (key) store.set({ savedPanels: { ...current.savedPanels, [key]: result } })
           return
         }
@@ -674,7 +779,8 @@ import { reviewHistory } from './workspace.js'
         if (!answer.ok) return store.set({ shortcut: result })
         const value = answer.value
         if (op === 'settings' || op === 'reflect') {
-          const assistant = current.meta.assistant.version > value.version ? current.meta.assistant : value
+          const settingsValue = value as Assistant
+          const assistant = current.meta!.assistant!.version > settingsValue.version ? current.meta!.assistant! : settingsValue
           const key = slot(current)
           const savedPanels = { ...current.savedPanels }
           const previous = savedPanels[key]
@@ -685,7 +791,7 @@ import { reviewHistory } from './workspace.js'
         }
         store.set({ shortcut: result }, { knowledgeChanged: ['rollback', 'governConfirm'].includes(op) })
       }
-      const show = (view: any, patch: any = {}) => {
+      const show = (view: string, patch: Partial<ShortcutState> = {}): Promise<void> | void => {
         const { meta, shortcut } = store.get()
         if (!meta?.assistant || shortcut?.writing) return
         if (view === 'history' && store.get().page !== 'activity') return navigate('activity')
@@ -698,18 +804,18 @@ import { reviewHistory } from './workspace.js'
         if (['doctor', 'preview', 'knowledge', 'corrections'].includes(view)) return run(view)
         if (view === 'reflect' && meta.assistant.available && meta.assistant.phase === 'idle') return run('reflect')
       }
-      const toggle = (view: any) => (event: any) => {
+      const toggle = (view: string): ButtonClick => (event) => {
         if (store.get().shortcut?.view === view) return close()
         store.rememberOpener('shortcut', event?.currentTarget)
         return show(view)
       }
-      const pause = (event: any) => {
+      const pause = (event?: ReactMouseEvent<HTMLButtonElement>) => {
         if (store.get().shortcut?.writing) return
         store.rememberOpener('shortcut', event?.currentTarget)
         show('mode')
         return run('settings', { mode: 'paused' })
       }
-      const manual = (event: any) => {
+      const manual = (event?: ReactMouseEvent<HTMLButtonElement>) => {
         if (store.get().shortcut?.writing) return
         store.rememberOpener('shortcut', event?.currentTarget)
         show('mode')
@@ -718,6 +824,6 @@ import { reviewHistory } from './workspace.js'
       return { show, toggle, edit, close, run, navigate, pause, manual }
     }
 
-    export function shortcutButton(label: any, onClick: any, props: any = {}) {
+    export function shortcutButton(label: ReactNode, onClick: ButtonClick, props: ButtonProps = {}) {
       return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
     }

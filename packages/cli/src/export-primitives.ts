@@ -18,14 +18,14 @@ export const TIERS = ['core', 'domain', 'case']
 const TIER_LINE = /^tier:\s*(\S+)\s*$/m
 
 /** The tier a skill body declares, or `core` when it says nothing. */
-export function tierOf(text: any) {
+export function tierOf(text: unknown): string {
   const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(String(text ?? ''))
   const declared = front ? TIER_LINE.exec(front[1])?.[1] ?? null : null
   return declared && TIERS.includes(declared) ? declared : 'core'
 }
 
 /** The description line, for the index. */
-export function descriptionOf(text: any, limit: any = 200) {
+export function descriptionOf(text: unknown, limit: number | null = 200): string {
   const front = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(String(text ?? ''))
   const line = front ? /^description:\s*(\S.*?)\s*$/m.exec(front[1])?.[1] ?? '' : ''
   return limit === null ? line.trim() : oneLine(line, limit)
@@ -34,7 +34,7 @@ export function descriptionOf(text: any, limit: any = 200) {
 /**
  * Compare two link targets by where they actually land.
  */
-export function realOrSelf(candidate: any) {
+export function realOrSelf(candidate: string): string {
   try {
     return fs.realpathSync(candidate)
   } catch {
@@ -42,7 +42,7 @@ export function realOrSelf(candidate: any) {
   }
 }
 
-export function sameTarget(a: any, b: any) {
+export function sameTarget(a: string, b: string): boolean {
   return realOrSelf(a) === realOrSelf(b)
 }
 
@@ -50,16 +50,16 @@ export function sameTarget(a: any, b: any) {
  * Where a link actually points. The parent is resolved first because a link
  * written against a symlinked tool directory is relative to the real one.
  */
-export function linkTarget(dest: any, link: any) {
+export function linkTarget(dest: string, link: string): string {
   return path.resolve(realOrSelf(path.dirname(dest)), link)
 }
 
 // 解析父目录，保留最后一段。第三方链接即使最终也指向同一技能，也不属于导出器。
-export function directPath(file: any) {
+export function directPath(file: string): string {
   return path.join(realOrSelf(path.dirname(file)), path.basename(file))
 }
 
-export function linksToSource(dest: any, source: any) {
+export function linksToSource(dest: string, source: string): boolean {
   const direct = directPath(linkTarget(dest, fs.readlinkSync(dest)))
   return direct === directPath(source) || direct === realOrSelf(source)
 }
@@ -67,14 +67,14 @@ export function linksToSource(dest: any, source: any) {
 /**
  * Is this path a redirect we could have created?
  */
-export function isLink(dest: any, stat: any) {
+export function isLink(dest: string, stat: fs.Stats | null) {
   if (!stat) return false
   if (stat.isSymbolicLink()) return true
   if (!stat.isDirectory()) return false
   return realOrSelf(dest) !== directPath(dest)
 }
 
-export const isDir = (p: any) => {
+export const isDir = (p: string): boolean => {
   try {
     return fs.statSync(p).isDirectory()
   } catch {
@@ -82,7 +82,7 @@ export const isDir = (p: any) => {
   }
 }
 
-export const lstat = (p: any) => {
+export const lstat = (p: string): fs.Stats | null => {
   try {
     return fs.lstatSync(p)
   } catch {

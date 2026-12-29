@@ -6,8 +6,12 @@
 import { buildAssetsClientCore } from './assets-ui-script-core.js'
 import { ASSETS_CLIENT_TABS } from './assets-ui-script-tabs.js'
 import { buildAssetsClientBoot } from './assets-ui-script-boot.js'
+import type { AssetsClientCoreDeps } from './assets-ui-script-core.js'
+import type { AssetsClientBootDeps } from './assets-ui-script-boot.js'
 
-export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpiredOn }: any) {
+export type AssetsClientJsDeps = AssetsClientCoreDeps & AssetsClientBootDeps
+
+export function buildAssetsClientJs({ iconDataUri, parseTagInputValue, isExpiredOn }: AssetsClientJsDeps) {
   const parts = [
     buildAssetsClientCore({ parseTagInputValue, isExpiredOn }),
     ASSETS_CLIENT_TABS,

@@ -26,6 +26,60 @@ import { promptContext } from './recall.js'
 import { configErrors } from './views.js'
 import { readStdin } from './cli-stdin.js'
 import { newBatchId } from './commands-reflect.js'
+import type { HookTranslation } from './hook.js'
+import type { NormalizedRecord, TriggerDecision } from './record.js'
+import type { QueueRecord, StoreError, UsageRecord } from './store.js'
+import type { CliFlags } from './types.js'
+
+/** The scope a hook may write to, or the reason it writes nowhere. */
+type HookScopeChoice = { error: string } | { scope: string }
+
+interface HookToolInput {
+  file_path?: unknown
+  filePath?: unknown
+  [key: string]: unknown
+}
+
+interface HookToolResponse {
+  is_error?: unknown
+  isError?: unknown
+  [key: string]: unknown
+}
+
+/** A native hook payload as a host emits it; fields are untrusted. */
+interface HookPayload {
+  tool_name?: unknown
+  toolName?: unknown
+  tool_input?: HookToolInput
+  toolInput?: HookToolInput
+  tool_response?: HookToolResponse
+  toolResponse?: HookToolResponse
+  session_id?: unknown
+  sessionId?: unknown
+  error?: unknown
+  task_id?: unknown
+  taskId?: unknown
+  turn_id?: unknown
+  turnId?: unknown
+  hook_event_name?: unknown
+  hookEventName?: unknown
+  prompt?: unknown
+  [key: string]: unknown
+}
+
+interface IngestResult {
+  queued: boolean
+  scope: string
+  summary: string
+  reflect: boolean
+  reason: string
+  counter: number
+  batch: string | null
+  reflectionDue: boolean
+  warnings: string[]
+}
+
+type HookSkip = (reason: string, detail?: string) => void
 
 /** A hook whose command is not on PATH fails silently — the exact failure
  *  mode this tool exists to make visible. */
@@ -38,7 +92,7 @@ import { newBatchId } from './commands-reflect.js'
  * directory would interrupt the user because of a configuration detail. The
  * hook asks for a reason instead and skips quietly.
  */
-function hookScope(flags: any, cwd: any) {
+function hookScope(flags: CliFlags, cwd: string): HookScopeChoice {
   if (flags.scope) {
     if (flags.scope === 'team') return { error: 'team-scope-is-read-only' }
     if (!['project', 'user'].includes(flags.scope)) return { error: 'invalid-scope' }
@@ -68,13 +122,13 @@ function hookScope(flags: any, cwd: any) {
  * it aggregates every repository, so there the payload's project is the useful
  * provenance and is kept.
  */
-function projectLabel(scope: any, record: any, cwd: any) {
+function projectLabel(scope: string, record: NormalizedRecord, cwd: string): string | null {
   // NEBIS-013: project provenance is derived from the trusted runtime `cwd`
   // (canonicalised via realpath + git/store root discovery), never from
   // untrusted payload fields. For a user-scope plugin invoked from outside any
   // repository (e.g. DSH from $HOME), `record.cwd` already holds the validated
   // plugin origin.
-  const rootOf = (where: any) => {
+  const rootOf = (where: string) => {
     const root = findProjectRoot(where, { home: os.homedir() })
     return root ? path.basename(root) : null
   }
@@ -83,13 +137,13 @@ function projectLabel(scope: any, record: any, cwd: any) {
   return record.source === 'plugin' ? rootOf(record.cwd) : null
 }
 
-function ingestRecord(scope: any, record: any, cwd: any, { lockTimeoutMs }: any = {}) {
+function ingestRecord(scope: string, record: NormalizedRecord, cwd: string, { lockTimeoutMs }: { lockTimeoutMs?: number } = {}): IngestResult {
   return withStoreLock(scope, () => {
   // A torn counter is derived state, not history: the queue already holds the
   // record. `bumpCounter` rewrites the file whole, so reading it tolerantly here
   // both keeps the front door open and heals it.
-  const counterProblems: any[] = []
-  const before = readCounter(scope, { cwd, onError: (err: any) => counterProblems.push(err) })
+  const counterProblems: StoreError[] = []
+  const before = readCounter(scope, { cwd, onError: (err) => counterProblems.push(err) })
 
   // The window is a time range across day files, not today's filename, so a
   // failure at 23:50 is not lost when the date rolls over.
@@ -97,10 +151,10 @@ function ingestRecord(scope: any, record: any, cwd: any, { lockTimeoutMs }: any 
   const since = Number.isFinite(sinceMs) ? sinceMs : 0
   // A torn queue file is skipped rather than fatal: `record` is the loop's front
   // door, and one bad line in an old day must not stop new turns being recorded.
-  const queueProblems: any[] = []
+  const queueProblems: StoreError[] = []
   const priorWindow = readQueueSince(scope, since, {
     cwd,
-    onError: (err: any) => queueProblems.push(err),
+    onError: (err) => queueProblems.push(err),
   })
   // One task is one session, whatever granularity the adapter reports at. A
   // session-end hook writes one record per session while a turn hook writes one
@@ -108,21 +162,24 @@ function ingestRecord(scope: any, record: any, cwd: any, { lockTimeoutMs }: any 
   // session: counting records made N_TASKS five sessions on Claude and five
   // turns on ZCode, so the same threshold meant different amounts of work.
   const isNewSession = !priorWindow.some(
-    (row: any) => typeof row?.session === 'string' && row.session === record.session,
+    (row) => typeof row?.session === 'string' && row.session === record.session,
   )
 
   appendQueue(scope, record, { cwd })
   const counter = isNewSession ? bumpCounter(scope, { cwd }) : before
-  const windowRecords = isNewSession ? [...priorWindow, record] : priorWindow
+  // `normalize` fills the fields a queue row needs; the row is written and read
+  // back as a `QueueRecord` in every other path.
+  const queueRecord = record as unknown as QueueRecord
+  const windowRecords: QueueRecord[] = isNewSession ? [...priorWindow, queueRecord] : priorWindow
   const hasLearnableInWindow = windowRecords.some(isLearnable)
   const config = loadConfig(cwd)
   const configuredN = Number(config.N_TASKS)
   const n = Number.isInteger(configuredN) && configuredN > 0 ? configuredN : 5
-  const batchProblems: any[] = []
-  const openBatch = readBatch(scope, { cwd, onError: (err: any) => batchProblems.push(err) })
+  const batchProblems: StoreError[] = []
+  const openBatch = readBatch(scope, { cwd, onError: (err) => batchProblems.push(err) })
 
-  let decision: any
-  let batchId = openBatch?.id ?? null
+  let decision: TriggerDecision
+  let batchId: string | null = openBatch?.id ?? null
   if (openBatch) {
     // Do not open a second batch while one is waiting for a fresh session.
     decision = { reflect: false, reason: `batch-open(${openBatch.id})`, counter: counter.n }
@@ -179,26 +236,26 @@ function ingestRecord(scope: any, record: any, cwd: any, { lockTimeoutMs }: any 
       // not parse falls back to the defaults, so the decision below may not be
       // the one the operator configured — say so where the decision is reported.
       ...configErrors(cwd).map(
-        (item: any) => `${oneLine(item.file)} does not parse; thresholds are at their defaults for this decision`,
+        (item) => `${oneLine(item.file)} does not parse; thresholds are at their defaults for this decision`,
       ),
       ...counterProblems.map(
-        (err: any) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); the reflection counter restarted at 0`,
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); the reflection counter restarted at 0`,
       ),
       ...queueProblems.map(
-        (err: any) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted here`,
+        (err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); its rows are not counted here`,
       ),
-      ...batchProblems.map((err: any) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); treated as no open batch`),
+      ...batchProblems.map((err) => `${oneLine(err.file)} could not be read (${oneLine(err.message)}); treated as no open batch`),
     ],
   }
   }, { cwd, timeoutMs: lockTimeoutMs })
 }
 
-export async function cmdRecord(flags: any, cwd: any) {
+export async function cmdRecord(flags: CliFlags, cwd: string) {
   const scope = resolvedScope(flags, cwd)
   const adapter = flags.tool ? getAdapter(flags.tool, { cwd, kernelRoot: KERNEL_ROOT }) : null
   if (flags.tool && !adapter)
     die(
-      `unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a: any) => a.id).join(', ')})`,
+      `unknown --tool: ${flags.tool} (known: ${allAdapters({ cwd, kernelRoot: KERNEL_ROOT }).map((a) => a.id).join(', ')})`,
       2,
     )
 
@@ -215,17 +272,17 @@ export async function cmdRecord(flags: any, cwd: any) {
   const text = await readStdin()
   if (!text) die('record expects a JSON object on stdin', 2)
 
-  let raw: any
+  let raw: unknown
   try {
     raw = JSON.parse(text)
   } catch {
     die('stdin is not valid JSON', 2)
   }
 
-  let record: any
+  let record: NormalizedRecord
   try {
     record = normalize(raw, { tool: adapter?.id ?? 'unknown', cwd, source: flags.source })
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof RecordError) die(err.message, 2)
     throw err
   }
@@ -236,14 +293,14 @@ export async function cmdRecord(flags: any, cwd: any) {
   out(result, flags.json, `queued  ${result.summary}  ->  reflect=${result.reflect} (${result.reason})${suffix}`)
 }
 
-export function reportHookSkip(json: any, reason: any, detail: any = '') {
+export function reportHookSkip(json: boolean | undefined, reason: string, detail: string = '') {
   if (process.env.NEBIS_DEBUG === '1') {
     process.stderr.write(`nebis: hook skipped: ${oneLine(reason)}${detail ? ` ${oneLine(detail)}` : ''}\n`)
   }
   if (json) out({ queued: false, reason }, true)
 }
 
-export async function cmdHook(flags: any, cwd: any) {
+export async function cmdHook(flags: CliFlags, cwd: string) {
   // A hook runs inside another tool's lifecycle. Claude Code treats exit code 2
   // on a Stop hook as "block the conversation, continue it", so any failure here
   // — an old wired command, a malformed payload, a read-only store — must never
@@ -254,7 +311,7 @@ export async function cmdHook(flags: any, cwd: any) {
   // name the store it failed to write to.
   const scopeChoice = hookScope(flags, cwd)
   const dropScope = (() => {
-    if (scopeChoice.scope) return scopeChoice.scope
+    if ('scope' in scopeChoice) return scopeChoice.scope
     try {
       // `--scope project` from the home directory is the common refusal; the
       // store that would have been used is the user one.
@@ -264,28 +321,30 @@ export async function cmdHook(flags: any, cwd: any) {
     }
   })()
 
-  const skip = (reason: any, detail: any = '') => {
+  const skip: HookSkip = (reason, detail = '') => {
     // A skipped turn is a turn the kernel did not record. Staying quiet on the
     // host's streams is right; staying quiet in the store was not — three
     // dropped turns used to leave nothing behind for `doctor` to find.
     // `empty-payload` is the exception: there was no turn to record.
     if (reason !== 'empty-payload') {
-      recordDroppedTurn(dropScope, { tool: flags.tool ?? null, reason, detail }, { cwd })
+      // `recordDroppedTurn` ignores every scope other than project/user, including null.
+      recordDroppedTurn(dropScope as string, { tool: flags.tool ?? null, reason, detail }, { cwd })
     }
     reportHookSkip(flags.json, reason, detail)
   }
 
   try {
     return await hookInner(flags, cwd, skip, scopeChoice)
-  } catch (err: any) {
+  } catch (err) {
     // Nothing may escape: an unexpected throw would leave a non-zero status and
     // the host would treat this as a blocked turn.
-    return skip('hook-failed', err?.code ?? err?.message)
+    const failure = err as NodeJS.ErrnoException
+    return skip('hook-failed', failure?.code ?? failure?.message)
   }
 }
 
 // PostToolUse 只记录已成功打开、且真实路径属于当前存储的技能正文。命中列表不算读取。
-async function observedSkillRead(raw: any, scope: any, tool: any, cwd: any) {
+async function observedSkillRead(raw: HookPayload, scope: string, tool: string, cwd: string) {
   const input = raw.tool_input ?? raw.toolInput
   const response = raw.tool_response ?? raw.toolResponse
   const sessionId = raw.session_id ?? raw.sessionId
@@ -302,7 +361,7 @@ async function observedSkillRead(raw: any, scope: any, tool: any, cwd: any) {
   }
   // 版本绑定到实际打开过的正文，供曝光和读取归因核对。
   const version = sha256(fs.readFileSync(expected, 'utf8')).slice(0, 12)
-  const row: any = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
+  const row: UsageRecord = { ts: nowIso(), scope, tool, source: 'native-hook', kind: 'skill', name, version, session: shortSessionId(sessionId), projectHash: projectDigest(cwd) }
   const key = exposureKey(tool, sessionId, cwd)
   const rawTaskId = raw.task_id ?? raw.taskId
   const rawTurnId = raw.turn_id ?? raw.turnId
@@ -317,8 +376,8 @@ async function observedSkillRead(raw: any, scope: any, tool: any, cwd: any) {
   return true
 }
 
-async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
-  if (scopeChoice.error) return skip(scopeChoice.error)
+async function hookInner(flags: CliFlags, cwd: string, skip: HookSkip, scopeChoice: HookScopeChoice) {
+  if ('error' in scopeChoice) return skip(scopeChoice.error)
   const scope = scopeChoice.scope
 
   if (!flags.tool) return skip('missing-tool')
@@ -326,15 +385,15 @@ async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
   if (!adapter) return skip('unknown-tool', flags.tool)
   const tool = adapter.id
 
-  let text: any
+  let text: string
   try {
     text = await readStdin()
-  } catch (err: any) {
-    return skip('stdin-unreadable', err.message)
+  } catch (err) {
+    return skip('stdin-unreadable', (err as Error).message)
   }
   if (!text) return skip('empty-payload')
 
-  let raw: any
+  let raw: HookPayload
   try {
     raw = JSON.parse(text)
   } catch {
@@ -357,10 +416,10 @@ async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
       const { observeTask } = await import('./boundaries.js')
       const task = observeTask(scope, cwd, { tool, session, now, prompt: raw.prompt,
         taskId: raw.task_id ?? raw.taskId, turnId: raw.turn_id ?? raw.turnId })
-      let decision = null
+      let decision: { reason: string; skipped: Record<string, number> } | null = null
       const key = exposureKey(tool, session, cwd)
       const rendered = promptContext(raw.prompt, scope, cwd, loadConfig(cwd),
-        key && { ...key, taskId: task?.id ?? null }, now, (result: any) => { decision = result.decision })
+        key && { ...key, taskId: task?.id ?? null }, now, (result) => { decision = result.decision })
       recordDecision(scope, cwd, task, now, decision)
       if (rendered) process.stdout.write(JSON.stringify({ hookSpecificOutput: { hookEventName: event, additionalContext: rendered.text } }) + '\n')
     }
@@ -368,30 +427,30 @@ async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
     if (!capabilities.promptIngest) return flags.json ? out({ queued: false, reason: 'prompt-only' }, true) : undefined
   }
 
-  let translated: any
+  let translated: HookTranslation | null
   try {
     translated = translateHook(raw, { tool, cwd, kernelRoot: KERNEL_ROOT })
-  } catch (err: any) {
-    return skip('translation-failed', err.message)
+  } catch (err) {
+    return skip('translation-failed', (err as Error).message)
   }
 
-  if (submitted && (!translated || !readQueueSince(scope, 0, { cwd, onError: () => {} }).some((row: any) =>
+  if (submitted && (!translated || !readQueueSince(scope, 0, { cwd, onError: () => {} }).some((row) =>
     row.tool === tool && row.source === 'native-hook' && row.session === translated.session &&
     (scope === 'project' || row.cwd === translated.cwd)))) {
     if (flags.json) out({ queued: false, reason: 'prompt-only' }, true)
     return
   }
   if (!translated) return skip('unsupported-event')
-  let record: any
+  let record: NormalizedRecord
   try {
     record = normalize(translated, { tool, cwd, source: 'native-hook' })
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof RecordError) return skip('invalid-record', err.message)
-    return skip('normalize-failed', err.message)
+    return skip('normalize-failed', (err as Error).message)
   }
   record.project = projectLabel(scope, record, cwd)
   if (capabilities.taskIds) {
-    if (['Stop', 'SessionEnd', 'PostToolUseFailure'].includes(event)) record.event = event
+    if (['Stop', 'SessionEnd', 'PostToolUseFailure'].includes(event as string)) record.event = event as string
     const key = exposureKey(tool, raw.session_id ?? raw.sessionId, cwd)
     const rawTaskId = raw.task_id ?? raw.taskId
     const rawTurnId = raw.turn_id ?? raw.turnId
@@ -404,7 +463,7 @@ async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
     }
   }
 
-  let result: any
+  let result: IngestResult
   try {
     // A hook cannot wait: if another writer holds the store, this turn is
     // dropped rather than stalling the host. `record` (the plugins' entry
@@ -416,10 +475,11 @@ async function hookInner(flags: any, cwd: any, skip: any, scopeChoice: any) {
     // skip; a dropped turn is recorded (`hook:dropped`) and reported by `doctor`, so
     // the trade is visible rather than silent.
     result = ingestRecord(scope, record, cwd, { lockTimeoutMs: 0 })
-  } catch (err: any) {
+  } catch (err) {
     // A locked or read-only store is the classic case: the tool keeps working,
     // this turn is simply not recorded.
-    return skip('ingest-failed', err.code ?? err.message)
+    const failure = err as NodeJS.ErrnoException
+    return skip('ingest-failed', failure.code ?? failure.message)
   }
   if (flags.json) out(result, true)
 }

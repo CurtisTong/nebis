@@ -8,26 +8,223 @@ import path from 'node:path'
 import { judgeProposal } from './proposal.js'
 import { layout } from './store.js'
 import { oneLine } from './util.js'
+import type { RefusalTone } from './refusal.js'
+import type { QueueSummary } from './views.js'
+import type { SkillAdmissionsReport } from './skill-admission-audit.js'
+import type { MemoryRecord, StoredProposal, UsageRecord } from './store.js'
+
+export interface CategoryRow {
+  category: string
+  tone: RefusalTone
+  count: number
+}
+
+export interface CodeRow {
+  code: string
+  category: string
+  tone: RefusalTone
+  label: string
+  count: number
+  lastAt: string | null
+  example: string | null
+  advice: string | null
+}
+
+export interface RecentDecisionRow {
+  id: string | null
+  bucket: string
+  scope: string | null
+  action: string | null
+  target: string
+  claim: string | null
+  risk: string | null
+  at: string | null
+  forced: boolean
+  autoMerged: boolean
+  code: string | null
+  category: string | null
+  tone: RefusalTone | null
+  advice: string | null
+  reason: string | null
+  reasonSource: string | null
+}
+
+export interface PendingRow {
+  id: string | null
+  scope: string | null
+  action: string | null
+  target: string
+  claim: string | null
+  risk: string | null
+  confidence: string | null
+  ageDays: number | null
+  veto: (VetoInfo & { advice: string | null }) | null
+}
+
+export interface OpenBatchReport {
+  id: string | null
+  created: string | null
+  records: number
+  attempts: number
+  lastAttempt: string | null
+  ageHours: number | null
+  produced: number | null
+  producedUnknown: number | null
+}
+
+export interface ReportPayload {
+  format: string
+  formatVersion: number
+  mergeable: boolean
+  generatedAt: string
+  kernel: { version: string }
+  machine: { platform: string; arch: string; node: string }
+  project: { id: string; label: string | null }
+  store: { scope: string; path: string }
+  locale: string
+  days: number
+  since: string
+  retention: { queue: number; replay: number; batches: number; usage: number; reports: number }
+  coverage: CoverageReport
+  capture: {
+    records: number
+    learnable: number
+    malformed: number
+    learnableRate: number | null
+    signals: QueueSummary['signals']
+    corrections: QueueSummary['corrections']
+    byTool: QueueSummary['byTool']
+    dropped: { total: number; byReason: Record<string, number> }
+  }
+  reflection: {
+    batches: { closed: number; productive: number; empty: number; undecided: number; unreadable: number }
+    proposalsFiled: number
+    proposalsPerBatch: number | null
+    batch: OpenBatchReport | null
+  }
+  gate: {
+    filed: number
+    fixtures: number
+    merged: { total: number; forced: number; autoMerged: number; forcedRate: number | null; acceptRate: number | null }
+    rejected: {
+      total: number
+      byCategory: CategoryRow[]
+      byCode: CodeRow[]
+      unclassified: number
+      unrecorded: number
+    }
+    rolledBack: { total: number; rate: number | null }
+    pending: {
+      total: number
+      outsideWindow: number
+      wouldPass: number
+      refused: number
+      oldestDays: number
+      rows: PendingRow[]
+    }
+    recent: {
+      total: number
+      rows: RecentDecisionRow[]
+      more: number
+      truncated: boolean
+    }
+  }
+  consumption: {
+    skills: { names: string[]; total: number; read: number; neverRead: string[]; readRate: number | null }
+    reads: { all: number; byKind: { skill: number; memory: number; proposal: number } }
+    memory: Record<string, number>
+  }
+  history: HistoryReport
+  warnings: string[]
+  skillAdmissions?: SkillAdmissionsReport
+}
 
 const DAY_MS = 24 * 60 * 60 * 1000
 const QUEUE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/
 
-export function days(value: any, fallback: any) {
+/** One `stats/daily.jsonl` row written by `gc` before it prunes a day. */
+export interface DailyStatsRow {
+  date?: string
+  kind?: string
+  records?: number
+  learnable?: number
+  signals?: { S1?: number; S2?: number }
+  batches?: number
+  productive?: number
+  [key: string]: unknown
+}
+
+export interface CoverageReport {
+  queue: { firstDay: string | null; lastDay: string | null; days: number; complete: boolean | null }
+  usage: { first: string | null; complete: boolean | null }
+  batches: { first: string | null; complete: boolean | null }
+  stats: { firstDay: string | null; lastDay: string | null; rows: number }
+}
+
+export interface HistoryReport {
+  from: string | null
+  to: string | null
+  days: number
+  rows: number
+  records: number
+  learnable: number
+  signals: { S1: number; S2: number }
+  batches: number
+  productiveBatches: number
+  replayRuns: number
+  reports: number
+  rowsInsideWindow: number
+}
+
+export interface ReadStat {
+  name: string
+  reads: number
+  inWindow: number
+  lastRead: string | null
+}
+
+export interface ReadTotals {
+  all: number
+  byKind: { skill: number; memory: number; proposal: number }
+}
+
+export interface ReadsBySkill {
+  byName: Map<string, ReadStat>
+  totals: ReadTotals
+}
+
+export interface VetoInfo {
+  type: string
+  settles: boolean
+  code: string
+  category: string
+  tone: RefusalTone
+  detail: string
+}
+
+export interface VetoOptions {
+  cwd: string
+  config?: Record<string, unknown>
+  usageBase?: unknown
+  memory?: readonly MemoryRecord[] | null
+}
+
+export function days(value: unknown, fallback: number): number {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? number : fallback
 }
 
-export function pct(part: any, whole: any) {
+export function pct(part: number, whole: number): number | null {
   return whole > 0 ? Number((part / whole).toFixed(3)) : null
 }
 
-export function dayOf(value: any) {
+export function dayOf(value: unknown): string | null {
   const when = typeof value === 'string' ? Date.parse(value) : NaN
   return Number.isFinite(when) ? new Date(when).toISOString().slice(0, 10) : null
 }
 
 /** When a proposal was decided, in the sense that belongs to its bucket. */
-export function decidedWhen(proposal: any, bucket: any) {
+export function decidedWhen(proposal: StoredProposal | null | undefined, bucket: string): number {
   const value =
     bucket === 'rolled_back'
       ? proposal?.rolledBackAt ?? proposal?.appliedAt ?? proposal?.ts
@@ -39,38 +236,47 @@ export function decidedWhen(proposal: any, bucket: any) {
 }
 
 /** When a proposal was written, which is not when it was decided. */
-export function filedWhen(proposal: any) {
+export function filedWhen(proposal: StoredProposal | null | undefined): number {
   const when = typeof proposal?.ts === 'string' ? Date.parse(proposal.ts) : NaN
   return Number.isFinite(when) ? when : NaN
 }
 
 /** How much of the requested window the store still holds. */
-export function coverageOf(scope: any, { cwd, home }: any, sinceMs: any, usageRows: any, statsRows: any, warnings: any) {
+export function coverageOf(
+  scope: string,
+  { cwd, home }: { cwd?: string; home?: string },
+  sinceMs: number,
+  usageRows: UsageRecord[],
+  statsRows: DailyStatsRow[],
+  warnings: string[],
+): CoverageReport {
   const paths = layout(scope, { cwd, home })
 
-  const queueDays: any[] = []
+  const queueDays: string[] = []
   try {
     for (const name of fs.readdirSync(paths.queue)) {
       const match = QUEUE_FILE.exec(name)
       if (match) queueDays.push(match[1])
     }
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.queue)} (${oneLine(err.code ?? err.message)})`)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.queue)} (${oneLine(code ?? (err as Error).message)})`)
   }
   queueDays.sort()
 
-  const oldestOf = (values: any) => {
-    let oldest = null
+  const oldestOf = (values: unknown[]) => {
+    let oldest: { when: number; at: string } | null = null
     for (const value of values) {
-      const when = typeof value === 'string' ? Date.parse(value) : NaN
+      if (typeof value !== 'string') continue
+      const when = Date.parse(value)
       if (!Number.isFinite(when)) continue
       if (oldest === null || when < oldest.when) oldest = { when, at: value }
     }
     return oldest
   }
 
-  const usageOldest = oldestOf(usageRows.map((row: any) => row?.ts))
-  const batchDays: any[] = []
+  const usageOldest = oldestOf(usageRows.map((row) => row?.ts))
+  const batchDays: string[] = []
   try {
     for (const entry of fs.readdirSync(paths.batches)) {
       if (!entry.endsWith('.json')) continue
@@ -81,13 +287,14 @@ export function coverageOf(scope: any, { cwd, home }: any, sinceMs: any, usageRo
         /* a batch that vanished between readdir and stat is not a gap */
       }
     }
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.batches)} (${oneLine(err.code ?? err.message)})`)
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException).code
+    if (code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.batches)} (${oneLine(code ?? (err as Error).message)})`)
   }
   const batchOldest = oldestOf(batchDays)
-  const statDays = statsRows.map((row: any) => row?.date).filter((day: any) => typeof day === 'string').sort()
+  const statDays = statsRows.map((row) => row?.date).filter((day): day is string => typeof day === 'string').sort()
 
-  const holds = (oldestIso: any) => (oldestIso === null ? null : Date.parse(oldestIso) <= sinceMs + DAY_MS)
+  const holds = (oldestIso: string | null) => (oldestIso === null ? null : Date.parse(oldestIso) <= sinceMs + DAY_MS)
 
   return {
     queue: {
@@ -103,8 +310,8 @@ export function coverageOf(scope: any, { cwd, home }: any, sinceMs: any, usageRo
 }
 
 /** What `gc` recorded on its way out, before it deleted anything. */
-export function historyOf(statsRows: any, sinceMs: any, warnings: any) {
-  const before: any[] = []
+export function historyOf(statsRows: DailyStatsRow[], sinceMs: number, warnings: string[]): HistoryReport {
+  const before: DailyStatsRow[] = []
   let inside = 0
   for (const row of statsRows) {
     const when = typeof row?.date === 'string' ? Date.parse(`${row.date}T00:00:00Z`) : NaN
@@ -118,15 +325,15 @@ export function historyOf(statsRows: any, sinceMs: any, warnings: any) {
         'so the counts here are a lower bound',
     )
   }
-  const sum = (rows: any, field: any) => rows.reduce((total: any, row: any) => total + (Number(row?.[field]) || 0), 0)
-  const sumSignals = (rows: any, type: any) =>
-    rows.reduce((total: any, row: any) => total + (Number(row?.signals?.[type]) || 0), 0)
-  const dates = before.map((row: any) => row.date).sort()
+  const sum = (rows: DailyStatsRow[], field: string) => rows.reduce((total, row) => total + (Number(row?.[field]) || 0), 0)
+  const sumSignals = (rows: DailyStatsRow[], type: 'S1' | 'S2') =>
+    rows.reduce((total, row) => total + (Number(row?.signals?.[type]) || 0), 0)
+  const dates = before.map((row) => row.date).sort()
   const distinctDays = new Set(dates).size
-  const queueRows = before.filter((row: any) => row.kind === 'queue-day')
-  const batchRows = before.filter((row: any) => row.kind === 'batch')
-  const runRows = before.filter((row: any) => row.kind === 'replay-run')
-  const reportRows = before.filter((row: any) => row.kind === 'report')
+  const queueRows = before.filter((row) => row.kind === 'queue-day')
+  const batchRows = before.filter((row) => row.kind === 'batch')
+  const runRows = before.filter((row) => row.kind === 'replay-run')
+  const reportRows = before.filter((row) => row.kind === 'report')
   return {
     from: dates[0] ?? null,
     to: dates[dates.length - 1] ?? null,
@@ -144,16 +351,16 @@ export function historyOf(statsRows: any, sinceMs: any, warnings: any) {
 }
 
 /** Skills the agent opened, per name, over every usage row the store still holds. */
-export function readsBySkill(usageRows: any, sinceMs: any) {
-  const byName = new Map()
-  const totals: any = { all: 0, byKind: { skill: 0, memory: 0, proposal: 0 } }
+export function readsBySkill(usageRows: UsageRecord[], sinceMs: number): ReadsBySkill {
+  const byName = new Map<string, ReadStat>()
+  const totals: ReadTotals = { all: 0, byKind: { skill: 0, memory: 0, proposal: 0 } }
   for (const row of usageRows) {
     const kind = typeof row?.kind === 'string' ? row.kind : null
     const when = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
     const windowed = Number.isFinite(when) && when >= sinceMs
     if (windowed) {
       totals.all += 1
-      if (kind in totals.byKind) totals.byKind[kind] += 1
+      if (kind !== null && kind in totals.byKind) (totals.byKind as Record<string, number>)[kind] += 1
     }
     if (kind !== 'skill') continue
     const name = String(row?.name ?? '')
@@ -168,7 +375,7 @@ export function readsBySkill(usageRows: any, sinceMs: any) {
 }
 
 /** What `proposal accept` would do with a pending proposal, without doing it. */
-export function vetoOf(scope: any, proposal: any, { cwd, config, usageBase, memory = null }: any) {
+export function vetoOf(scope: string, proposal: StoredProposal, { cwd, config, usageBase, memory = null }: VetoOptions): VetoInfo | null {
   const decision = judgeProposal(scope, proposal, { cwd, config, usage: usageBase, memory })
   if (decision.merge) return null
   return {
@@ -182,6 +389,10 @@ export function vetoOf(scope: any, proposal: any, { cwd, config, usageBase, memo
 }
 
 /** Evaluate one pending proposal against the same rules `proposal accept` uses. */
-export function vetoOfProposal(scope: any, proposal: any, { cwd = process.cwd(), config = {}, memory = null }: any = {}) {
+export function vetoOfProposal(
+  scope: string,
+  proposal: StoredProposal,
+  { cwd = process.cwd(), config = {}, memory = null }: { cwd?: string; config?: Record<string, unknown>; memory?: readonly MemoryRecord[] | null } = {},
+): VetoInfo | null {
   return vetoOf(scope, proposal, { cwd, config, memory })
 }

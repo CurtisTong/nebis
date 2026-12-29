@@ -5,7 +5,24 @@ import path from 'node:path'
 
 import { dockerExtraArgError } from './risk.js'
 import { ReplayError } from './replay-error.js'
-import { normalizeSnapshotSpec } from './replay-snapshot.js'
+import { normalizeSnapshotSpec, type SnapshotSpec } from './replay-snapshot.js'
+import type { ReplayTask } from './replay-contract.js'
+
+export interface DockerExecutor {
+  type: 'docker'
+  image: string
+  network: string
+  mount: string
+  args: string[]
+  snapshot: SnapshotSpec
+  mountSource?: string
+}
+
+export interface LocalExecutor {
+  type: 'local'
+}
+
+export type ResolvedExecutor = LocalExecutor | DockerExecutor
 
 /**
  * A container image reference.
@@ -29,7 +46,7 @@ export const DOCKER_IMAGE = /^[a-z0-9][a-z0-9._\/-]*(:[\w.-]+)?(@sha256:[a-f0-9]
  * `REPLAY_IMAGE`) without editing every card, and a single card can opt into a
  * toolchain image without changing the store's policy.
  */
-export function resolveExecutor(task: any = {}, config: any = {}) {
+export function resolveExecutor(task: ReplayTask = {}, config: Record<string, unknown> = {}): ResolvedExecutor {
   const declared = task.executor ?? null
   const type = declared?.type ?? (config.REPLAY_EXECUTOR === 'docker' ? 'docker' : 'local')
   if (type !== 'docker') {
@@ -49,8 +66,8 @@ export function resolveExecutor(task: any = {}, config: any = {}) {
       'executor docker needs an image: set task.executor.image, or REPLAY_IMAGE in config.json',
     )
   }
-  if (!DOCKER_IMAGE.test(image)) throw new ReplayError(`unusable image reference: ${JSON.stringify(image)}`)
-  const extraArgs = Array.isArray(declared?.args) ? declared.args : []
+  if (!DOCKER_IMAGE.test(String(image))) throw new ReplayError(`unusable image reference: ${JSON.stringify(image)}`)
+  const extraArgs: unknown[] = Array.isArray(declared?.args) ? declared.args : []
   const argErr = dockerExtraArgError(extraArgs)
   if (argErr) throw new ReplayError(argErr)
   const network = declared?.network ?? 'none'
@@ -60,36 +77,40 @@ export function resolveExecutor(task: any = {}, config: any = {}) {
       `task.executor.network ${JSON.stringify(network)} is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "none"`,
     )
   }
-  if (declared?.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(declared.mount)) {
+  if (declared?.mount !== undefined && (typeof declared.mount !== 'string' || !['ro', 'snapshot', 'rw'].includes(declared.mount))) {
     throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
   }
-  if (config.REPLAY_PROJECT_MOUNT !== undefined && config.REPLAY_PROJECT_MOUNT !== null && !['ro', 'snapshot', 'rw'].includes(config.REPLAY_PROJECT_MOUNT)) {
+  if (
+    config.REPLAY_PROJECT_MOUNT !== undefined &&
+    config.REPLAY_PROJECT_MOUNT !== null &&
+    (typeof config.REPLAY_PROJECT_MOUNT !== 'string' || !['ro', 'snapshot', 'rw'].includes(config.REPLAY_PROJECT_MOUNT))
+  ) {
     throw new ReplayError('REPLAY_PROJECT_MOUNT must be ro, snapshot, rw or null')
   }
-  const effectiveMount = declared?.mount ?? config.REPLAY_PROJECT_MOUNT ?? (isolated ? 'ro' : 'rw')
+  const effectiveMount = (declared?.mount ?? config.REPLAY_PROJECT_MOUNT ?? (isolated ? 'ro' : 'rw')) as string
   if (isolated && effectiveMount === 'rw') {
     throw new ReplayError(
       'mount "rw" is not allowed when REPLAY_REQUIRE_ISOLATION is set; use "ro" or "snapshot"',
     )
   }
   const mount = effectiveMount
-  if (isolated && config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !/@sha256:[a-f0-9]{64}$/i.test(image)) {
+  if (isolated && config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !/@sha256:[a-f0-9]{64}$/i.test(String(image))) {
     throw new ReplayError(
       'REPLAY_REQUIRE_IMAGE_DIGEST requires task.executor.image to pin an @sha256:<64 hex> digest',
     )
   }
   return {
     type: 'docker',
-    image,
-    network,
+    image: image as string,
+    network: network as string,
     mount,
-    args: extraArgs,
+    args: extraArgs as string[],
     snapshot: normalizeSnapshotSpec(declared?.snapshot),
   }
 }
 
 /** Value of an allowlisted docker flag in `extraArgs`, or undefined when absent. */
-function dockerArgValue(extraArgs: any[], name: any) {
+function dockerArgValue(extraArgs: string[], name: string): string | undefined {
   for (let index = 0; index < extraArgs.length; index += 1) {
     const raw = extraArgs[index]
     if (raw === name) return extraArgs[index + 1]
@@ -99,7 +120,7 @@ function dockerArgValue(extraArgs: any[], name: any) {
 }
 
 /** The effective container security baseline for a docker run. */
-export function dockerSecurityBaseline(extraArgs: any[] = []) {
+export function dockerSecurityBaseline(extraArgs: string[] = []) {
   return {
     // Dropping ALL capabilities is kernel-owned; extraArgs cannot relax it.
     capDrop: 'ALL',
@@ -126,6 +147,19 @@ export function dockerSecurityBaseline(extraArgs: any[] = []) {
  *     home is not mounted and a build that cannot write its cache fails for a
  *     reason that has nothing to do with the change under test.
  */
+export interface DockerArgsOptions {
+  cwd: string
+  image: string
+  network?: string
+  envNames?: string[]
+  extraArgs?: string[]
+  cmd: string
+  stdin?: boolean
+  mount?: string
+  mountSource?: string
+  containerName?: string | null
+}
+
 export function dockerArgs({
   cwd,
   image,
@@ -137,8 +171,8 @@ export function dockerArgs({
   mount = 'rw',
   mountSource = cwd,
   containerName = null,
-}: any) {
-  const args = ['run', '--rm']
+}: DockerArgsOptions): string[] {
+  const args: string[] = ['run', '--rm']
   if (typeof containerName === 'string' && /^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$/.test(containerName)) {
     args.push('--name', containerName)
   }
@@ -156,7 +190,7 @@ export function dockerArgs({
   // extraArgs, but capability dropping and `no-new-privileges` are kernel-owned
   // and cannot be removed or relaxed. Even if a caller bypasses validation, any
   // `--cap-drop` in extraArgs is stripped so it cannot land after the baseline.
-  const safeExtraArgs: any[] = []
+  const safeExtraArgs: string[] = []
   for (let index = 0; index < extraArgs.length; index += 1) {
     const raw = extraArgs[index]
     if (raw === '--cap-drop') {
@@ -176,6 +210,6 @@ export function dockerArgs({
   }
   args.push('-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp')
   args.push(...safeExtraArgs)
-  args.push(image, 'sh', '-c', cmd)
+  args.push(image as string, 'sh', '-c', cmd)
   return args
 }

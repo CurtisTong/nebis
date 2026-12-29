@@ -40,12 +40,17 @@ import {
 } from './proposal-validate.js'
 import { classifyEvidenceTier, summarizeEvidenceTrust } from './evidence-trust.js'
 import { projectKnowledgeState, summarizeKnowledgeStates } from './knowledge-state.js'
+import type { RelatedAsset } from './recall.js'
+import type { CliFlags } from './types.js'
+import type { TeamStateLike } from './cli-core.js'
+import type { StoreError, StoreTxRecord, SkillRead, SkillVersion, StoredProposal } from './store.js'
+import type { MemoryProposalInput } from './store.js'
 
 export { verificationStatusOf, claimWords, applyMemoryHistory, applyRejectionHistory, checkProposalLimit, noProposalHere, skillFence, judgeProposal, settledCopy, PATCH_PREVIEW_LINES, PATCH_PREVIEW_CHARS, previewPatch, replayRunHistory, hydrateReplay, measuredCommands, inheritedSkill } from './proposal-validate.js'
 export { acceptAllInteractively } from './proposal-apply.js'
 export { cmdPropose } from './proposal-propose.js'
 
-export function cmdProposal(flags: any, args: any, cwd: any) {
+export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promise<void> | void {
   const { scope, config } = resolveContext({ flags, cwd })
   const action = args[0] ?? 'list'
   const id = args[1]
@@ -59,13 +64,13 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
   }
 
   if (action === 'list') {
-    const broken: any[] = []
-    const read = (bucket: any) => listProposals(scope, bucket, { cwd, onError: (err: any) => broken.push(err) })
+    const broken: StoreError[] = []
+    const read = (bucket: string) => listProposals(scope, bucket, { cwd, onError: (err) => broken.push(err) })
     const pending = read('pending')
     const merged = read('merged')
     const rejected = read('rejected')
     const rolledBack = read('rolled_back')
-    const withKnowledgeState = (items: any, bucket: any) => items.map((proposal: any) => ({
+    const withKnowledgeState = (items: StoredProposal[], bucket: string) => items.map((proposal) => ({
       ...proposal,
       knowledgeState: projectKnowledgeState('proposal', proposal, {
         bucket,
@@ -77,7 +82,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     const rejectedOut = withKnowledgeState(rejected, 'rejected')
     const rolledBackOut = withKnowledgeState(rolledBack, 'rolled_back')
     const knowledgeStates = summarizeKnowledgeStates(
-      [...pendingOut, ...mergedOut, ...rejectedOut, ...rolledBackOut].map((proposal: any) => proposal.knowledgeState),
+      [...pendingOut, ...mergedOut, ...rejectedOut, ...rolledBackOut].map((proposal) => proposal.knowledgeState),
     )
     const elsewhere = pendingInOtherScopes(scope, cwd)
     // Each proposal is judged on its own run, but a reviewer reads them together:
@@ -85,7 +90,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     // 95% findings. Say so where the reviewer is looking, and do not try to price
     // it exactly — the sample sizes differ and a fake "16%" is worse than a
     // sentence.
-    const gatePending = pending.filter((entry: any) => entry?.scope === 'skill')
+    const gatePending = pending.filter((entry) => entry?.scope === 'skill')
     const notes =
       gatePending.length > 1
         ? [
@@ -95,8 +100,8 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     // `rejected (0)` while a file sits in rejected/ reads as an empty bucket. The
     // unreadable files are named at the bottom, but the count has to admit them
     // where it is read.
-    const heading = (bucket: any, count: any, label: any = bucket) => {
-      const hidden = broken.filter((err: any) => err.bucket === bucket).length
+    const heading = (bucket: string, count: number, label: string = bucket) => {
+      const hidden = broken.filter((err) => err.bucket === bucket).length
       return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
     }
     out(
@@ -117,7 +122,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
         // `bucket` makes the count attributable: "rejected (0)" while a file sits
         // in rejected/ is only understandable next to the bucket it could not be
         // read from.
-        unreadable: broken.map((err: any) => ({
+        unreadable: broken.map((err) => ({
           file: err.file,
           bucket: err.bucket ?? null,
           message: err.message,
@@ -126,7 +131,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       flags.json,
       [
         heading('pending', pending.length),
-        ...pending.map((p: any) => {
+        ...pending.map((p) => {
           // `high` alone sends the reviewer into every file to find out whether
           // this is routine (`replay-missing`) or serious (evidence citing a
           // session nobody saw). The reason is one short field; put it here.
@@ -136,13 +141,14 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
           // than one card. `selection` was computed when the proposal was filed
           // — the list says so rather than re-reading every run file per row,
           // and `accept` re-hydrates before deciding.
-          const measured = Number(p.replay?.selection?.cards ?? 0)
+          const replayMeta = p.replay as { selection?: { cards?: unknown } } | null | undefined
+          const measured = Number(replayMeta?.selection?.cards ?? 0)
           const vStatus = p.scope === 'skill' ? verificationStatusOf(p) : null
-          const tags = [
+          const tags: unknown[] = [
             ...(Array.isArray(p.escalate) ? p.escalate : []),
             ...(measured > 1 ? [`measured-by-${measured}-cards`] : []),
           ]
-          const replayTag = tags.some((tag: any) => /^(?:measured-by-|replay-|run-selected|run-history|card-copy)/.test(String(tag)))
+          const replayTag = tags.some((tag) => /^(?:measured-by-|replay-|run-selected|run-history|card-copy)/.test(String(tag)))
           if (vStatus && !vStatus.verified && !replayTag) tags.push('unverified')
           const why = tags.length > 0 ? `  [${tags.join(' ')}]` : ''
           // `claim` is agent-written and can carry a newline; `proposal list` is the
@@ -151,22 +157,22 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
         }),
         '',
         heading('merged', merged.length),
-        ...merged.map((p: any) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         '',
         heading('rejected', rejected.length),
-        ...rejected.map((p: any) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
+        ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
         '',
         heading('rolled_back', rolledBack.length, 'rolled back'),
-        ...rolledBack.map((p: any) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        ...rolledBack.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
         ...(elsewhere.length > 0
-          ? ['', `pending in other scopes: ${elsewhere.map((e: any) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
+          ? ['', `pending in other scopes: ${elsewhere.map((e) => `${e.scope}=${e.count}`).join(', ')}  (add --scope <name> to review them)`]
           : []),
-        ...(notes.length > 0 ? ['', ...notes.map((note: any) => `note: ${note}`)] : []),
+        ...(notes.length > 0 ? ['', ...notes.map((note) => `note: ${note}`)] : []),
         ...(broken.length > 0
           ? [
               '',
               `WARNING — ${broken.length} proposal file(s) could not be read and are not listed:`,
-              ...broken.map((err: any) => `  ${oneLine(err.file)}  (${oneLine(err.message)})`),
+              ...broken.map((err) => `  ${oneLine(err.file)}  (${oneLine(err.message)})`),
             ]
           : []),
       ].join('\n'),
@@ -177,7 +183,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
   if (!id) die(`proposal ${action} requires an id`, 2)
   try {
     assertProposalId(id)
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof ValidationError) die(err.message, 2)
     throw err
   }
@@ -185,8 +191,8 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
   if (action === 'show') {
     const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
     const found = buckets
-      .flatMap((bucket: any) => listProposals(scope, bucket, { cwd }).map((proposal: any) => ({ ...proposal, bucket })))
-      .find((proposal: any) => proposal.id === id)
+      .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal): StoredProposal & { bucket: string } => ({ ...proposal, bucket })))
+      .find((proposal) => proposal.id === id)
     if (!found) die(noProposalHere(id, scope, cwd), 2)
     const measured = measuredCommands(scope, found, { cwd })
     // What actually stands behind each cited signal.
@@ -199,17 +205,17 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     // observation is weaker evidence is a judgement, and the gate does not make
     // judgements about content.
     const observed = observedSessions(scope, cwd)
-    const evidenceProvenance = (Array.isArray(found.evidence) ? found.evidence : []).map((entry: any) => {
+    const evidenceProvenance = (Array.isArray(found.evidence) ? found.evidence : []).map((entry) => {
       const exactId = typeof entry?.observationId === 'string' && entry.observationId !== '' ? entry.observationId : null
       const exactRecord = exactId && observed.observedRecords && Object.hasOwn(observed.observedRecords, exactId)
         ? observed.observedRecords[exactId]
         : null
-      const counts: any = exactRecord
+      const counts: Record<string, number> = exactRecord
         ? { [exactRecord.source ?? 'unknown']: 1 }
         : exactId
           ? {}
-          : (observed.observedLayerCounts?.[entry?.session]?.[entry?.signal] ?? {})
-      const observedTotal: number = Object.values(counts as Record<string, any>).reduce((sum: number, n: any) => sum + (Number(n) || 0), 0)
+          : (observed.observedLayerCounts?.[entry?.session as string]?.[entry?.signal as string] ?? {})
+      const observedTotal: number = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0)
       return {
         ...(exactId ? { observationId: exactId } : {}),
         session: entry?.session ?? null,
@@ -220,7 +226,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
         tier: classifyEvidenceTier({ layers: counts, observed: observedTotal }),
       }
     })
-    const notes: any[] = []
+    const notes: string[] = []
     // One thing the kernel *can* tell apart from a real measurement: a card whose
     // two commands are the same string. It measures nothing about the change, and
     // saying so is a fact about the card, not a guess about whether the commands
@@ -235,23 +241,26 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     if (history && history.cards > 1) {
       // `map(oneLine)` would pass the index as `oneLine`'s `max` and truncate
       // the second and third card names to one and two characters.
-      const shown = history.otherCards.slice(0, 3).map((card: any) => oneLine(card)).join(', ')
+      const shown = history.otherCards.slice(0, 3).map((card) => oneLine(card)).join(', ')
       const rest = history.otherCards.length > 3 ? `, +${history.otherCards.length - 3} more` : ''
       notes.push(
         `this body was also measured by ${history.otherCards.length === 1 ? 'another card' : `${history.otherCards.length} other cards`} (${shown}${rest}); each card counts as its own measurement, so compare them before trusting this run`,
       )
     }
+    const teamState = config.__teamState as TeamStateLike | undefined
     const currentReplayPolicyHash =
-      typeof config?.__teamState?.replayPolicyHash === 'string' ? config.__teamState.replayPolicyHash : null
+      typeof teamState?.replayPolicyHash === 'string' ? teamState.replayPolicyHash : null
+    const foundReplay = found.replay
     const runReplayPolicyHash =
-      typeof found.replay?.replayPolicyHash === 'string' ? found.replay.replayPolicyHash : null
+      typeof foundReplay?.replayPolicyHash === 'string' ? foundReplay.replayPolicyHash : null
     if (currentReplayPolicyHash && runReplayPolicyHash && currentReplayPolicyHash !== runReplayPolicyHash) {
       notes.push(
         `team replay policy changed since this run was recorded (run ${runReplayPolicyHash.slice(0, 12)} vs current ${currentReplayPolicyHash.slice(0, 12)}); verify isolation and verification requirements before accepting`,
       )
     }
-    if (found.quarantine && typeof found.quarantine === 'object') {
-      notes.push(`auto-merge quarantined (${found.quarantine.reason ?? 'unknown'} at ${found.quarantine.at ?? 'unknown'}); review before accepting`)
+    const quarantine = found.quarantine as { reason?: unknown; at?: unknown } | null | undefined
+    if (quarantine && typeof quarantine === 'object') {
+      notes.push(`auto-merge quarantined (${quarantine.reason ?? 'unknown'} at ${quarantine.at ?? 'unknown'}); review before accepting`)
     }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
     const verificationStatus = verificationStatusOf(found)
@@ -273,7 +282,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       ...(Array.isArray(found.aliases) ? found.aliases : []),
       ...(Array.isArray(found.tags) ? found.tags : []),
     ]
-      .filter((v: any) => typeof v === 'string' && v.trim())
+      .filter((v) => typeof v === 'string' && v.trim())
       .join(' ')
     const related =
       found.bucket === 'pending' && found.action !== 'retire'
@@ -285,7 +294,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
             config,
           })
         : Array.isArray(found.related)
-          ? found.related
+          ? (found.related as RelatedAsset[])
           : []
     out(
       {
@@ -324,26 +333,26 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
         ...(related.length > 0
           ? [
               'related (check for conflicts):',
-              ...related.map((item: any) => `  [${item.scope}/${item.kind}] ${item.id} (score=${item.score}) — ${oneLine(item.text)}`),
+              ...related.map((item) => `  [${item.scope}/${item.kind}] ${item.id} (score=${item.score}) — ${oneLine(item.text)}`),
             ]
           : []),
-        `evidence: ${(found.evidence ?? []).map((entry: any) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
+        `evidence: ${((found.evidence ?? []) as Array<{ session?: string; step?: unknown; signal?: string }>).map((entry) => `${oneLine(entry.session)}:${entry.step}:${entry.signal}`).join(', ')}`,
         ...(evidenceProvenance.length > 0
           ? [
               `provenance: ${evidenceProvenance
-                .map((entry: any) => {
+                .map((entry) => {
                   if (entry.observed === 0) return `${oneLine(entry.signal)} never observed [${entry.tier}]`
                   const split = Object.entries(entry.layers)
-                    .map(([layer, n]: any) => `${layer} ${n}`)
+                    .map(([layer, n]) => `${layer} ${n}`)
                     .join(', ')
                   return `${oneLine(entry.signal)} seen ${entry.observed}× (${split}) [${entry.tier}]`
                 })
                 .join(' · ')}`,
             ]
           : []),
-        `evidence trust: highest=${evidenceTrust.highest} (${Object.entries(evidenceTrust.counts as Record<string, any>)
-          .filter(([, count]: any) => count > 0)
-          .map(([tier, count]: any) => `${tier}=${count}`)
+        `evidence trust: highest=${evidenceTrust.highest} (${Object.entries(evidenceTrust.counts)
+          .filter(([, count]) => count > 0)
+          .map(([tier, count]) => `${tier}=${count}`)
           .join(', ') || 'no evidence entries'})`,
         `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
         measured
@@ -351,9 +360,9 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
             `${measured.task ? `  (card ${oneLine(measured.task)}, ${measured.score ?? '?'}, ${measured.runs ?? '?'} runs)` : ''}`
           : null,
         ...(measured?.input === 'artifact-stdin' ? ['input: distinct artifact snapshots on stdin'] : []),
-        ...notes.map((note: any) => `note: ${note}`),
+        ...notes.map((note) => `note: ${note}`),
         found.forced
-          ? `forced: yes — overrode ${(found.overrode ?? []).join(', ') || 'nothing recorded'}`
+          ? `forced: yes — overrode ${((found.overrode ?? []) as unknown[]).join(', ') || 'nothing recorded'}`
           : null,
         found.patch?.after ? `\n--- patch.after ---\n${previewPatch(found.patch.after)}` : '',
       ]
@@ -371,12 +380,12 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       recoverStoreTx(scope, {
         cwd,
         handlers: {
-          rollback(tx: any) {
+          rollback(tx: StoreTxRecord) {
             if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
               rollbackSkillTx(
                 scope,
                 tx.target,
-                tx.previousSkillText,
+                tx.previousSkillText as string | null,
                 { reason: 'tx:crash-rollback', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
                 { cwd },
               )
@@ -384,23 +393,25 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
               rollbackSkillTx(
                 scope,
                 tx.target,
-                tx.mergedBody ?? null,
+                (tx.mergedBody ?? null) as string | null,
                 { reason: 'tx:rollback-undo', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
                 { cwd },
               )
             }
           },
-          rollForward(tx: any) {
+          rollForward(tx: StoreTxRecord) {
             if (tx?.op === 'proposal.accept' && typeof tx.proposalId === 'string') {
+              const settleMeta = tx.settleMeta as Record<string, unknown> | null | undefined
               const meta = {
-                ...(tx.settleMeta ?? { reason: 'accepted' }),
+                ...(settleMeta ?? { reason: 'accepted' }),
                 txId: tx.txId,
                 eventId: `${tx.txId}:proposal.merged`,
               }
               settleProposalIdempotent(scope, tx.proposalId, 'pending', 'merged', meta, { cwd })
             } else if (tx?.op === 'proposal.rollback' && typeof tx.proposalId === 'string') {
+              const settleMeta = tx.settleMeta as Record<string, unknown> | null | undefined
               const meta = {
-                ...(tx.settleMeta ?? { reason: 'manual' }),
+                ...(settleMeta ?? { reason: 'manual' }),
                 txId: tx.txId,
                 eventId: `${tx.txId}:proposal.rolled_back`,
               }
@@ -411,7 +422,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       })
     }
     if (action === 'accept') {
-    const proposal = listProposals(scope, 'pending', { cwd }).find((p: any) => p.id === id)
+    const proposal = listProposals(scope, 'pending', { cwd }).find((p) => p.id === id)
     if (!proposal) {
       // "Already merged" is the settled case the exit-code table reserves `4`
       // for; an id that exists nowhere is a bad invocation (`2`). Both used to
@@ -436,7 +447,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     // One definition of "what would accept do with this", shared with `report`
     // and `explain`: the preview cannot drift from the command it previews,
     // because there is no second copy of the order for it to drift into.
-    const decision: any = judgeProposal(scope, proposal, { cwd, config, force: Boolean(flags.force) })
+    const decision = judgeProposal(scope, proposal, { cwd, config, force: Boolean(flags.force) })
     if (!decision.merge) {
       // A refusal that settles frees the pending slot with the kernel's own
       // sentence; one that does not leaves the proposal waiting for a human.
@@ -445,11 +456,11 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     }
     const { risk, overrode: overrideReason } = decision
 
-    let beforeHash = null
-    let afterHash = null
-    let memoryId = null
+    let beforeHash: string | null = null
+    let afterHash: string | null = null
+    let memoryId: string | null | undefined = null
     // The body `accept` replaced, kept so a settle that fails can put it back.
-    let previousSkill = null
+    let previousSkill: SkillRead | null = null
     // False when the target already held this patch: an apply that died between the
     // write and the settle. There is then nothing to put back, and saying so is the
     // difference between a rollback and a claim of one.
@@ -460,7 +471,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       // What the target holds now, captured before the write: it is the only copy
       // of the previous body that does not depend on the version snapshot landing,
       // and it is what an interrupted apply has to put back.
-      previousSkill = readSkill(scope, proposal.target, { cwd })
+      previousSkill = readSkill(scope, proposal.target as string, { cwd })
       beginStoreTx(
         scope,
         {
@@ -483,12 +494,12 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
           afterHash = previousSkill.hash.slice(0, 12)
           beforeHash = proposal.action === 'amend' ? (proposal.baseHash ?? null) : null
         } else {
-          const written = writeSkill(scope, proposal.target, text, { reason: `proposal:${id}` }, { cwd })
+          const written = writeSkill(scope, proposal.target as string, text, { reason: `proposal:${id}` }, { cwd })
           beforeHash = written.before
           afterHash = written.after
           wroteSkill = true
         }
-      } catch (err: any) {
+      } catch (err) {
         finishStoreTx(scope, { cwd })
         if (err instanceof ValidationError) {
           // Defence in depth: the judge already refuses an unusable body, so
@@ -501,8 +512,9 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
         }
         // A read-only or full store is a normal failure, not a bug: print the
         // cause instead of a stack trace, and say where the proposal stands.
+        const failure = err as NodeJS.ErrnoException
         die(
-          `${id} not applied: could not write skill ${proposal.target} (${err.code ?? err.message}). ` +
+          `${id} not applied: could not write skill ${proposal.target} (${failure.code ?? failure.message}). ` +
             `The proposal is still pending; fix the store and re-run.`,
           2,
         )
@@ -534,11 +546,11 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       )
       try {
         if (proposal.action === 'add') {
-          const project = proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })
-          const entry = appendProposalMemory(scope, proposal, project, { cwd, txId: memTx.txId, opSeq: 1 })
+          const project = (proposal.project ?? findProjectRoot(cwd, { home: os.homedir() })) as string | null
+          const entry = appendProposalMemory(scope, proposal as MemoryProposalInput, project, { cwd, txId: memTx.txId, opSeq: 1 })
           memoryId = entry.id
         } else if (proposal.action === 'amend') {
-          const amended = amendMemory(scope, proposal, { cwd, txId: memTx.txId, opSeq: 1 })
+          const amended = amendMemory(scope, proposal as MemoryProposalInput, { cwd, txId: memTx.txId, opSeq: 1 })
           if (amended.error) {
             finishStoreTx(scope, { cwd })
             moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
@@ -546,7 +558,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
           }
           memoryId = amended.id
         } else if (proposal.action === 'retire') {
-          const retired = retireMemory(scope, proposal, { cwd, txId: memTx.txId, opSeq: 1 })
+          const retired = retireMemory(scope, proposal as MemoryProposalInput, { cwd, txId: memTx.txId, opSeq: 1 })
           if (retired.error) {
             finishStoreTx(scope, { cwd })
             moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
@@ -557,13 +569,14 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
           finishStoreTx(scope, { cwd })
           die(`${id}: unknown memory action: ${proposal.action}`, 3)
         }
-      } catch (err: any) {
+      } catch (err) {
         finishStoreTx(scope, { cwd })
         throw err
       }
     }
 
-    const policyHash = typeof config?.__teamState?.policyHash === 'string' ? config.__teamState.policyHash : null
+    const acceptTeamState = config.__teamState as TeamStateLike | undefined
+    const policyHash = typeof acceptTeamState?.policyHash === 'string' ? acceptTeamState.policyHash : null
     const settleMeta = {
       reason: 'accepted',
       risk: risk.risk,
@@ -598,11 +611,12 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     try {
       moveProposal(scope, id, 'pending', 'merged', moveMeta, { cwd })
       finishStoreTx(scope, { cwd })
-    } catch (err: any) {
+    } catch (err) {
       // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文，
       // 且保留 committed journal，供下一次 recoverStoreTx 幂等完成清理与账本写入。
+      const failure = err as NodeJS.ErrnoException
       if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
-        die(`${id} merged, but cleanup or ledger write failed (${err.code ?? err.message}). Run recovery or retry accept to finish settling.`, 2)
+        die(`${id} merged, but cleanup or ledger write failed (${failure.code ?? failure.message}). Run recovery or retry accept to finish settling.`, 2)
       }
       finishStoreTx(scope, { cwd })
       // The change is already in the store and the proposal is not settled. Left
@@ -615,8 +629,8 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       // is left in place and named instead — claiming a rollback that did not
       // happen would be worse than the failure.
       const left = proposal.scope !== 'skill' ? 'not-undoable'
-        : wroteSkill ? undoSkillWrite(scope, proposal.target, previousSkill, cwd) : 'nothing-to-undo'
-      const where = `${id} not settled: the store could not record the merge (${err.code ?? err.message}). `
+        : wroteSkill ? undoSkillWrite(scope, proposal.target as string, previousSkill, cwd) : 'nothing-to-undo'
+      const where = `${id} not settled: the store could not record the merge (${failure.code ?? failure.message}). `
       die(
         where +
           (proposal.scope !== 'skill'
@@ -640,7 +654,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       if (proposal.scope !== 'skill' || typeof beforeHash !== 'string') return null
       let shown = null
       try {
-        shown = showVersion(scope, proposal.target, beforeHash, { cwd })
+        shown = showVersion(scope, proposal.target as string, beforeHash, { cwd })
       } catch {
         shown = null
       }
@@ -671,7 +685,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
       // Resolution order is project -> user -> builtin, most specific first, so
       // the first scope in that list holding the name is the copy that loads.
       const order = ['project', 'user', 'builtin']
-      const winner = order.find((other: any) => readSkill(other, proposal.target, { cwd }))
+      const winner = order.find((other) => readSkill(other, proposal.target as string, { cwd }))
       if (!winner || winner === scope) return null
       if (order.indexOf(winner) > order.indexOf(scope)) return null
       return (
@@ -704,7 +718,7 @@ export function cmdProposal(flags: any, args: any, cwd: any) {
     if (action === 'reject') return rejectPendingProposal(scope, id, flags, cwd)
     if (action === 'rollback') return rollbackProposal(scope, id, flags, cwd)
     die(`unknown proposal action: ${action}`, 2)
-  } catch (error: any) {
+  } catch (error) {
     if (error instanceof ValidationError || error instanceof StoreRecoveryError) die(error.message, 3)
     throw error
   } finally {

@@ -3,21 +3,97 @@
  */
 import { nowIso, oneLine, sha256 } from './util.js'
 
+/** A proposal as the publish renderer reads it. Open JSON, narrowed on use. */
+export interface KnowledgeProposal {
+  id: string
+  scope?: string
+  kind?: string
+  status?: string
+  title?: string
+  claim?: string
+  body?: string
+  target?: string
+  evidence?: unknown[]
+  patch?: { before?: string; after?: string }
+  beforeHash?: string | null
+  afterHash?: string | null
+  replay?: unknown
+  verification?: unknown
+  knowledgeState?: unknown
+  overrode?: unknown
+  appliedAt?: unknown
+  project?: unknown
+  risk?: unknown
+  [key: string]: unknown
+}
+
+/** Replay metadata recorded on a proposal or publish item. */
+export interface ReplayExecutorInfo {
+  type?: unknown
+  image?: unknown
+  network?: unknown
+  mount?: unknown
+  [key: string]: unknown
+}
+
+export interface ReplayRenderInfo {
+  runId?: unknown
+  executorType?: unknown
+  image?: unknown
+  network?: unknown
+  mount?: unknown
+  executor?: unknown
+  [key: string]: unknown
+}
+
+/** The publish item `renderBody` reads. */
+export interface RenderItem {
+  proposalId: string
+  kind?: string
+  slug?: string
+  title: string
+  bodyHash: string
+  project: { name?: string | null; id: string }
+  replay?: unknown
+  [key: string]: unknown
+}
+
+/** The policy fields that end up in the rendered page. */
+export interface RenderPolicy {
+  type?: string
+  hash?: string | null
+  policyHash?: string | null
+  [key: string]: unknown
+}
+
+export interface RenderBodyInput {
+  proposal: KnowledgeProposal
+  item: RenderItem
+  policy: RenderPolicy
+  publishedAt?: unknown
+}
+
+export interface BodyHashInput {
+  kind?: unknown
+  text?: unknown
+  projectId?: unknown
+}
+
 /* ------------------------------------------------------------ the knowledge */
 
 /** The text that becomes the page body: a claim, or the skill's candidate body. */
-export function knowledgeText(proposal: any) {
+export function knowledgeText(proposal: KnowledgeProposal | null | undefined): string {
   if (!proposal || typeof proposal !== 'object') return ''
   if (proposal.scope === 'skill') return String(proposal.patch?.after ?? '')
   return String(proposal.claim ?? '')
 }
 
 /** One line that can be a title, without inventing one when there is no text. */
-export function titleOf(proposal: any, text: any) {
+export function titleOf(proposal: KnowledgeProposal | null | undefined, text: unknown): string {
   const first = String(text ?? '')
     .split(/\r?\n/)
-    .map((line: any) => line.replace(/^#{1,6}\s*/, '').trim())
-    .find((line: any) => line !== '')
+    .map((line) => line.replace(/^#{1,6}\s*/, '').trim())
+    .find((line) => line !== '')
   const base = first ?? ''
   const title = proposal?.scope === 'skill' && proposal?.target ? `${proposal.target}: ${base}` : base
   return title.length > 120 ? `${title.slice(0, 117)}…` : title
@@ -31,11 +107,11 @@ export function titleOf(proposal: any, text: any) {
  * the wrapper, not the local job — so a retry tomorrow is the same document, and
  * a *changed* claim is visibly different before anything is overwritten.
  */
-export function bodyHashOf({ kind, text, projectId }: any) {
+export function bodyHashOf({ kind, text, projectId }: BodyHashInput): string {
   return sha256([kind, String(text ?? '').trim(), projectId].join('\n')).slice(0, 12)
 }
 
-function yamlString(value: any) {
+function yamlString(value: unknown): string {
   // JSON string literal is a valid YAML double-quoted scalar; it also keeps a
   // claim's colon or quote from turning into a second key.
   return JSON.stringify(String(value))
@@ -51,30 +127,31 @@ function yamlString(value: any) {
  * line is the audit trail: proposal id, hash, project id, kind, publish date —
  * and a statement that no transcript travelled with it.
  */
-export function renderBody({ proposal, item, policy, publishedAt }: any) {
+export function renderBody({ proposal, item, policy, publishedAt }: RenderBodyInput): string {
   const date = String(publishedAt ?? nowIso()).slice(0, 10)
   const text = knowledgeText(proposal).trim()
   // The fence has to be longer than the longest backtick run in the body, or a
   // skill that documents a fenced block closes the wrapper early and the rest of
   // the page stops being what the author wrote.
-  const fenceFor = (body: any) => {
-    const longest = Math.max(0, ...(String(body).match(/`+/g) ?? []).map((run: any) => run.length))
+  const fenceFor = (body: unknown) => {
+    const longest = Math.max(0, ...(String(body).match(/`+/g) ?? []).map((run) => run.length))
     return '`'.repeat(Math.max(3, longest + 1))
   }
   const skillBody =
     proposal.scope === 'skill' ? ['## Skill body', '', `${fenceFor(text)}markdown`, text, fenceFor(text)].join('\n') : text
-  const scalar = (value: any, fallback: any = 'unknown') => oneLine(String(value ?? fallback))
+  const scalar = (value: unknown, fallback: unknown = 'unknown') => oneLine(String(value ?? fallback))
   const policyHash = String(
     policy?.policyHash ??
       (typeof policy?.hash === 'string' && /^[a-f0-9]{64}$/.test(policy.hash) ? policy.hash : sha256(JSON.stringify(policy ?? {}))),
   )
   const autoMerged = isAutoMergedProposal(proposal)
-  const replay = item.replay ?? proposal.replay ?? {}
-  const executor = replay.executor && typeof replay.executor === 'object' ? replay.executor : {}
+  const replay = (item.replay ?? proposal.replay ?? {}) as ReplayRenderInfo
+  const executor: ReplayExecutorInfo =
+    replay.executor && typeof replay.executor === 'object' ? (replay.executor as ReplayExecutorInfo) : {}
   const replayLines =
     item.kind === 'skill'
       ? [
-          `nebis_replay_run: ${scalar(replay.runId ?? proposal.replay?.runId)}`,
+          `nebis_replay_run: ${scalar(replay.runId ?? (proposal.replay as ReplayRenderInfo | null | undefined)?.runId)}`,
           `nebis_replay_executor: ${scalar(replay.executorType ?? executor.type)}`,
           `nebis_replay_image: ${scalar(replay.image ?? executor.image)}`,
           `nebis_replay_network: ${scalar(replay.network ?? executor.network)}`,
@@ -116,6 +193,6 @@ export function renderBody({ proposal, item, policy, publishedAt }: any) {
  * The reasons are returned even when one is enough to refuse: a member reading
  * `publish plan` sees the whole list rather than fixing one and meeting the next.
  */
-export function isAutoMergedProposal(proposal: any) {
+export function isAutoMergedProposal(proposal: KnowledgeProposal | null | undefined): boolean {
   return Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge')
 }

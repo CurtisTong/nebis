@@ -32,35 +32,97 @@ import { PROPOSAL_ID } from './validate.js'
 
 const DAY = 86400000
 const KIND_ORDER = ['adoption', 'rejection', 'correction', 'failure']
-const time = (value: any) => typeof value === 'string' ? Date.parse(value) : NaN
-const iso = (ms: any) => new Date(ms).toISOString()
-const limit = (value: any) => Array.isArray(value) ? value.filter((item: any) => typeof item === 'string').slice(0, 20) : []
+const time = (value: unknown): number => typeof value === 'string' ? Date.parse(value) : NaN
+const iso = (ms: number): string => new Date(ms).toISOString()
+const limit = (value: unknown): string[] => Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice(0, 20) : []
 const SAFE_NAME = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/
 const SAFE_VERSION = /^[a-f0-9]{12}$/
 const SAFE_FINGERPRINT = /^[a-f0-9]{16}$/
 const SAFE_TOKEN = /^[a-z0-9-]{1,64}$/
 const SAFE_CANDIDATE = /^[a-f0-9]{24}$/
-const safeName = (value: any) => typeof value === 'string' && SAFE_NAME.test(value) ? value : null
-const safeVersion = (value: any) => typeof value === 'string' && SAFE_VERSION.test(value) ? value : null
-const safeFingerprint = (value: any) => typeof value === 'string' && SAFE_FINGERPRINT.test(value) ? value : null
-const safeToken = (value: any) => typeof value === 'string' && SAFE_TOKEN.test(value) ? value : null
-const safeEnum = (value: any, allowed: any) => allowed.includes(value) ? value : null
+const safeName = (value: unknown): string | null => typeof value === 'string' && SAFE_NAME.test(value) ? value : null
+const safeVersion = (value: unknown): string | null => typeof value === 'string' && SAFE_VERSION.test(value) ? value : null
+const safeFingerprint = (value: unknown): string | null => typeof value === 'string' && SAFE_FINGERPRINT.test(value) ? value : null
+const safeToken = (value: unknown): string | null => typeof value === 'string' && SAFE_TOKEN.test(value) ? value : null
+const safeEnum = <T extends string>(value: unknown, allowed: readonly T[]): T | null =>
+  allowed.includes(value as T) ? value as T : null
+
+type FeedbackKind = typeof KIND_ORDER[number]
+
+/** A skill health row passed in by `buildHealth`; only the mapped fields are read. */
+interface SkillHealthRow {
+  name?: string
+  itemId?: string
+  sessions?: number
+  failedSessions?: number
+  correctedSessions?: number
+  failureRate?: number | null
+  correctionRate?: number | null
+  lastReadAt?: string | null
+  status?: string
+  priority?: string
+  reasons?: unknown
+  [key: string]: unknown
+}
+
+interface BuildFeedbackOptions {
+  days?: number
+  now?: number
+  home?: string
+  skills?: SkillHealthRow[]
+}
+
+interface AdoptionGroup {
+  kind: string
+  name: string
+  count: number
+  sessions: Set<string>
+  hostSessions: Set<string>
+  versions: Set<string>
+  last: number
+}
+
+interface RejectedProposal {
+  id?: string
+  ts?: string
+  rejectedAt?: string
+  scope?: string
+  action?: string
+  reasonSource?: string
+  feedback?: { candidateId?: string }
+  [key: string]: unknown
+}
+
+interface FeedbackEvidence {
+  lastReadAt?: string | null
+  at?: string | null
+  [key: string]: unknown
+}
+
+interface FeedbackItem {
+  itemId: string
+  kind: string
+  status: string
+  target: Record<string, unknown>
+  evidence: FeedbackEvidence
+  review: Record<string, unknown>
+}
 
 /** Maximum items emitted per feedback kind; counts still cover every item. */
 export const FEEDBACK_ITEM_LIMIT = 50
 
-export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(), home, skills = [] }: any = {}) {
+export function buildFeedback(scope: string, cwd: string, { days = 30, now = Date.now(), home, skills = [] }: BuildFeedbackOptions = {}) {
   const windowDays = Number.isFinite(days) && days > 0 ? days : 30
   const clock = Number.isFinite(now) ? now : Date.now()
   const start = clock - windowDays * DAY
-  const warnings = new Set()
-  const byKind: any = { adoption: [], rejection: [], correction: [], failure: [] }
-  const withScope = (command: any) => `${command} --scope ${scope}`
-  const rows = Array.isArray(skills) ? skills.filter((row: any) => row && safeName(row.name) !== null) : []
-  const healthByName = new Map(rows.map((row: any) => [row.name, row]))
+  const warnings = new Set<string>()
+  const byKind: Record<FeedbackKind, FeedbackItem[]> = { adoption: [], rejection: [], correction: [], failure: [] }
+  const withScope = (command: string) => `${command} --scope ${scope}`
+  const rows = Array.isArray(skills) ? skills.filter((row) => row && safeName(row.name) !== null) : []
+  const healthByName = new Map<string | undefined, SkillHealthRow>(rows.map((row) => [row.name, row]))
 
   try {
-    const groups = new Map()
+    const groups = new Map<string, AdoptionGroup>()
     const usage = readUsage(scope, {
       cwd,
       ...(home ? { home } : {}),
@@ -76,7 +138,7 @@ export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(
       if (!groups.has(key)) {
         groups.set(key, { kind: row.kind, name, count: 0, sessions: new Set(), hostSessions: new Set(), versions: new Set(), last: -Infinity })
       }
-      const group = groups.get(key)
+      const group = groups.get(key)!
       group.count += 1
       const session = typeof row.session === 'string' && row.session.trim() !== '' ? row.session : null
       if (session) group.sessions.add(session)
@@ -125,7 +187,7 @@ export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(
       cwd,
       ...(home ? { home } : {}),
       onError: () => warnings.add('Unreadable rejected proposal history; rejection feedback may be incomplete.'),
-    })
+    }) as RejectedProposal[]
     for (const proposal of Array.isArray(rejected) ? rejected : []) {
       if (!proposal || typeof proposal.id !== 'string' || !PROPOSAL_ID.test(proposal.id) || isFixture(proposal)) continue
       const at = time(proposal.rejectedAt ?? proposal.ts)
@@ -216,8 +278,8 @@ export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(
     for (const row of rows) {
       const name = safeName(row.name)
       if (!name) continue
-      const failed = Number.isFinite(row.failedSessions) ? row.failedSessions : 0
-      const corrected = Number.isFinite(row.correctedSessions) ? row.correctedSessions : 0
+      const failed = Number.isFinite(row.failedSessions) ? (row.failedSessions as number) : 0
+      const corrected = Number.isFinite(row.correctedSessions) ? (row.correctedSessions as number) : 0
       if (failed <= 0 && corrected <= 0) continue
       const itemId = healthItemId(scope, name)
       byKind.failure.push({
@@ -234,7 +296,7 @@ export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(
           lastReadAt: typeof row.lastReadAt === 'string' ? row.lastReadAt : null,
           status: typeof row.status === 'string' ? row.status : null,
           priority: typeof row.priority === 'string' ? row.priority : null,
-          reasons: Array.isArray(row.reasons) ? row.reasons.filter((value: any) => typeof value === 'string').slice(0, 3) : [],
+          reasons: Array.isArray(row.reasons) ? row.reasons.filter((value: unknown): value is string => typeof value === 'string').slice(0, 3) : [],
         },
         review: {
           action: 'improve',
@@ -247,20 +309,20 @@ export function buildFeedback(scope: any, cwd: any, { days = 30, now = Date.now(
     warnings.add('Skill health feedback could not be mapped.')
   }
 
-  const sorters = {
-    adoption: (a: any, b: any) => String(b.evidence.lastReadAt ?? '').localeCompare(String(a.evidence.lastReadAt ?? '')) || a.itemId.localeCompare(b.itemId),
-    rejection: (a: any, b: any) => String(b.evidence.at ?? '').localeCompare(String(a.evidence.at ?? '')) || a.itemId.localeCompare(b.itemId),
-    correction: (a: any, b: any) => String(b.evidence.at ?? '').localeCompare(String(a.evidence.at ?? '')) || a.itemId.localeCompare(b.itemId),
-    failure: (a: any, b: any) => Number(b.status === 'open') - Number(a.status === 'open') || a.itemId.localeCompare(b.itemId),
+  const sorters: Record<FeedbackKind, (a: FeedbackItem, b: FeedbackItem) => number> = {
+    adoption: (a: FeedbackItem, b: FeedbackItem) => String(b.evidence.lastReadAt ?? '').localeCompare(String(a.evidence.lastReadAt ?? '')) || a.itemId.localeCompare(b.itemId),
+    rejection: (a: FeedbackItem, b: FeedbackItem) => String(b.evidence.at ?? '').localeCompare(String(a.evidence.at ?? '')) || a.itemId.localeCompare(b.itemId),
+    correction: (a: FeedbackItem, b: FeedbackItem) => String(b.evidence.at ?? '').localeCompare(String(a.evidence.at ?? '')) || a.itemId.localeCompare(b.itemId),
+    failure: (a: FeedbackItem, b: FeedbackItem) => Number(b.status === 'open') - Number(a.status === 'open') || a.itemId.localeCompare(b.itemId),
   }
-  const counts: any = {}
-  const open: any = {}
-  const truncated: any = {}
-  const items: any[] = []
+  const counts: Record<string, number> = {}
+  const open: Record<string, number> = {}
+  const truncated: Record<string, number> = {}
+  const items: FeedbackItem[] = []
   for (const kind of KIND_ORDER) {
-    const list = byKind[kind].sort((sorters as any)[kind])
+    const list = byKind[kind].sort(sorters[kind])
     counts[kind] = list.length
-    open[kind] = list.filter((item: any) => item.status === 'open').length
+    open[kind] = list.filter((item) => item.status === 'open').length
     const kept = list.slice(0, FEEDBACK_ITEM_LIMIT)
     truncated[kind] = list.length - kept.length
     items.push(...kept)

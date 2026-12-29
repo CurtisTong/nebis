@@ -4,12 +4,13 @@
 import { DEFAULT_LOCALE } from './locale.js'
 import { categoryLabel } from './refusal.js'
 import { oneLine } from './util.js'
+import type { ReportPayload } from './report-helpers.js'
 
 const PENDING_LISTED = 10
 
 /** Render a report payload as terminal text. Every number derives from `report`. */
-export function formatReport(report: any) {
-  const rate = (value: any) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
+export function formatReport(report: ReportPayload): string {
+  const rate = (value: number | null | undefined) => (value === null || value === undefined ? '—' : `${(value * 100).toFixed(1)}%`)
   const { capture, reflection, gate, consumption } = report
   const locale = report.locale ?? DEFAULT_LOCALE
   const lines = [
@@ -18,7 +19,7 @@ export function formatReport(report: any) {
     '',
     `capture      ${capture.records} turns  ·  ${capture.learnable} learnable (${rate(capture.learnableRate)})` +
       `${capture.malformed > 0 ? `  ·  ${capture.malformed} unreadable` : ''}` +
-      `${capture.dropped.total > 0 ? `  ·  ${capture.dropped.total} dropped (${Object.entries(capture.dropped.byReason).map(([reason, count]: any) => `${reason} ${count}`).join(', ')})` : ''}`,
+      `${capture.dropped.total > 0 ? `  ·  ${capture.dropped.total} dropped (${Object.entries(capture.dropped.byReason).map(([reason, count]) => `${reason} ${count}`).join(', ')})` : ''}`,
     `reflection   ${reflection.batches.closed} batches  ·  ${reflection.batches.productive} productive, ${reflection.batches.empty} empty` +
       `  ·  ${reflection.proposalsFiled} proposals filed`,
     `gate         ${gate.filed} filed  ·  ${gate.merged.total} merged (${rate(gate.merged.acceptRate)})` +
@@ -36,13 +37,13 @@ export function formatReport(report: any) {
 
   if (reflection.batch !== null && reflection.batch !== undefined) {
     const open = reflection.batch
-    const under = lines.findIndex((line: any) => line.startsWith('reflection '))
+    const under = lines.findIndex((line) => line.startsWith('reflection '))
     lines.splice(
       under < 0 ? lines.length : under + 1,
       0,
       `             open ${oneLine(String(open.id ?? 'batch'))}  ·  ${open.records} record(s)  ·  attempt ${open.attempts}` +
         `  ·  ${open.produced === null ? 'produced unknown' : `${open.produced} proposal(s) so far`}` +
-        `${open.producedUnknown > 0 ? `  ·  ${open.producedUnknown} could not be placed` : ''}`,
+        `${open.producedUnknown !== null && open.producedUnknown > 0 ? `  ·  ${open.producedUnknown} could not be placed` : ''}`,
     )
   }
 
@@ -77,8 +78,8 @@ export function formatReport(report: any) {
     lines.push('', `refusals (${gate.rejected.total})`)
     for (const category of gate.rejected.byCategory) {
       lines.push(`  ${category.tone.padEnd(9)} ${category.category.padEnd(10)} ${String(category.count).padStart(3)}  ${categoryLabel(category.category, { locale })}`)
-      const codes = gate.rejected.byCode.filter((row: any) => row.category === category.category)
-      lines.push(`  ${' '.repeat(21)}${codes.map((row: any) => `${row.code} ${row.count}`).join(' · ')}`)
+      const codes = gate.rejected.byCode.filter((row) => row.category === category.category)
+      lines.push(`  ${' '.repeat(21)}${codes.map((row) => `${row.code} ${row.count}`).join(' · ')}`)
     }
     if (gate.rejected.unclassified > 0) {
       lines.push(`  ${gate.rejected.unclassified} refusal(s) matched no known code; extend the table in refusal.mjs`)
@@ -107,7 +108,7 @@ export function formatReport(report: any) {
     `window: queue ${report.retention.queue}d, replay ${report.retention.replay}d, batches ${report.retention.batches}d, ` +
       `usage ${report.retention.usage}d — these counts cover what is still retained.`,
   )
-  const gaps: any[] = []
+  const gaps: string[] = []
   const sinceDay = String(report.since).slice(0, 10)
   if (report.coverage.queue.complete === false) {
     gaps.push(
@@ -136,7 +137,7 @@ export function formatReport(report: any) {
   }
 
   if (report.warnings.length > 0) {
-    lines.push('', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((line: any) => `  ${oneLine(line, 200)}`))
+    lines.push('', `WARNING — ${report.warnings.length} file(s) could not be read:`, ...report.warnings.map((line) => `  ${oneLine(line, 200)}`))
   }
   if (report.skillAdmissions) {
     const sa = report.skillAdmissions
@@ -158,10 +159,10 @@ export function formatReport(report: any) {
       )
       for (const decision of event.decisions) {
         const reasons = decision.reasons?.length
-          ? ` reasons=${decision.reasons.map((code: any) => oneLine(code, 80)).join(',')}`
+          ? ` reasons=${decision.reasons.map((code) => oneLine(code, 80)).join(',')}`
           : ''
         const exemptions = decision.exemptions?.length
-          ? ` exemptions=${decision.exemptions.map((entry: any) => oneLine(entry.code, 80)).join(',')}`
+          ? ` exemptions=${decision.exemptions.map((entry) => oneLine(entry.code, 80)).join(',')}`
           : ''
         lines.push(`    ${oneLine(decision.skill, 120)}  ${decision.admission}${reasons}${exemptions}`)
       }
@@ -171,7 +172,7 @@ export function formatReport(report: any) {
         `  skill ${oneLine(row.skill, 120)}: admitted=${row.admitted} denied=${row.denied} excluded=${row.excluded} ` +
           `unknown=${row.unknown} last=${row.lastAdmission}${row.lastTs ? ` at=${oneLine(row.lastTs, 64)}` : ''}` +
           (row.reasons.length > 0
-            ? ` reasons=${row.reasons.map((entry: any) => `${oneLine(entry.code, 80)}:${entry.count}`).join(',')}`
+            ? ` reasons=${row.reasons.map((entry) => `${oneLine(entry.code, 80)}:${entry.count}`).join(',')}`
             : ''),
       )
       for (const exemption of row.exemptions) {

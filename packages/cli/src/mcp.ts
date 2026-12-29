@@ -15,18 +15,60 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import type { SpawnSyncReturns } from 'node:child_process'
 import path from 'node:path'
 import readline from 'node:readline'
 
 import { KERNEL_ROOT, VERSION, die, out } from './cli-core.js'
 import { BUILTIN_ADAPTERS } from './adapters.js'
+import type { AdapterMcpConfig } from './adapters-catalog.js'
 import { chineseText } from './locale.js'
+import type { CliFlags } from './types.js'
 
 const CLI_BIN = path.join(KERNEL_ROOT, 'bin', 'nebis.mjs')
 const DEFAULT_PROTOCOL = '2024-11-05'
 const SUPPORTED_PROTOCOLS = new Set(['2024-11-05', '2025-03-26', '2025-06-18'])
 const SAFE_HOST = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const DEFAULT_HOST = 'mcp'
+
+interface CliRunResult {
+  stdout?: string | null
+  stderr?: string | null
+  status?: number | null
+  error?: { message?: string } | null
+}
+
+type RunCli = (args: string[], opts?: { cwd?: string; input?: string }) => CliRunResult
+
+interface McpToolContext {
+  cwd?: string
+  defaultScope?: string | null
+  host?: string
+  runCli?: RunCli
+}
+
+interface McpResponse {
+  jsonrpc: '2.0'
+  id: unknown
+  result?: unknown
+  error?: { code: number; message: string }
+}
+
+interface CaptureEntry {
+  scope: string
+  kind: unknown
+  claim: string
+  tool: string
+  title?: string
+  body?: string
+  when?: string
+  notWhen?: string
+  tags?: unknown[]
+  aliases?: unknown[]
+  validUntil?: string
+  beforeAfter?: { before: string; after: string }
+  verification?: string
+}
 
 export const MCP_INSTRUCTIONS =
   'Before starting a task that may reuse prior guidance, call recall with task keywords. ' +
@@ -93,7 +135,7 @@ export const MCP_TOOLS = [
   },
 ]
 
-export function normalizeMcpHost(value: any) {
+export function normalizeMcpHost(value: unknown): string | null {
   if (value === undefined || value === null) return null
   const trimmed = String(value).trim()
   if (!trimmed) return null
@@ -103,7 +145,7 @@ export function normalizeMcpHost(value: any) {
   return trimmed.toLowerCase()
 }
 
-function normalizeMcpScope(value: any, label: any = '--scope') {
+function normalizeMcpScope(value: unknown, label: string = '--scope'): string | null {
   if (value === undefined || value === null) return null
   const trimmed = String(value).trim()
   if (!trimmed) return null
@@ -113,9 +155,9 @@ function normalizeMcpScope(value: any, label: any = '--scope') {
   return trimmed
 }
 
-function mcpConfigOf(host: any) {
+function mcpConfigOf(host: string | null | undefined): AdapterMcpConfig | null {
   if (!host) return null
-  return BUILTIN_ADAPTERS.find((adapter: any) => (adapter.mcpConfig?.host ?? adapter.id) === host)?.mcpConfig ?? null
+  return BUILTIN_ADAPTERS.find((adapter) => (adapter.mcpConfig?.host ?? adapter.id) === host)?.mcpConfig ?? null
 }
 
 /**
@@ -124,7 +166,7 @@ function mcpConfigOf(host: any) {
  * Explicit flags win over `NEBIS_SCOPE` / `NEBIS_HOST`, which win over the
  * defaults. `--host` is accepted as `--host <id>` or `--host=<id>`.
  */
-export function parseMcpOptions(argv: any[] = [], env: any = process.env) {
+export function parseMcpOptions(argv: string[] = [], env: NodeJS.ProcessEnv = process.env): { scope: string | null; host: string } {
   let scope = null
   let host = null
   for (let i = 0; i < argv.length; i += 1) {
@@ -154,7 +196,7 @@ export function parseMcpOptions(argv: any[] = [], env: any = process.env) {
   return { scope: resolvedScope, host: resolvedHost }
 }
 
-function defaultRunCli(args: any, { cwd, input }: any = {}) {
+function defaultRunCli(args: string[], { cwd, input }: { cwd?: string; input?: string } = {}): CliRunResult {
   return spawnSync(process.execPath, [CLI_BIN, ...args], {
     cwd,
     input: input ?? undefined,
@@ -164,18 +206,18 @@ function defaultRunCli(args: any, { cwd, input }: any = {}) {
   })
 }
 
-function assertScope(scope: any) {
+function assertScope(scope: unknown): string | null {
   if (scope === undefined || scope === null) return null
   if (scope === 'project' || scope === 'user') return scope
   throw new Error('scope must be "project" or "user"')
 }
 
-function parseCliJson(res: any) {
+function parseCliJson(res: CliRunResult): { ok: boolean; data: Record<string, unknown>; stderr: string; status: number } {
   const stdout = String(res.stdout ?? '').trim()
   const stderr = String(res.stderr ?? '').trim()
   if (stdout) {
     try {
-      return { ok: res.status === 0, data: JSON.parse(stdout), stderr, status: res.status }
+      return { ok: res.status === 0, data: JSON.parse(stdout) as Record<string, unknown>, stderr, status: res.status as number }
     } catch {
       /* fall through */
     }
@@ -190,14 +232,15 @@ function parseCliJson(res: any) {
 
 /** Execute one MCP tool call and return `{ isError, payload }`. */
 export function callMcpTool(
-  name: any,
-  rawArgs: any,
-  { cwd = process.cwd(), defaultScope = null, host = DEFAULT_HOST, runCli = defaultRunCli }: any = {},
+  name: string,
+  rawArgs: unknown,
+  { cwd = process.cwd(), defaultScope = null, host = DEFAULT_HOST, runCli = defaultRunCli }: McpToolContext = {},
 ) {
-  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs : {}
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? rawArgs as Record<string, unknown> : {}
   try {
     if (name === 'recall') {
-      if (typeof args.query !== 'string' || !args.query.trim()) {
+      const query = args.query
+      if (typeof query !== 'string' || !query.trim()) {
         return { isError: true, payload: { error: 'recall requires a non-empty string query' } }
       }
       const scope = assertScope(args.scope) ?? defaultScope
@@ -211,22 +254,23 @@ export function callMcpTool(
         }
         cliArgs.push('--limit', String(limit))
       }
-      cliArgs.push('--', args.query.trim())
+      cliArgs.push('--', query.trim())
       const parsed = parseCliJson(runCli(cliArgs, { cwd }))
       return { isError: !parsed.ok, payload: parsed.data }
     }
 
     if (name === 'capture') {
-      if (typeof args.claim !== 'string' || !args.claim.trim()) {
+      const claim = args.claim
+      if (typeof claim !== 'string' || !claim.trim()) {
         return { isError: true, payload: { error: 'capture requires a non-empty string claim' } }
       }
       const scope = assertScope(args.scope) ?? defaultScope
       const isPlaybook = args.kind === 'playbook'
       const fallbackTool = normalizeMcpHost(host) ?? DEFAULT_HOST
-      const entry: any = {
+      const entry: CaptureEntry = {
         scope: isPlaybook ? 'skill' : 'memory',
         kind: args.kind ?? 'rule',
-        claim: args.claim.trim(),
+        claim: claim.trim(),
         tool: typeof args.tool === 'string' && args.tool.trim() ? args.tool.trim() : fallbackTool,
       }
       if (typeof args.title === 'string' && args.title.trim()) entry.title = args.title.trim()
@@ -270,13 +314,13 @@ export function callMcpTool(
       const parsed = parseCliJson(runCli(cliArgs, { cwd }))
       if (!parsed.ok) return { isError: true, payload: parsed.data }
       const data = parsed.data
-      let assets = Array.isArray(data.assets) ? data.assets : []
+      let assets: Array<Record<string, unknown>> = Array.isArray(data.assets) ? data.assets as Array<Record<string, unknown>> : []
       if (args.kind === 'rule' || args.kind === 'playbook') {
-        assets = assets.filter((a: any) => a.kind === args.kind)
+        assets = assets.filter((a) => a.kind === args.kind)
       }
       if (typeof args.query === 'string' && args.query.trim()) {
         const q = args.query.trim().toLowerCase()
-        assets = assets.filter((a: any) => `${a.title ?? ''} ${a.summary ?? ''} ${a.body ?? ''}`.toLowerCase().includes(q))
+        assets = assets.filter((a) => `${a.title ?? ''} ${a.summary ?? ''} ${a.body ?? ''}`.toLowerCase().includes(q))
       }
       return {
         isError: false,
@@ -287,25 +331,29 @@ export function callMcpTool(
           assets,
           pendingCount: Array.isArray(data.pending) ? data.pending.length : 0,
           pending: Array.isArray(data.pending)
-            ? data.pending.map((p: any) => ({ id: p.id, sourceType: p.sourceType, kind: p.kind, title: p.title, reason: p.reason, tier: p.tier }))
+            ? data.pending.map((p: unknown) => {
+                const row = p as Record<string, unknown>
+                return { id: row.id, sourceType: row.sourceType, kind: row.kind, title: row.title, reason: row.reason, tier: row.tier }
+              })
             : [],
         },
       }
     }
 
     return { isError: true, payload: { error: `unknown tool: ${name}` } }
-  } catch (err: any) {
-    return { isError: true, payload: { error: err?.message ?? String(err) } }
+  } catch (err) {
+    return { isError: true, payload: { error: (err as Error | null | undefined)?.message ?? String(err) } }
   }
 }
 
 /** Handle one parsed JSON-RPC 2.0 request. Returns a response object or null for notifications. */
-export function handleMcpMessage(msg: any, ctx: any = {}) {
-  if (!msg || typeof msg !== 'object' || Array.isArray(msg) || msg.jsonrpc !== '2.0' || typeof msg.method !== 'string') {
+export function handleMcpMessage(msg: unknown, ctx: McpToolContext = {}): McpResponse | null {
+  const message = msg as Record<string, unknown> | null | undefined
+  if (!message || typeof message !== 'object' || Array.isArray(message) || message.jsonrpc !== '2.0' || typeof message.method !== 'string') {
     return { jsonrpc: '2.0', id: null, error: { code: -32600, message: 'Invalid Request' } }
   }
-  const hasId = Object.prototype.hasOwnProperty.call(msg, 'id') && msg.id !== undefined
-  const { id, method, params } = msg
+  const hasId = Object.prototype.hasOwnProperty.call(message, 'id') && message.id !== undefined
+  const { id, method, params } = message as { id: unknown; method: string; params: Record<string, unknown> | null | undefined }
 
   if (method === 'notifications/initialized' || method.startsWith('notifications/')) {
     return null
@@ -360,15 +408,22 @@ export function serveMcpStdio({
   input = process.stdin,
   output = process.stdout,
   runCli = defaultRunCli,
-}: any = {}) {
+}: {
+  cwd?: string
+  defaultScope?: string | null
+  host?: string
+  input?: NodeJS.ReadableStream
+  output?: NodeJS.WritableStream
+  runCli?: RunCli
+} = {}): Promise<void> {
   const rl = readline.createInterface({ input, crlfDelay: Infinity })
-  const write = (obj: any) => {
+  const write = (obj: McpResponse | null) => {
     if (obj) output.write(JSON.stringify(obj) + '\n')
   }
-  rl.on('line', (line: any) => {
+  rl.on('line', (line: string) => {
     const trimmed = line.trim()
     if (!trimmed) return
-    let parsed: any
+    let parsed: unknown
     try {
       parsed = JSON.parse(trimmed)
     } catch {
@@ -377,12 +432,12 @@ export function serveMcpStdio({
     }
     write(handleMcpMessage(parsed, { cwd, defaultScope, host, runCli }))
   })
-  return new Promise((resolve: any) => {
+  return new Promise<void>((resolve) => {
     rl.on('close', resolve)
   })
 }
 
-export function mcpManifest({ host = null, scope = null }: any = {}) {
+export function mcpManifest({ host = null, scope = null }: { host?: string | null; scope?: string | null } = {}) {
   const normalizedHost = normalizeMcpHost(host)
   const normalizedScope = normalizeMcpScope(scope)
   const usesPinnedPaths = normalizedHost !== null && normalizedHost !== DEFAULT_HOST
@@ -391,7 +446,7 @@ export function mcpManifest({ host = null, scope = null }: any = {}) {
         const args = [CLI_BIN, 'mcp']
         const pinnedScope = normalizedScope ?? mcpConfigOf(normalizedHost)?.defaultScope ?? null
         if (pinnedScope) args.push('--scope', pinnedScope)
-        args.push('--host', normalizedHost)
+        args.push('--host', normalizedHost as string)
         return { mcpServers: { nebis: { command: process.execPath, args } } }
       })()
     : {
@@ -407,12 +462,12 @@ export function mcpManifest({ host = null, scope = null }: any = {}) {
     version: VERSION,
     transport: 'stdio',
     protocolVersion: DEFAULT_PROTOCOL,
-    tools: MCP_TOOLS.map((t: any) => ({ name: t.name, description: t.description })),
+    tools: MCP_TOOLS.map((t) => ({ name: t.name, description: t.description })),
     configExample,
   }
 }
 
-export async function cmdMcp(flags: any, args: any, cwd: any) {
+export async function cmdMcp(flags: CliFlags, args: string[], cwd: string) {
   if (args.length || flags.write || flags.rollback || flags.apply || flags.uninstall || flags.html) {
     die('mcp accepts [--scope project|user] [--host <id>] [--list] [--examples] [--json]', 2)
   }
@@ -423,8 +478,8 @@ export async function cmdMcp(flags: any, args: any, cwd: any) {
     scope = normalizeMcpScope(flags.scope)
     if (!explicitHost) explicitHost = normalizeMcpHost(process.env.NEBIS_HOST)
     if (!scope) scope = normalizeMcpScope(process.env.NEBIS_SCOPE, 'NEBIS_SCOPE')
-  } catch (err: any) {
-    die(err.message, 2)
+  } catch (err) {
+    die((err as Error).message, 2)
   }
   const host = explicitHost ?? DEFAULT_HOST
   const hostConfig = mcpConfigOf(host)
@@ -437,7 +492,7 @@ export async function cmdMcp(flags: any, args: any, cwd: any) {
       zh
         ? `nebis MCP 服务器（${info.version}，传输方式：stdio）`
         : `nebis MCP server (${info.version}, transport: stdio)`,
-      `${zh ? '工具' : 'Tools'}: ` + info.tools.map((t: any) => t.name).join(', '),
+      `${zh ? '工具' : 'Tools'}: ` + info.tools.map((t) => t.name).join(', '),
       '',
       zh ? '客户端配置片段：' : 'Client config snippet:',
       JSON.stringify(info.configExample, null, 2),

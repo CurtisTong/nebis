@@ -3,7 +3,18 @@ import { exposureKey, type ExposureKey } from './exposure-key.js'
 import { classifyTask } from './recall.js'
 import { hostIdDigest as turnDigest } from './record.js'
 import { recordDroppedTurn, withStoreLock } from './store.js'
-import { IncompleteTaskLog, digest, readSession, retainedSince, sessionKey, taskDirectory, taskFile, validHash, validTool } from './task-log.js'
+import {
+  IncompleteTaskLog,
+  digest,
+  readSession,
+  retainedSince,
+  sessionKey,
+  taskDirectory,
+  taskFile,
+  validHash,
+  validTool,
+  type TaskLogRow,
+} from './task-log.js'
 import { appendJsonl } from './util.js'
 import { isHostInjectedRef } from './views.js'
 
@@ -17,6 +28,7 @@ interface TaskBoundary extends ExposureKey {
   ts?: string
   turn?: string | null
   correction?: boolean
+  [key: string]: unknown
 }
 
 interface ObserveInput {
@@ -66,11 +78,12 @@ export function observeTask(scope: string, cwd: string, input: ObserveInput): Ta
       const file = taskFile(dir, scopeKey)
       const history = readSession(file, scopeKey, retainedSince(cwd, now), Infinity)
       const previous = history.at(-1)
-      const retry = turn && history.find((row: TaskBoundary) => row.turn === turn)
+      const retry: TaskLogRow | undefined = turn ? history.find((row) => row.turn === turn) : undefined
       if (retry && explicit && retry.id !== explicit) return null
       if (!retry && previous?.ts !== undefined && previous.ts > ts) return null
       const correction = correctionCategory(text) === 'explicit'
-      const prior = retry || (explicit ? history.find((row: TaskBoundary) => row.id === explicit) : (correction || follows(text)) && previous)
+      const prior: TaskLogRow | undefined =
+        retry || (explicit ? history.find((row) => row.id === explicit) : (correction || follows(text)) ? previous : undefined)
       const id = prior?.id ?? explicit ?? digest(JSON.stringify([scopeKey, 'prompt', ts, turn, previous?.id]))
       const task: TaskBoundary = { ...key, id, type: prior?.type ?? taskType(text), startedAt: prior?.startedAt ?? ts }
       if (!retry) appendJsonl(file, { ...task, ts, turn, correction: Boolean(prior && correction) })

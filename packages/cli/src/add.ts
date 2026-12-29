@@ -8,22 +8,52 @@
  */
 
 import { spawnSync } from 'node:child_process'
+import type { SpawnSyncReturns } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.js'
 import { generateMemorySkill, selectTargets } from './export.js'
+import type { ExportTarget } from './export-links.js'
 import { resolveLocale } from './locale.js'
 import { discoverProjectRoot } from './scope.js'
 import { preflightTeamHostExport } from './skill-admission.js'
 import { appendLedger } from './store.js'
 import { oneLine } from './text.js'
+import type { CliFlags } from './types.js'
 
 const CLI_BIN = path.join(KERNEL_ROOT, 'bin', 'nebis.mjs')
 const MAX_BODY_BYTES = 256 * 1024
 
-function runCli(args: any, { cwd, input }: any = {}) {
+type ReadStdin = (opts?: { idleMs?: number; maxMs?: number; maxBytes?: number | null }) => Promise<string>
+
+interface AddCliJson {
+  written?: { proposals?: string[] }
+  items?: Array<{ target?: string; claim?: string }>
+  error?: string
+  risk?: unknown
+}
+
+interface AddEntry {
+  scope: string
+  kind: string
+  tool: string
+  claim: string
+  confidence: string
+  title?: string
+  when?: string
+  notWhen?: string
+  tags?: string[]
+  aliases?: string[]
+  validUntil?: string
+  target?: string | null
+  body?: string
+  beforeAfter?: { before: string; after: string }
+  verification?: string
+}
+
+function runCli(args: string[], { cwd, input }: { cwd?: string; input?: string } = {}): SpawnSyncReturns<string> {
   return spawnSync(process.execPath, [CLI_BIN, ...args], {
     cwd,
     input: input ?? undefined,
@@ -33,17 +63,17 @@ function runCli(args: any, { cwd, input }: any = {}) {
   })
 }
 
-function parseJson(res: any) {
+function parseJson(res: { stdout?: string | null }): AddCliJson | null {
   const stdout = String(res.stdout ?? '').trim()
   if (!stdout) return null
   try {
-    return JSON.parse(stdout)
+    return JSON.parse(stdout) as AddCliJson
   } catch {
     return null
   }
 }
 
-export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
+export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readStdin: ReadStdin) {
   if (flags.apply || flags.uninstall || flags.rollback || flags.html || flags.all || flags.done || flags.cancel) {
     die('add accepts <claim…> [--kind <slug>] [--when <text>] [--not-when <text>] [--tags a,b] [--valid-until YYYY-MM-DD] [--skill <name> [--file <path>] [--before <text> --after <text>]] [--title <text>] [--draft] [--no-export] [--scope project|user] [--json]', 2)
   }
@@ -51,16 +81,16 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
   const zh = resolveLocale(flags.locale) === 'zh'
   const scope = resolvedScope(flags, cwd)
   const isSkill = typeof flags.skill === 'string' && flags.skill.trim() !== ''
-  const targetSkill = isSkill ? flags.skill.trim() : null
+  const targetSkill = isSkill ? flags.skill!.trim() : null
   const claimText = args.join(' ').trim()
 
   let bodyText = ''
   if (flags.file) {
-    let stat: any
+    let stat: fs.Stats
     try {
       stat = fs.statSync(flags.file)
-    } catch (err: any) {
-      die(`cannot read --file ${flags.file}: ${err.code ?? err.message}`, 2)
+    } catch (err) {
+      die(`cannot read --file ${flags.file}: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`, 2)
     }
     if (stat.size > MAX_BODY_BYTES) die(`--file exceeds ${MAX_BODY_BYTES} bytes`, 2)
     bodyText = fs.readFileSync(flags.file, 'utf8').trim()
@@ -80,7 +110,7 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
   }
   const hasBeforeAfter = Boolean(before && after && before !== after)
 
-  const entry: any = {
+  const entry: AddEntry = {
     scope: isSkill ? 'skill' : 'memory',
     kind: flags.kind ? String(flags.kind).trim() : (isSkill ? 'playbook' : 'rule'),
     tool: flags.tool ? String(flags.tool).trim() : 'cli',
@@ -88,13 +118,14 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
     confidence: 'high',
   }
   if (flags.title && String(flags.title).trim()) entry.title = String(flags.title).trim()
-  const memoryMeta = [
+  const memoryMetaEntries: Array<[string, unknown]> = [
     ['when', flags.when],
     ['notWhen', flags['not-when']],
     ['tags', flags.tags],
     ['aliases', flags.aliases],
     ['validUntil', flags['valid-until']],
-  ].filter(([, val]: any) => val !== undefined)
+  ]
+  const memoryMeta = memoryMetaEntries.filter(([, val]) => val !== undefined)
   if (isSkill && memoryMeta.length > 0) {
     die('--when, --not-when, --tags, --aliases, and --valid-until apply to memory rules, not --skill playbooks', 2)
   }
@@ -102,10 +133,10 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
     if (typeof flags.when === 'string' && flags.when.trim()) entry.when = oneLine(flags.when).trim()
     if (typeof flags['not-when'] === 'string' && flags['not-when'].trim()) entry.notWhen = oneLine(flags['not-when']).trim()
     if (typeof flags.tags === 'string' && flags.tags.trim()) {
-      entry.tags = flags.tags.split(',').map((t: any) => t.trim().toLowerCase()).filter(Boolean)
+      entry.tags = flags.tags.split(',').map((t) => t.trim().toLowerCase()).filter(Boolean)
     }
     if (typeof flags.aliases === 'string' && flags.aliases.trim()) {
-      entry.aliases = flags.aliases.split(/[,，]/).map((a: any) => oneLine(a).trim()).filter(Boolean)
+      entry.aliases = flags.aliases.split(/[,，]/).map((a) => oneLine(a).trim()).filter(Boolean)
     }
     if (typeof flags['valid-until'] === 'string' && flags['valid-until'].trim()) entry.validUntil = flags['valid-until'].trim()
   }
@@ -167,11 +198,11 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
 
   // 3. Export so hosts can read it immediately (unless --no-export)
   let exported = false
-  let exportNote = null
+  let exportNote: string | null = null
   if (!flags['no-export']) {
     const home = os.homedir()
     const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
-    let targets: any[] = []
+    let targets: ExportTarget[] = []
     try {
       targets = selectTargets({}, { cwd: base, home }) ?? []
     } catch {
@@ -194,7 +225,7 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
             cwd: base,
             home,
             source: 'auto-export',
-          } as any)
+          })
           if (preflight.applicable && !preflight.blocking.ok) {
             appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
             exportNote =
@@ -206,8 +237,8 @@ export async function cmdAdd(flags: any, args: any, cwd: any, readStdin: any) {
             if (mem?.written) exported = true
             if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
           }
-        } catch (err: any) {
-          exportNote = err.message
+        } catch (err) {
+          exportNote = (err as Error).message
         }
       }
       if (!exportNote) exportNote = 'no-targets'

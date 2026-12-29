@@ -6,14 +6,37 @@ import { createStore } from './store.js'
 import { CSS } from './styles.js'
 import { Icon, Panel } from './views/panel.js'
 
+interface LocaleSnapshot {
+  active?: unknown
+}
 
+interface LocaleService {
+  register: (ns: string, dictionaries: Record<string, Record<string, string>>) => unknown
+  bind: (ns: string) => (key: string) => string
+  getSnapshot?: () => LocaleSnapshot | null | undefined
+}
+
+interface SlotProps {
+  size?: unknown
+}
+
+interface SlotsService {
+  inject: (name: string, factory: () => unknown) => unknown
+  register: (props: Record<string, unknown>, render: (slotProps: SlotProps) => unknown) => unknown
+}
+
+interface PluginContext {
+  effect: (fn: () => unknown, label: string) => unknown
+  locale: LocaleService
+  slots: SlotsService
+}
 
     const DICTIONARIES = { en: EN, zh: ZH }
 
 export default {
       name: 'nebis',
       inject: ['slots', 'locale'],
-      apply(ctx: any) {
+      apply(ctx: PluginContext) {
         ctx.effect(() => ctx.locale.register(NS, DICTIONARIES), 'nebis: dictionaries')
         const t = ctx.locale.bind(NS)
         // One store for the page: the panel is mounted once, and keeping the last
@@ -53,7 +76,7 @@ export default {
                   label: () => t('tab.label'),
                   locale: NS,
                 },
-                (slotProps: any) => h(Icon, { size: slotProps && typeof slotProps.size === 'number' ? slotProps.size : 16 }),
+                (slotProps: SlotProps) => h(Icon, { size: slotProps && typeof slotProps.size === 'number' ? slotProps.size : 16 }),
               ),
             ),
           'nebis: sidebar entry',

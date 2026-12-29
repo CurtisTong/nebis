@@ -1,19 +1,48 @@
 /**
  * Client-side tab renderers for the offline asset library.
  */
-export function governPreviewLines(base: any, input: any, T: any, locale: any) {
+interface GovernPreviewEntry {
+  id?: string
+  action?: string
+  reason?: string
+  at?: string
+  reasonCodes?: string[]
+}
+
+interface GovernPreviewBase {
+  previous?: Array<GovernPreviewEntry | null>
+  before?: Array<{ id?: string; text?: string }>
+  after?: Array<{ id?: string; text?: string }>
+  risk?: string
+  next?: string
+  reviewToken?: string
+}
+
+interface GovernPreviewInput {
+  id?: string
+  action?: string
+  reason?: string
+}
+
+interface GovernPreviewLabels {
+  beforeLabel: string
+  afterLabel: string
+  governReason: string
+}
+
+export function governPreviewLines(base: GovernPreviewBase, input: GovernPreviewInput, T: GovernPreviewLabels, locale: string) {
   var preview = base || {};
   var request = input || {};
   var zh = locale === 'zh';
-  var lines: any[] = [];
+  var lines: string[] = [];
   if (request.action || request.id || request.reason) {
     lines.push((zh ? '操作：' : 'Action: ') + [request.action || '—', request.id || '—'].join(' · ') +
       (request.reason ? ' · ' + T.governReason + ': ' + request.reason : ''));
   }
   if (Array.isArray(preview.previous)) {
-    preview.previous.forEach(function (previous: any) {
+    preview.previous.forEach(function (previous: GovernPreviewEntry | null) {
       if (previous && typeof previous === 'object') {
-        var details: any[] = [];
+        var details: string[] = [];
         if (previous.action) details.push(previous.action);
         if (previous.reason) details.push(T.governReason + ': ' + previous.reason);
         if (previous.at) details.push(String(previous.at));

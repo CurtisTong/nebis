@@ -24,38 +24,45 @@ import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 
 import { statusTextZh } from './inspect-text.js'
+import type { StatusCounter, StatusPayload, StatusScopeRow, StatusTeamSummary } from './inspect-text.js'
+import type { BatchRecord, BatchSummary, LoadedTeam } from './inspect-shared.js'
+import type { LifecycleOverviewResult } from './lifecycle-flow.js'
+import type { CliFlags } from './types.js'
+import type { ResolvedConfig } from './scope.js'
+import type { CounterState, QueueRecord } from './store.js'
+import type { MemoryRecord } from './store-memory.js'
 
-export function cmdStatus(flags: any, cwd: any) {
+export function cmdStatus(flags: CliFlags, cwd: string): void {
   const config = resolveConfig({ cwd })
-  const scopes = resolutionOrder({ cwd }).map(({ scope, root }: any) => {
+  const scopes: StatusScopeRow[] = resolutionOrder({ cwd }).map(({ scope, root }) => {
     // One read: the counts below all come from the same rows.
-    const unreadable: any[] = []
-    const rows = readMemory(scope, { cwd, onError: (err: any) => unreadable.push(err) })
+    const unreadable: Array<{ file: string; message: string }> = []
+    const rows: MemoryRecord[] = readMemory(scope, { cwd, onError: (err) => unreadable.push(err) })
     // `merged` is the store's own status; `active` is what still applies. The
     // two differ once a claim has a `validUntil`, and a reader asking "how much
     // memory do I have" means the second.
-    const merged = rows.filter((entry: any) => entry && entry.status === 'merged')
+    const merged = rows.filter((entry) => entry && entry.status === 'merged')
     const lifecycle = lifecycleSummary(rows)
-    const active = merged.filter((entry: any) => lifecycleOf(entry) === 'active')
+    const active = merged.filter((entry) => lifecycleOf(entry) === 'active')
     // SPEC-19 unified state projection (additive; storage enums stay unchanged).
     const policyMap = (() => {
       try { return manualPolicies(scope, cwd) }
-      catch { return new Map() }
+      catch { return new Map<string, { action?: string | null }>() }
     })()
     const skillNames = listSkills(scope, { cwd })
     const pendingProposals = listProposals(scope, 'pending', { cwd, onError: () => {} })
-    const pendingLevels: any = { L1: 0, L2: 0, L3: 0, unverified: 0, 'not-applicable': 0 }
+    const pendingLevels: Record<string, number> = { L1: 0, L2: 0, L3: 0, unverified: 0, 'not-applicable': 0 }
     for (const proposal of pendingProposals) {
       const level = projectVerification(verificationStatusOf(proposal)).level
       if (Object.hasOwn(pendingLevels, level)) pendingLevels[level] += 1
     }
     const pendingVerification = { total: pendingProposals.length, byLevel: pendingLevels }
     const knowledgeStates = summarizeKnowledgeStates([
-      ...rows.filter((entry: any) => entry && typeof entry === 'object').map((entry: any) => projectMemoryState(entry, {
+      ...rows.filter((entry) => entry && typeof entry === 'object').map((entry) => projectMemoryState(entry, {
         policyAction: policyMap.get(`memory:${entry.id}@${memoryHash(entry)}`)?.action ?? null,
       })),
-      ...pendingProposals.map((proposal: any) => projectProposalState(proposal, { bucket: 'pending' })),
-      ...skillNames.map((name: any) => {
+      ...pendingProposals.map((proposal) => projectProposalState(proposal, { bucket: 'pending' })),
+      ...skillNames.map((name) => {
         let hash = ''
         try { hash = readSkill(scope, name, { cwd })?.hash?.slice(0, 12) ?? '' } catch { /* unreadable skill */ }
         return projectSkillState({ status: 'active' }, {
@@ -80,7 +87,7 @@ export function cmdStatus(flags: any, cwd: any) {
     // A promoted claim keeps its origins forever, and a repository can be
     // deleted or unmounted after the fact. Counting a path that is no longer
     // there says the store spans more than it can still verify.
-    const missingOrigins = [...projects].filter((root: any) => !fs.existsSync(root))
+    const missingOrigins = [...projects].filter((root) => !fs.existsSync(root))
     return {
       scope,
       root,
@@ -106,18 +113,18 @@ export function cmdStatus(flags: any, cwd: any) {
       memoryUnreadable: unreadable.length,
       memoryProjects: projects.size,
       memoryOriginsMissing: missingOrigins.length,
-      memoryCrossProject: merged.filter((entry: any) => (entry.promotedFrom ?? []).length >= 2).length,
+      memoryCrossProject: merged.filter((entry) => (entry.promotedFrom ?? []).length >= 2).length,
     // The total can only cover what the queue still holds: `gc` prunes it by
     // `QUEUE_RETENTION_DAYS`, and the number used to drop from 6000 to 3000 after
     // a prune with nothing to say so — read as a lifetime total, it just lied.
     ...(() => {
-      const records = readQueueSince(scope, 0, { cwd, onError: () => {} })
-      const oldest = records.reduce((min: any, record: any) => {
-        const when = Date.parse(record?.ts)
+      const records: QueueRecord[] = readQueueSince(scope, 0, { cwd, onError: () => {} })
+      const oldest = records.reduce<number | null>((min, record) => {
+        const when = Date.parse(record?.ts as string)
         return Number.isFinite(when) && (min === null || when < min) ? when : min
       }, null)
-      const newest = records.reduce((max: any, record: any) => {
-        const when = Date.parse(record?.ts)
+      const newest = records.reduce<number | null>((max, record) => {
+        const when = Date.parse(record?.ts as string)
         return Number.isFinite(when) && (max === null || when > max) ? when : max
       }, null)
       // "Nothing recorded" and "everything recorded was dropped" look identical
@@ -125,19 +132,22 @@ export function cmdStatus(flags: any, cwd: any) {
       // loop is losing turns right now, and that difference is the whole point of
       // recording drops in the first place.
       const drops = droppedTurns(scope, { cwd })
-      const newestDrop = drops.reduce((max: any, drop: any) => {
+      const newestDrop = drops.reduce<number | null>((max, drop) => {
         const when = Date.parse(drop?.ts)
         return Number.isFinite(when) && (max === null || when > max) ? when : max
       }, null)
       const usageRows = readUsage(scope, { cwd, onError: () => {} })
       const captureTotal = records.length + drops.length
-      const capturedSessions = new Set(records.map((r: any) => r?.session).filter((s: any) => typeof s === 'string' && s !== ''))
+      const capturedSessions = new Set(records.map((r) => r?.session).filter((s) => typeof s === 'string' && s !== ''))
       const recalledSessions = new Set([
-        ...usageRows.map((u: any) => u?.session),
+        ...usageRows.map((u) => u?.session),
         ...records
-          .filter((r: any) => Array.isArray(r?.artifacts?.skills_used) && r.artifacts.skills_used.length > 0)
-          .map((r: any) => r?.session),
-      ].filter((s: any) => typeof s === 'string' && s !== ''))
+          .filter((r) => {
+            const artifacts = r?.artifacts as { skills_used?: unknown } | null | undefined
+            return Array.isArray(artifacts?.skills_used) && artifacts.skills_used.length > 0
+          })
+          .map((r) => r?.session),
+      ].filter((s) => typeof s === 'string' && s !== ''))
       return {
         channels: {
           capture: {
@@ -157,8 +167,8 @@ export function cmdStatus(flags: any, cwd: any) {
           },
         },
         tokens: {
-          in: records.reduce((sum: any, record: any) => sum + (Number(record?.tokens?.in) || 0), 0),
-          out: records.reduce((sum: any, record: any) => sum + (Number(record?.tokens?.out) || 0), 0),
+          in: records.reduce((sum, record) => sum + (Number(record?.tokens?.in) || 0), 0),
+          out: records.reduce((sum, record) => sum + (Number(record?.tokens?.out) || 0), 0),
           from: oldest === null ? null : new Date(oldest).toISOString(),
           // `retentionDays`, for the same reason as `usage`: this is the queue's
           // retention, and `audit` uses `windowDays` for its own T+N window.
@@ -185,16 +195,16 @@ export function cmdStatus(flags: any, cwd: any) {
   // The counter lives per scope; reading project unconditionally showed 0 for a
   // user-scope install.
   const activeScope = resolvedScope(flags, cwd)
-  const activeRow = scopes.find((row: any) => row.scope === activeScope) ?? null
+  const activeRow = scopes.find((row) => row.scope === activeScope) ?? null
   // `status` stays strict: a corrupt counter is surfaced, not treated as zero.
   // Only `record` — the loop's front door — heals it, because blocking new turns
   // on derived state is worse than restarting the count and saying so.
-  const counter = readCounter(activeScope, { cwd })
-  const counters = {
+  const counter: StatusCounter = readCounter(activeScope, { cwd })
+  const counters: { project: StatusCounter; user: StatusCounter } = {
     project: readCounter('project', { cwd, onError: () => {} }),
     user: readCounter('user', { cwd, onError: () => {} }),
   }
-  const batch = readBatch(activeScope, { cwd })
+  const batch: BatchRecord | null = readBatch(activeScope, { cwd })
   // Whether the *scheduled* `nebis reflect` would open a batch even though the
   // counter has not reached `N_TASKS`.
   const learnableInWindow = (() => {
@@ -203,7 +213,7 @@ export function cmdStatus(flags: any, cwd: any) {
     return readQueueSince(activeScope, since, { cwd, onError: () => {} }).filter(isLearnable).length
   })()
   const reflectWouldOpen = !batch && learnableInWindow > 0
-  const lifecycle: any = buildLifecycleOverview({
+  const lifecycle: LifecycleOverviewResult = buildLifecycleOverview({
     scope: activeScope,
     batch,
     learnableInWindow,
@@ -214,13 +224,13 @@ export function cmdStatus(flags: any, cwd: any) {
     dropped: activeRow?.drops?.count ?? 0,
     activeMemory: activeRow?.memory ?? 0,
     skills: activeRow?.skills ?? 0,
-  } as any)
+  })
   // The team level is a read-only external source, but "is it there and is it
   // healthy" belongs in the one command people run to see the state of the
   // loop: a store can be perfectly healthy while the skills it exports are
   // missing a level.
-  const team = loadTeam({ cwd, config })
-  const payload = {
+  const team: LoadedTeam = loadTeam({ cwd, config })
+  const payload: StatusPayload = {
     version: VERSION,
     scopes,
     activeScope,
@@ -256,7 +266,7 @@ export function cmdStatus(flags: any, cwd: any) {
     chineseText(flags) ? statusTextZh(payload, activeRow) : [
       `nebis ${VERSION}`,
       '',
-      ...scopes.map((s: any) => {
+      ...scopes.map((s) => {
         // History rows are not pruned — `rollbackMemoryProposal` restores
         // superseded and retired entries from this same file — so the file
         // grows with every amend. Say so rather than showing only the live
@@ -286,7 +296,7 @@ export function cmdStatus(flags: any, cwd: any) {
       ...(team.configured
         ? [
             team.usable
-              ? `team: ${oneLine(team.manifest.name)}${team.manifest.version ? ` ${oneLine(team.manifest.version)}` : ''} — ${team.skills.length} skill(s), read-only`
+              ? `team: ${oneLine(team.manifest!.name)}${team.manifest!.version ? ` ${oneLine(team.manifest!.version)}` : ''} — ${team.skills.length} skill(s), read-only`
               : `team: configured but unusable (${team.problems.length} problem(s)) — run nebis doctor`,
           ]
         : []),
@@ -320,14 +330,14 @@ export function cmdStatus(flags: any, cwd: any) {
               : `drops: ${activeRow!.drops.count} in the last 7 days, the newest ${activeRow!.drops.last ?? 'unknown'} — recorded turns after that, so the loop recovered`,
           ]
         : []),
-      ...lifecycle.nextActions.map((item: any) => `next: ${item.stage} — ${item.command}`),
-      ...payload.scopes.some((entry: any) => entry.memoryUnreadable > 0)
+      ...lifecycle.nextActions.map((item) => `next: ${item.stage} — ${item.command}`),
+      ...payload.scopes.some((entry) => entry.memoryUnreadable > 0)
         ? [
             '',
             'WARNING — memory.jsonl has unreadable rows; counts above are partial:',
             ...payload.scopes
-              .filter((entry: any) => entry.memoryUnreadable > 0)
-              .map((entry: any) => `  ${entry.scope}: ${entry.root}/memory.jsonl`),
+              .filter((entry) => entry.memoryUnreadable > 0)
+              .map((entry) => `  ${entry.scope}: ${entry.root}/memory.jsonl`),
           ]
         : [],
       ...(payload.configWarnings.length > 0
@@ -335,7 +345,7 @@ export function cmdStatus(flags: any, cwd: any) {
             '',
             'WARNING — config values that will be ignored (the default is used instead):',
             ...payload.configWarnings.map(
-              (item: any) => `  ${item.key} = ${JSON.stringify(item.value)} in ${oneLine(item.file)} (${oneLine(item.problem)})`,
+              (item) => `  ${item.key} = ${JSON.stringify(item.value)} in ${oneLine(item.file)} (${oneLine(item.problem)})`,
             ),
           ]
         : []),
@@ -343,7 +353,7 @@ export function cmdStatus(flags: any, cwd: any) {
         ? [
             '',
             'WARNING — config file(s) that do not parse, using defaults instead:',
-            ...payload.configErrors.map((item: any) => `  ${oneLine(item.file)}` ),
+            ...payload.configErrors.map((item) => `  ${oneLine(item.file)}` ),
           ]
         : []),
     ].join('\n'),

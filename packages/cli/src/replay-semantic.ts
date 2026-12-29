@@ -10,6 +10,7 @@
  * Pure offline logic — no network, no LLM calls, ReDoS-guarded regex parsing.
  */
 import { ReplayError } from './replay-error.js'
+import type { ReplayScoreSpec } from './replay-contract.js'
 
 const MAX_PATTERNS = 20
 const MAX_PATTERN_LEN = 200
@@ -18,7 +19,12 @@ const MAX_JSON_FIELDS = 30
 const NESTED_QUANTIFIER_RE = /\([^()]*[+*][^()]*\)[+*{]|\([^()]*\{[0-9,]+\}[^()]*\)[+*{]/
 const REGEX_LITERAL_RE = /^\/(.+)\/([gimsuy]*)$/
 
-function compileMatcher(spec: any, label: any) {
+interface Matcher {
+  raw: string
+  test: (text: string) => boolean
+}
+
+function compileMatcher(spec: unknown, label: string): Matcher {
   if (typeof spec !== 'string' || spec.trim() === '') {
     throw new ReplayError(`${label} entries must be non-empty strings`)
   }
@@ -33,29 +39,31 @@ function compileMatcher(spec: any, label: any) {
     }
     try {
       const re = new RegExp(body, flags.replaceAll('g', ''))
-      return { raw: spec, test: (text: any) => re.test(text) }
-    } catch (err: any) {
-      throw new ReplayError(`${label} has invalid regex ${JSON.stringify(spec)}: ${err.message}`)
+      return { raw: spec, test: (text) => re.test(text) }
+    } catch (err) {
+      const failure = err as Error
+      throw new ReplayError(`${label} has invalid regex ${JSON.stringify(spec)}: ${failure.message}`)
     }
   }
   const needle = spec.toLowerCase()
-  return { raw: spec, test: (text: any) => text.toLowerCase().includes(needle) }
+  return { raw: spec, test: (text) => text.toLowerCase().includes(needle) }
 }
 
-function validatePatternList(list: any, label: any) {
+function validatePatternList(list: unknown, label: string): Matcher[] {
   if (list === undefined) return []
   if (!Array.isArray(list)) throw new ReplayError(`${label} must be an array of strings`)
   if (list.length > MAX_PATTERNS) throw new ReplayError(`${label} supports at most ${MAX_PATTERNS} patterns`)
-  return list.map((item: any) => compileMatcher(item, label))
+  return list.map((item) => compileMatcher(item, label))
 }
 
-function validateJsonFieldSpec(key: any, expected: any) {
+function validateJsonFieldSpec(key: unknown, expected: unknown): void {
   if (!key || typeof key !== 'string' || !/^[A-Za-z0-9_.-]+$/.test(key) || key.includes('..')) {
     throw new ReplayError(`score.json_fields has invalid field path: ${JSON.stringify(key)}`)
   }
   if (expected !== null && typeof expected === 'object' && !Array.isArray(expected)) {
+    const spec = expected as Record<string, unknown>
     const allowed = new Set(['eq', 'oneOf', 'min', 'max', 'type', 'contains', 'exists'])
-    const keys = Object.keys(expected)
+    const keys = Object.keys(spec)
     if (keys.length === 0) {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}] assertion object must not be empty`)
     }
@@ -64,44 +72,45 @@ function validateJsonFieldSpec(key: any, expected: any) {
         throw new ReplayError(`score.json_fields[${JSON.stringify(key)}] has unknown operator: ${k}`)
       }
     }
-    if (expected.oneOf !== undefined && !Array.isArray(expected.oneOf)) {
+    if (spec.oneOf !== undefined && !Array.isArray(spec.oneOf)) {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].oneOf must be an array`)
     }
-    if (expected.min !== undefined && (typeof expected.min !== 'number' || !Number.isFinite(expected.min))) {
+    if (spec.min !== undefined && (typeof spec.min !== 'number' || !Number.isFinite(spec.min))) {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].min must be a finite number`)
     }
-    if (expected.max !== undefined && (typeof expected.max !== 'number' || !Number.isFinite(expected.max))) {
+    if (spec.max !== undefined && (typeof spec.max !== 'number' || !Number.isFinite(spec.max))) {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].max must be a finite number`)
     }
-    if (expected.type !== undefined && !['string', 'number', 'boolean', 'object', 'array', 'null'].includes(expected.type)) {
+    if (spec.type !== undefined && (typeof spec.type !== 'string' || !['string', 'number', 'boolean', 'object', 'array', 'null'].includes(spec.type))) {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].type is invalid`)
     }
-    if (expected.contains !== undefined && typeof expected.contains !== 'string') {
+    if (spec.contains !== undefined && typeof spec.contains !== 'string') {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].contains must be a string`)
     }
-    if (expected.exists !== undefined && typeof expected.exists !== 'boolean') {
+    if (spec.exists !== undefined && typeof spec.exists !== 'boolean') {
       throw new ReplayError(`score.json_fields[${JSON.stringify(key)}].exists must be boolean`)
     }
   }
 }
 
-export function validateSemanticScore(score: any) {
+export function validateSemanticScore(score: unknown): { mode: string; totalAssertions: number } {
   if (!score || typeof score !== 'object' || Array.isArray(score)) {
     throw new ReplayError('semantic score must be an object')
   }
-  const mode = score.mode ?? 'binary'
+  const spec = score as ReplayScoreSpec
+  const mode = spec.mode ?? 'binary'
   if (mode !== 'binary' && mode !== 'ratio') {
     throw new ReplayError(`score.mode must be "binary" or "ratio", got ${JSON.stringify(mode)}`)
   }
-  const mustMatch = validatePatternList(score.must_match, 'score.must_match')
-  const mustNotMatch = validatePatternList(score.must_not_match, 'score.must_not_match')
+  const mustMatch = validatePatternList(spec.must_match, 'score.must_match')
+  const mustNotMatch = validatePatternList(spec.must_not_match, 'score.must_not_match')
 
   let jsonFieldCount = 0
-  if (score.json_fields !== undefined) {
-    if (!score.json_fields || typeof score.json_fields !== 'object' || Array.isArray(score.json_fields)) {
+  if (spec.json_fields !== undefined) {
+    if (!spec.json_fields || typeof spec.json_fields !== 'object' || Array.isArray(spec.json_fields)) {
       throw new ReplayError('score.json_fields must be a plain object')
     }
-    const entries = Object.entries(score.json_fields)
+    const entries = Object.entries(spec.json_fields)
     if (entries.length > MAX_JSON_FIELDS) {
       throw new ReplayError(`score.json_fields supports at most ${MAX_JSON_FIELDS} fields`)
     }
@@ -110,17 +119,17 @@ export function validateSemanticScore(score: any) {
   }
 
   let lengthChecks = 0
-  if (score.min_length !== undefined) {
-    if (!Number.isInteger(score.min_length) || score.min_length < 0) {
+  if (spec.min_length !== undefined) {
+    if (typeof spec.min_length !== 'number' || !Number.isInteger(spec.min_length) || spec.min_length < 0) {
       throw new ReplayError('score.min_length must be a non-negative integer')
     }
     lengthChecks += 1
   }
-  if (score.max_length !== undefined) {
-    if (!Number.isInteger(score.max_length) || score.max_length < 1) {
+  if (spec.max_length !== undefined) {
+    if (typeof spec.max_length !== 'number' || !Number.isInteger(spec.max_length) || spec.max_length < 1) {
       throw new ReplayError('score.max_length must be a positive integer')
     }
-    if (score.min_length !== undefined && score.max_length < score.min_length) {
+    if (typeof spec.min_length === 'number' && spec.max_length < spec.min_length) {
       throw new ReplayError('score.max_length must be >= score.min_length')
     }
     lengthChecks += 1
@@ -135,24 +144,24 @@ export function validateSemanticScore(score: any) {
   return { mode, totalAssertions }
 }
 
-function resolveDotPath(obj: any, dotPath: any) {
+function resolveDotPath(obj: unknown, dotPath: string): { found: boolean; value: unknown } {
   let cur = obj
   for (const seg of dotPath.split('.')) {
     if (cur === null || cur === undefined || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, seg)) {
       return { found: false, value: undefined }
     }
-    cur = cur[seg]
+    cur = (cur as Record<string, unknown>)[seg]
   }
   return { found: true, value: cur }
 }
 
-function parseStdoutJson(stdout: any) {
+function parseStdoutJson(stdout: unknown): { ok: boolean; value: unknown } {
   const trimmed = String(stdout ?? '').trim()
   if (!trimmed) return { ok: false, value: null }
   try {
     return { ok: true, value: JSON.parse(trimmed) }
   } catch {
-    const lastLine = trimmed.split('\n').filter((line: any) => line.trim() !== '').pop()
+    const lastLine = trimmed.split('\n').filter((line) => line.trim() !== '').pop()
     if (!lastLine) return { ok: false, value: null }
     try {
       return { ok: true, value: JSON.parse(lastLine) }
@@ -162,42 +171,43 @@ function parseStdoutJson(stdout: any) {
   }
 }
 
-function actualTypeOf(value: any) {
+function actualTypeOf(value: unknown): string {
   if (value === null) return 'null'
   if (Array.isArray(value)) return 'array'
   return typeof value
 }
 
-function checkJsonField(obj: any, dotPath: any, expected: any) {
+function checkJsonField(obj: unknown, dotPath: string, expected: unknown): string | null {
   const { found, value } = resolveDotPath(obj, dotPath)
   if (expected !== null && typeof expected === 'object' && !Array.isArray(expected)) {
-    if (expected.exists !== undefined) {
-      if (found !== expected.exists) {
-        return `json_fields[${dotPath}]: expected exists=${expected.exists}, got ${found}`
+    const spec = expected as Record<string, unknown>
+    if (spec.exists !== undefined) {
+      if (found !== spec.exists) {
+        return `json_fields[${dotPath}]: expected exists=${spec.exists}, got ${found}`
       }
-      if (!expected.exists) return null
+      if (!spec.exists) return null
     }
     if (!found) return `json_fields[${dotPath}]: missing`
-    if (expected.type !== undefined && actualTypeOf(value) !== expected.type) {
-      return `json_fields[${dotPath}]: expected type ${expected.type}, got ${actualTypeOf(value)}`
+    if (spec.type !== undefined && actualTypeOf(value) !== spec.type) {
+      return `json_fields[${dotPath}]: expected type ${spec.type}, got ${actualTypeOf(value)}`
     }
-    if (expected.eq !== undefined && JSON.stringify(value) !== JSON.stringify(expected.eq)) {
-      return `json_fields[${dotPath}]: expected ${JSON.stringify(expected.eq)}, got ${JSON.stringify(value)}`
+    if (spec.eq !== undefined && JSON.stringify(value) !== JSON.stringify(spec.eq)) {
+      return `json_fields[${dotPath}]: expected ${JSON.stringify(spec.eq)}, got ${JSON.stringify(value)}`
     }
-    if (expected.oneOf !== undefined && !expected.oneOf.some((v: any) => JSON.stringify(v) === JSON.stringify(value))) {
-      return `json_fields[${dotPath}]: value ${JSON.stringify(value)} not in ${JSON.stringify(expected.oneOf)}`
+    if (spec.oneOf !== undefined && !(spec.oneOf as unknown[]).some((v) => JSON.stringify(v) === JSON.stringify(value))) {
+      return `json_fields[${dotPath}]: value ${JSON.stringify(value)} not in ${JSON.stringify(spec.oneOf)}`
     }
-    if (expected.min !== undefined && (typeof value !== 'number' || value < expected.min)) {
-      return `json_fields[${dotPath}]: expected >= ${expected.min}, got ${JSON.stringify(value)}`
+    if (spec.min !== undefined && (typeof value !== 'number' || value < (spec.min as number))) {
+      return `json_fields[${dotPath}]: expected >= ${spec.min}, got ${JSON.stringify(value)}`
     }
-    if (expected.max !== undefined && (typeof value !== 'number' || value > expected.max)) {
-      return `json_fields[${dotPath}]: expected <= ${expected.max}, got ${JSON.stringify(value)}`
+    if (spec.max !== undefined && (typeof value !== 'number' || value > (spec.max as number))) {
+      return `json_fields[${dotPath}]: expected <= ${spec.max}, got ${JSON.stringify(value)}`
     }
-    if (expected.contains !== undefined) {
+    if (spec.contains !== undefined) {
       const ok =
-        (typeof value === 'string' && value.toLowerCase().includes(expected.contains.toLowerCase())) ||
-        (Array.isArray(value) && value.some((item: any) => String(item).toLowerCase().includes(expected.contains.toLowerCase())))
-      if (!ok) return `json_fields[${dotPath}]: expected to contain ${JSON.stringify(expected.contains)}`
+        (typeof value === 'string' && value.toLowerCase().includes((spec.contains as string).toLowerCase())) ||
+        (Array.isArray(value) && value.some((item) => String(item).toLowerCase().includes((spec.contains as string).toLowerCase())))
+      if (!ok) return `json_fields[${dotPath}]: expected to contain ${JSON.stringify(spec.contains)}`
     }
     return null
   }
@@ -211,39 +221,44 @@ function checkJsonField(obj: any, dotPath: any, expected: any) {
 /**
  * Evaluate a replay run's stdout against a validated semantic score specification.
  */
-export function evaluateSemanticScore(stdout: any, scoreSpec: any) {
+export function evaluateSemanticScore(
+  stdout: unknown,
+  scoreSpec: unknown,
+): { score: number; parseError: boolean; semantic: { mode: string; passed: number; total: number; failures: string[] } } {
   const text = String(stdout ?? '')
   const trimmed = text.trim()
-  const mode = scoreSpec.mode ?? 'binary'
-  const failures: any[] = []
+  const spec = scoreSpec as ReplayScoreSpec
+  const mode = spec.mode ?? 'binary'
+  const failures: string[] = []
   let total = 0
   let passed = 0
 
-  if (scoreSpec.min_length !== undefined) {
+  if (spec.min_length !== undefined) {
     total += 1
-    if (trimmed.length >= scoreSpec.min_length) passed += 1
-    else failures.push(`min_length: got ${trimmed.length}, expected >= ${scoreSpec.min_length}`)
+    if (trimmed.length >= (spec.min_length as number)) passed += 1
+    else failures.push(`min_length: got ${trimmed.length}, expected >= ${spec.min_length}`)
   }
-  if (scoreSpec.max_length !== undefined) {
+  if (spec.max_length !== undefined) {
     total += 1
-    if (trimmed.length <= scoreSpec.max_length) passed += 1
-    else failures.push(`max_length: got ${trimmed.length}, expected <= ${scoreSpec.max_length}`)
+    if (trimmed.length <= (spec.max_length as number)) passed += 1
+    else failures.push(`max_length: got ${trimmed.length}, expected <= ${spec.max_length}`)
   }
 
-  for (const matcher of validatePatternList(scoreSpec.must_match, 'score.must_match')) {
+  for (const matcher of validatePatternList(spec.must_match, 'score.must_match')) {
     total += 1
     if (matcher.test(text)) passed += 1
     else failures.push(`must_match missed: ${matcher.raw}`)
   }
-  for (const matcher of validatePatternList(scoreSpec.must_not_match, 'score.must_not_match')) {
+  for (const matcher of validatePatternList(spec.must_not_match, 'score.must_not_match')) {
     total += 1
     if (!matcher.test(text)) passed += 1
     else failures.push(`must_not_match hit: ${matcher.raw}`)
   }
 
   let parseError = false
-  if (scoreSpec.json_fields && Object.keys(scoreSpec.json_fields).length > 0) {
-    const entries = Object.entries(scoreSpec.json_fields)
+  const jsonFields = spec.json_fields as Record<string, unknown> | undefined
+  if (jsonFields && Object.keys(jsonFields).length > 0) {
+    const entries = Object.entries(jsonFields)
     const parsed = parseStdoutJson(text)
     if (!parsed.ok || parsed.value === null || typeof parsed.value !== 'object') {
       parseError = true

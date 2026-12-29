@@ -34,9 +34,14 @@ import { PROPOSAL_ID } from './validate.js'
 import { observedSessions, proposalElsewhere } from './views.js'
 import { observedSessionSet } from './observed.js'
 import { teamForConfig } from './team.js'
+import type { ResolvedConfig } from './scope.js'
+import type { UsageRecord } from './store-memory.js'
+import type { CliFlags } from './types.js'
 
 import { formatTrace } from './trace-format.js'
 export { formatTrace } from './trace-format.js'
+import type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceDocument } from './trace-format.js'
+export type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceDocument } from './trace-format.js'
 
 export const TRACE_FORMAT = 'nebis.trace'
 export const TRACE_FORMAT_VERSION = 1
@@ -44,7 +49,121 @@ export const TRACE_FORMAT_VERSION = 1
 const BUCKETS = ['pending', 'merged', 'rejected', 'rolled_back']
 const DAY_MS = 24 * 60 * 60 * 1000
 
-function days(value: any, fallback: any) {
+type TraceConfig = Partial<ResolvedConfig>
+
+interface ReadSkillResult {
+  name: string
+  file: string
+  text: string
+  hash: string
+}
+
+interface TeamSkillEntry {
+  name: string
+  hash: string
+  file: string
+  text?: string
+  [key: string]: unknown
+}
+
+interface LoadedTeam {
+  skills: TeamSkillEntry[]
+  root?: string | null
+  problems?: unknown[]
+  [key: string]: unknown
+}
+
+interface TraceProposalInput {
+  id?: string
+  ts?: string
+  scope?: string
+  action?: string
+  target?: string
+  claim?: string
+  kind?: string
+  confidence?: number
+  risk?: string
+  status?: string
+  escalate?: unknown[]
+  forced?: boolean
+  overrode?: unknown[]
+  appliedAt?: string
+  rejectedAt?: string
+  rolledBackAt?: string
+  reason?: string
+  beforeHash?: string
+  afterHash?: string
+  memoryId?: string
+  evidence?: unknown
+  replay?: { runId?: string } | null
+  reasonCode?: string
+  reasonSource?: string
+  [key: string]: unknown
+}
+
+interface TraceEvidenceInput {
+  session?: string
+  step?: number
+  signal?: string
+  [key: string]: unknown
+}
+
+interface TraceLedgerRow {
+  id?: string
+  ts?: unknown
+  event?: unknown
+  reason?: unknown
+  risk?: unknown
+  skill?: unknown
+  after?: unknown
+  [key: string]: unknown
+}
+
+interface TraceQueueSignal {
+  type?: string | null
+  name?: string | null
+  count?: number
+  refs?: unknown
+  [key: string]: unknown
+}
+
+interface TraceQueueRow {
+  ts?: string | null
+  tool?: string | null
+  outcome?: string | null
+  source?: string | null
+  session?: string
+  signals?: TraceQueueSignal[]
+  [key: string]: unknown
+}
+
+interface TraceBatchRecord {
+  id?: string
+  created?: string | null
+  closedAt?: string | null
+  closeReason?: string | null
+  produced?: number
+  records?: unknown
+  [key: string]: unknown
+}
+
+interface SkillWriteRecord {
+  before?: unknown
+  after?: unknown
+  [key: string]: unknown
+}
+
+
+export interface BuildTraceOptions {
+  cwd?: string
+  home?: string
+  kind?: TraceKind | null
+  config?: TraceConfig
+  now?: number
+  locale?: string
+}
+
+function days(value: unknown, fallback: number): number {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? number : fallback
 }
@@ -59,16 +178,16 @@ function days(value: any, fallback: any) {
  * happened to this id" has nothing to do with whether the *target* is legal, so
  * the read degrades to "no live body" and the rest of the chain is still shown.
  */
-function safeReadSkill(scope: any, name: any, cwd: any) {
+function safeReadSkill(scope: string, name: unknown, cwd: string): ReadSkillResult | null {
   if (typeof name !== 'string' || name === '') return null
   try {
-    return readSkill(scope, name, { cwd })
+    return readSkill(scope, name, { cwd }) as ReadSkillResult | null
   } catch {
     return null
   }
 }
 
-function mtimeOf(file: any) {
+function mtimeOf(file: string): string | null {
   try {
     return new Date(fs.statSync(file).mtimeMs).toISOString()
   } catch {
@@ -83,14 +202,14 @@ function mtimeOf(file: any) {
  * happened to this id", because the answer is a property of the id. It reports
  * which store it found instead, so the reader knows which queue to look in.
  */
-function locateProposal(id: any, scope: any, cwd: any) {
-  for (const current of [scope, ...['project', 'user'].filter((other: any) => other !== scope)]) {
+function locateProposal(id: string, scope: string, cwd: string) {
+  for (const current of [scope, ...['project', 'user'].filter((other) => other !== scope)]) {
     for (const bucket of BUCKETS) {
-      let rows: any[] = []
+      let rows: TraceProposalInput[] = []
       // A store that does not exist yet throws nothing here: `listProposals`
       // treats a missing directory as an empty bucket.
-      rows = listProposals(current, bucket, { cwd })
-      const found = rows.find((proposal: any) => proposal?.id === id)
+      rows = listProposals(current, bucket, { cwd }) as TraceProposalInput[]
+      const found = rows.find((proposal) => proposal?.id === id)
       if (found) return { scope: current, bucket, proposal: found }
     }
   }
@@ -98,11 +217,11 @@ function locateProposal(id: any, scope: any, cwd: any) {
 }
 
 /** The ledger lines about one id, oldest first. The ledger is never pruned. */
-function ledgerFor(scope: any, cwd: any, match: any) {
+function ledgerFor(scope: string, cwd: string, match: (entry: TraceLedgerRow) => boolean) {
   const file = layout(scope, { cwd }).ledger
-  let rows: any[] = []
+  let rows: TraceLedgerRow[] = []
   try {
-    rows = readJsonl(file)
+    rows = readJsonl<TraceLedgerRow>(file)
   } catch {
     return { file, rows: [], unreadable: true }
   }
@@ -119,10 +238,15 @@ function ledgerFor(scope: any, cwd: any, match: any) {
  * record — which is not the same as "never happened", and not the same as
  * "observed".
  */
-function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DEFAULT_LOCALE }: any) {
+function traceProposal(
+  id: string,
+  scope: string,
+  cwd: string,
+  { config, now, locale = DEFAULT_LOCALE }: { config: TraceConfig; now: number; locale?: string },
+): TraceProposalFoundBody | TraceProposalMissingBody {
   const found = locateProposal(id, scope, cwd)
-  const gaps: any[] = []
-  const warnings: any[] = []
+  const gaps: string[] = []
+  const warnings: string[] = []
   if (!found) {
     const elsewhere = proposalElsewhere(id, scope, cwd)
     return {
@@ -142,30 +266,30 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
   const storeScope = found.scope
   const observed = observedSessions(storeScope, cwd)
   const observedSet = observedSessionSet(observed)
-  const evidence = (Array.isArray(proposal.evidence) ? proposal.evidence : []).map((entry: any) => {
+  const evidence: TraceEvidenceEntry[] = (Array.isArray(proposal.evidence) ? proposal.evidence : []).map((entry: TraceEvidenceInput) => {
     const session = typeof entry?.session === 'string' ? entry.session : null
     const signal = typeof entry?.signal === 'string' ? entry.signal : null
     const produced = session === null ? null : observed.observedSignals?.[session] ?? null
-    const sources = session === null ? null : observed.observedSources?.[session]?.[signal] ?? null
+    const sources = session === null ? null : observed.observedSources?.[session]?.[signal as string] ?? null
     return {
       session,
-      step: Number.isFinite(entry?.step) ? entry.step : null,
+      step: typeof entry?.step === 'number' && Number.isFinite(entry.step) ? entry.step : null,
       signal,
       // true: the queue holds this session. false: it does not. null: no session
       // was named, so there is nothing to check.
       observed: session === null ? null : observedSet.has(session),
-      producedSignal: Array.isArray(produced) ? produced.includes(signal) : null,
+      producedSignal: Array.isArray(produced) ? signal !== null && produced.includes(signal) : null,
       sources,
     }
   })
 
-  const ledger = ledgerFor(storeScope, cwd, (entry: any) => entry?.id === id)
+  const ledger = ledgerFor(storeScope, cwd, (entry) => entry?.id === id)
   if (ledger.unreadable) warnings.push(`${oneLine(ledger.file)} could not be read; the history below is incomplete`)
-  const history = ledger.rows.map((entry: any) => ({
-    ts: entry.ts ?? null,
-    event: entry.event ?? null,
-    reason: entry.reason ?? null,
-    risk: entry.risk ?? null,
+  const history = ledger.rows.map((entry) => ({
+    ts: (entry.ts as string | null | undefined) ?? null,
+    event: (entry.event as string | null | undefined) ?? null,
+    reason: (entry.reason as string | null | undefined) ?? null,
+    risk: (entry.risk as string | null | undefined) ?? null,
   }))
   if (history.length === 0 && !ledger.unreadable) {
     // Proposals written before the ledger recorded them are the only case: the
@@ -176,18 +300,19 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
 
   // What it became. A memory proposal names a row; a skill proposal names a body
   // hash, and the write is looked up by reason `proposal:<id>`.
-  let merge = null
+  let merge: TraceMerge | null = null
   if (typeof proposal.memoryId === 'string' && proposal.memoryId !== '') {
-    let rows: any[] = []
+    const memoryId = proposal.memoryId
+    let rows: ReturnType<typeof readMemory> = []
     try {
-      rows = readMemory(storeScope, { cwd, onError: (err: any) => warnings.push(`${oneLine(err.file)} could not be read`) })
+      rows = readMemory(storeScope, { cwd, onError: (err) => warnings.push(`${oneLine(err.file)} could not be read`) })
     } catch {
       warnings.push('memory.jsonl could not be read; the merged row is not shown')
     }
-    const entry = rows.find((row: any) => row?.id === proposal.memoryId) ?? null
+    const entry = rows.find((row) => row?.id === memoryId) ?? null
     merge = {
       kind: 'memory',
-      id: proposal.memoryId,
+      id: memoryId,
       present: entry !== null,
       status: entry?.status ?? null,
       lifecycle: entry === null ? null : lifecycleOf(entry),
@@ -197,9 +322,9 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
       validUntil: entry?.validUntil ?? null,
       supersedes: entry?.supersedes ?? null,
     }
-    if (entry === null) gaps.push(`memory row ${proposal.memoryId} is not in memory.jsonl`)
+    if (entry === null) gaps.push(`memory row ${memoryId} is not in memory.jsonl`)
   } else if (proposal.scope === 'skill') {
-    const write = findSkillWrite(storeScope, id, { cwd })
+    const write = findSkillWrite(storeScope, id, { cwd }) as SkillWriteRecord | null
     const live = safeReadSkill(storeScope, proposal.target, cwd)
     merge = {
       kind: 'skill',
@@ -213,10 +338,10 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
   }
 
   // Whether anyone opened it: `usage proposal <id>` is the record the audit reads.
-  let reads: any = { count: 0, last: null }
-  let usageRows: any[] = []
+  let reads: TraceReads = { count: 0, last: null }
+  let usageRows: UsageRecord[] = []
   try {
-    usageRows = readUsage(storeScope, { cwd, onError: (err: any) => warnings.push(`${oneLine(err.file)} could not be read`) })
+    usageRows = readUsage(storeScope, { cwd, onError: (err) => warnings.push(`${oneLine(err.file)} could not be read`) })
   } catch {
     warnings.push('usage.jsonl could not be read; reads are not shown')
   }
@@ -234,7 +359,7 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
     batches: days(config.BATCH_RETENTION_DAYS, 90),
     versions: Number.isFinite(Number(config.VERSION_RETENTION)) ? Number(config.VERSION_RETENTION) : 50,
   }
-  if (evidence.some((entry: any) => entry.observed === false)) {
+  if (evidence.some((entry) => entry.observed === false)) {
     gaps.push(
       `a cited session is not in the retained queue (QUEUE_RETENTION_DAYS ${retention.queue}d): ` +
         'the kernel cannot vouch for it either way',
@@ -304,21 +429,21 @@ function traceProposal(id: any, scope: any, cwd: any, { config, now, locale = DE
  * from the name fence, so "is this a skill at all" must not be asked by letting
  * the exception escape: the caller is probing.
  */
-function skillInScopes(name: any, _scope: any, cwd: any, config: any = {}) {
-  const found: any[] = []
+function skillInScopes(name: string, _scope: string, cwd: string, config: TraceConfig = {}): ScopedSkill[] {
+  const found: ScopedSkill[] = []
   // `team` is a read-only source in the same resolution order export uses
   // (project > team > user > builtin). Leaving it out made a skill the agent
   // really loads look unknown to `trace`.
-  let team = null
+  let team: LoadedTeam | null = null
   for (const current of ['project', 'team', 'user', 'builtin']) {
-    let skill = null
+    let skill: { hash: string; file: string } | null = null
     try {
       if (current === 'team') {
-        team ??= teamForConfig(config, { cwd })
-        const entry = team.skills.find((row: any) => row.name === name)
+        team ??= teamForConfig(config, { cwd }) as LoadedTeam
+        const entry = team.skills.find((row) => row.name === name)
         if (entry) skill = { hash: entry.hash, file: entry.file }
       } else {
-        skill = readSkill(current, name, { cwd })
+        skill = readSkill(current, name, { cwd }) as ReadSkillResult | null
       }
     } catch {
       return []
@@ -336,14 +461,14 @@ function skillInScopes(name: any, _scope: any, cwd: any, config: any = {}) {
  * `reason` — and the shadowing part is the fact that decides whether the rule is
  * loaded at all.
  */
-function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
-  const gaps: any[] = []
-  const warnings: any[] = []
+function traceSkill(name: string, scope: string, cwd: string, { config }: { config: TraceConfig }): TraceSkillFoundBody | TraceSkillMissingBody {
+  const gaps: string[] = []
+  const warnings: string[] = []
   const scopes = skillInScopes(name, scope, cwd, config)
   if (scopes.length === 0) {
-    const known = [
-      ...['project', 'user', 'builtin'].flatMap((current: any) => listSkills(current, { cwd })),
-      ...teamForConfig(config, { cwd }).skills.map((row: any) => row.name),
+    const known: string[] = [
+      ...['project', 'user', 'builtin'].flatMap((current) => listSkills(current, { cwd }) as string[]),
+      ...(teamForConfig(config, { cwd }) as LoadedTeam).skills.map((row) => row.name),
     ]
     return {
       found: false,
@@ -359,28 +484,31 @@ function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
   const live = scopes[0]
   const inherited = scopes.slice(1)
 
-  let versions: any[] = []
-  let proposals: any[] = []
-  let reads: any = { count: 0, last: null, inWindow: 0 }
+  let versions: TraceVersion[] = []
+  let proposals: TraceSkillProposal[] = []
+  let reads: { count: number; last: string | null; inWindow: number } = { count: 0, last: null, inWindow: 0 }
   const fromTeam = live.scope === 'team'
   if (fromTeam) {
     gaps.push('the team source is read-only: no local versions, proposals or reads are stored for it')
   } else {
-    let ledgerRows: any[] = []
-    const ledger = ledgerFor(live.scope, cwd, (entry: any) => entry?.event === 'skill:write' && entry?.skill === name)
+    let ledgerRows: TraceLedgerRow[] = []
+    const ledger = ledgerFor(live.scope, cwd, (entry) => entry?.event === 'skill:write' && entry?.skill === name)
     if (ledger.unreadable) warnings.push(`${oneLine(ledger.file)} could not be read; version reasons are missing`)
     ledgerRows = ledger.rows
-    const reasonOf = new Map()
+    const reasonOf = new Map<string, { reason: string | null; ts: string | null }>()
     for (const entry of ledgerRows) {
-      if (typeof entry.after === 'string') reasonOf.set(entry.after, { reason: entry.reason ?? null, ts: entry.ts ?? null })
+      if (typeof entry.after === 'string') reasonOf.set(entry.after, {
+        reason: (entry.reason as string | null | undefined) ?? null,
+        ts: (entry.ts as string | null | undefined) ?? null,
+      })
     }
-    for (const version of skillVersions(live.scope, name, { cwd })) {
+    for (const version of skillVersions(live.scope, name, { cwd }) as { hash: string; file: string }[]) {
       const written = reasonOf.get(version.hash) ?? null
       versions.push({ hash: version.hash, at: mtimeOf(version.file), reason: written?.reason ?? null })
     }
     // Oldest last is how a human reads a body's history; the store lists newest
     // first because retention keeps the newest. Sort by time so both agree here.
-    versions.sort((a: any, b: any) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+    versions.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
     const retention = Number.isFinite(Number(config.VERSION_RETENTION)) ? Number(config.VERSION_RETENTION) : 50
     if (versions.length >= retention) {
       gaps.push(
@@ -390,7 +518,7 @@ function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
 
     // Which proposals touched this name, and what the store did with each.
     for (const bucket of BUCKETS) {
-      for (const proposal of listProposals(live.scope, bucket, { cwd })) {
+      for (const proposal of listProposals(live.scope, bucket, { cwd }) as TraceProposalInput[]) {
         if (proposal?.scope !== 'skill' || proposal?.target !== name) continue
         proposals.push({
           id: proposal.id ?? null,
@@ -398,16 +526,16 @@ function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
           action: proposal.action ?? null,
           risk: proposal.risk ?? null,
           forced: proposal.forced === true,
-          at: proposal.appliedAt ?? proposal.rejectedAt ?? proposal.rolledBackAt ?? proposal.ts ?? null,
+          at: (proposal.appliedAt ?? proposal.rejectedAt ?? proposal.rolledBackAt ?? proposal.ts ?? null) as string | null,
           refusal: bucket === 'rejected' ? refusalOfProposal(proposal).code : null,
         })
       }
     }
-    proposals.sort((a: any, b: any) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
+    proposals.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
 
-    let usageRows: any[] = []
+    let usageRows: UsageRecord[] = []
     try {
-      usageRows = readUsage(live.scope, { cwd, onError: (err: any) => warnings.push(`${oneLine(err.file)} could not be read`) })
+      usageRows = readUsage(live.scope, { cwd, onError: (err) => warnings.push(`${oneLine(err.file)} could not be read`) })
     } catch {
       warnings.push('usage.jsonl could not be read; reads are not shown')
     }
@@ -428,9 +556,9 @@ function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
   // The body itself still has to be readable: a skill that fails to parse is
   // exported as nothing, and `doctor` is the only other place that says so.
   // A team skill has no store to read: its text came from the team source.
-  const body = fromTeam
-    ? { text: teamForConfig(config, { cwd }).skills.find((row: any) => row.name === name)?.text ?? '' }
-    : readSkill(live.scope, name, { cwd })
+  const body: { text: string } | null = fromTeam
+    ? { text: (teamForConfig(config, { cwd }) as LoadedTeam).skills.find((row) => row.name === name)?.text ?? '' }
+    : readSkill(live.scope, name, { cwd }) as ReadSkillResult | null
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body?.text ?? '')
   const description = /^description:\s*(.*)$/m.exec(frontmatter?.[1] ?? '')?.[1]?.trim() ?? null
 
@@ -460,21 +588,21 @@ function traceSkill(name: any, scope: any, cwd: any, { config }: any) {
  * notice". A missing record is reported as one of the three things it can be —
  * never recorded, pruned, or recorded into another store — instead of as "no".
  */
-function traceSession(id: any, scope: any, cwd: any, { config }: any) {
-  const gaps: any[] = []
-  const warnings: any[] = []
-  const stores = [scope, ...['project', 'user'].filter((other: any) => other !== scope)]
-  const records: any[] = []
-  const observedIn: any[] = []
+function traceSession(id: string, scope: string, cwd: string, { config }: { config: TraceConfig }): TraceSessionBody {
+  const gaps: string[] = []
+  const warnings: string[] = []
+  const stores = [scope, ...['project', 'user'].filter((other) => other !== scope)]
+  const records: TraceSessionRecord[] = []
+  const observedIn: string[] = []
   for (const current of stores) {
-    let rows: any[] = []
+    let rows: TraceQueueRow[] = []
     try {
-      rows = readQueueRows(current, { cwd })
+      rows = readQueueRows(current, { cwd }) as TraceQueueRow[]
     } catch {
       warnings.push(`the ${current} queue could not be read`)
       continue
     }
-    const mine = rows.filter((row: any) => row?.session === id)
+    const mine = rows.filter((row) => row?.session === id)
     if (mine.length === 0) continue
     observedIn.push(current)
     for (const row of mine) {
@@ -484,18 +612,18 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
         tool: row.tool ?? null,
         outcome: row.outcome ?? null,
         source: row.source ?? null,
-        signals: (Array.isArray(row.signals) ? row.signals : []).map((signal: any) => ({
+        signals: (Array.isArray(row.signals) ? row.signals : []).map((signal) => ({
           // @see traceSession — a non-array `signals` is normalised to [] here, so
           // the `learnable` line below can read `row.signals` safely.
           type: signal?.type ?? null,
           name: signal?.name ?? null,
-          count: Number.isFinite(signal?.count) ? signal.count : null,
-          refs: Array.isArray(signal?.refs) ? signal.refs.slice(0, 3).map((ref: any) => oneLine(ref, 120)) : [],
+          count: typeof signal?.count === 'number' && Number.isFinite(signal.count) ? signal.count : null,
+          refs: Array.isArray(signal?.refs) ? signal.refs.slice(0, 3).map((ref) => oneLine(ref, 120)) : [],
         })),
       })
     }
   }
-  records.sort((a: any, b: any) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')))
+  records.sort((a, b) => String(a.ts ?? '').localeCompare(String(b.ts ?? '')))
 
   const retention = {
     queue: days(config.QUEUE_RETENTION_DAYS, 90),
@@ -512,18 +640,18 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
   // Batches that carried this session. A batch stores the records it was opened
   // with, which is why this link survives the queue's own retention only until
   // `gc` prunes the batch.
-  const batches: any[] = []
-  const seenBatches = new Set()
+  const batches: TraceBatch[] = []
+  const seenBatches = new Set<string>()
   // Batches live in the same stores the records came from. Reading only the
   // active scope printed `batches: []` plus a false "no retained batch" gap for
   // a session whose batch sat in the other store.
   for (const current of stores) {
     const batchDir = layout(current, { cwd }).batches
     try {
-      for (const name of fs.readdirSync(batchDir).filter((file: any) => file.endsWith('.json'))) {
+      for (const name of fs.readdirSync(batchDir).filter((file) => file.endsWith('.json'))) {
         try {
-          const batch = JSON.parse(fs.readFileSync(path.join(batchDir, name), 'utf8'))
-          const carried = Array.isArray(batch?.records) ? batch.records.some((row: any) => row?.session === id) : false
+          const batch = JSON.parse(fs.readFileSync(path.join(batchDir, name), 'utf8')) as TraceBatchRecord
+          const carried = Array.isArray(batch?.records) ? (batch.records as TraceQueueRow[]).some((row) => row?.session === id) : false
           if (!carried) continue
           const batchId = batch.id ?? name.replace(/\.json$/, '')
           if (seenBatches.has(batchId)) continue
@@ -533,14 +661,15 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
             created: batch.created ?? null,
             closedAt: batch.closedAt ?? null,
             closeReason: batch.closeReason ?? null,
-            produced: Number.isFinite(batch.produced) ? batch.produced : null,
+            produced: typeof batch.produced === 'number' && Number.isFinite(batch.produced) ? batch.produced : null,
           })
         } catch {
           /* an unreadable batch is `doctor`'s finding, not a reason to fail a trace */
         }
       }
-    } catch (err: any) {
-      if (err.code !== 'ENOENT') warnings.push(`the batches directory could not be read (${oneLine(err.code ?? err.message)})`)
+    } catch (err) {
+      const code = (err as NodeJS.ErrnoException).code
+      if (code !== 'ENOENT') warnings.push(`the batches directory could not be read (${oneLine(code ?? (err as Error).message)})`)
     }
   }
   if (batches.length === 0 && records.length > 0) {
@@ -548,12 +677,12 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
   }
 
   // Proposals citing it, in every bucket and every store that observed it.
-  const proposals: any[] = []
+  const proposals: TraceSessionProposal[] = []
   for (const current of new Set([scope, ...observedIn])) {
     for (const bucket of BUCKETS) {
-      for (const proposal of listProposals(current, bucket, { cwd })) {
+      for (const proposal of listProposals(current, bucket, { cwd }) as TraceProposalInput[]) {
         const cites = (Array.isArray(proposal?.evidence) ? proposal.evidence : []).some(
-          (entry: any) => entry?.session === id,
+          (entry: TraceEvidenceInput) => entry?.session === id,
         )
         if (!cites) continue
         proposals.push({
@@ -565,8 +694,8 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
           target: proposal.target ?? null,
           risk: proposal.risk ?? null,
           signals: (Array.isArray(proposal.evidence) ? proposal.evidence : [])
-            .filter((entry: any) => entry?.session === id)
-            .map((entry: any) => entry.signal ?? null),
+            .filter((entry: TraceEvidenceInput) => entry?.session === id)
+            .map((entry: TraceEvidenceInput) => entry.signal ?? null),
         })
       }
     }
@@ -579,7 +708,7 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
     session: {
       id,
       records,
-      learnable: records.some((row: any) => row.signals.some((signal: any) => signal.type === 'S1' || signal.type === 'S2')),
+      learnable: records.some((row) => row.signals.some((signal) => signal.type === 'S1' || signal.type === 'S2')),
       batches,
       proposals,
     },
@@ -598,16 +727,16 @@ function traceSession(id: any, scope: any, cwd: any, { config }: any) {
  * `cmdTrace` says so instead of returning an empty tree.
  */
 export function buildTrace(
-  scope: any,
-  ref: any,
-  { cwd = process.cwd(), home = os.homedir(), kind = null, config = {}, now = Date.now(), locale = DEFAULT_LOCALE }: any = {},
-) {
+  scope: string,
+  ref: string,
+  { cwd = process.cwd(), home = os.homedir(), kind = null, config = {}, now = Date.now(), locale = DEFAULT_LOCALE }: BuildTraceOptions = {},
+): TraceDocument {
   // The proposal-id test is the kernel's own (`validate.PROPOSAL_ID`), not a
   // looser copy: an id shape the store refuses is not an id, and inferring
   // "proposal" for it routed a session id like `p-20261210-1` away from the
   // session it actually names.
   const looksLikeProposal = PROPOSAL_ID.test(ref)
-  const wanted = kind ?? (looksLikeProposal ? 'proposal' : skillInScopes(ref, scope, cwd, config).length > 0 ? 'skill' : 'session')
+  const wanted: TraceKind = kind ?? (looksLikeProposal ? 'proposal' : skillInScopes(ref, scope, cwd, config).length > 0 ? 'skill' : 'session')
   const base = {
     format: TRACE_FORMAT,
     formatVersion: TRACE_FORMAT_VERSION,
@@ -627,15 +756,15 @@ export function buildTrace(
     // guess from turning into "no such thing".
     if (!proposal.found && proposal.elsewhere === null && kind === null) {
       const session = traceSession(ref, scope, cwd, { config })
-      if (session.found) return { ...base, kind: 'session', ...session }
+      if (session.found) return { ...base, kind: 'session', ...session } as TraceSessionResult
     }
-    return { ...base, ...proposal }
+    return { ...base, ...proposal } as TraceProposalFound | TraceProposalMissing
   }
-  if (wanted === 'skill') return { ...base, ...traceSkill(ref, scope, cwd, { config }) }
-  return { ...base, ...traceSession(ref, scope, cwd, { config }) }
+  if (wanted === 'skill') return { ...base, ...traceSkill(ref, scope, cwd, { config }) } as TraceSkillFound | TraceSkillMissing
+  return { ...base, ...traceSession(ref, scope, cwd, { config }) } as TraceSessionResult
 }
 
-export function cmdTrace(flags: any, args: any, cwd: any) {
+export function cmdTrace(flags: CliFlags, args: string[], cwd: string): void {
   const ref = args[0]
   if (typeof ref !== 'string' || ref === '') {
     die('trace needs a proposal id, a skill name or a session id', 2)
@@ -648,7 +777,7 @@ export function cmdTrace(flags: any, args: any, cwd: any) {
   const trace = buildTrace(scope, ref, {
     cwd,
     home,
-    kind: flags.kind ?? null,
+    kind: (flags.kind ?? null) as TraceKind | null,
     config,
     locale: resolveLocale(flags.locale),
   })

@@ -5,6 +5,8 @@ import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, assertNoPendin
 import { oneLine } from './text.js'
 import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.js'
 import { summarizeQueue } from './views.js'
+import type { LedgerRecordInput } from './ledger.js'
+import type { StoreError, StoreLayoutPaths, StoreScopeOptions, StoredProposal, UsageRecord } from './store.js'
 
 /**
  * Retention for machine-local history.
@@ -17,12 +19,91 @@ import { summarizeQueue } from './views.js'
 const DAY_MS = 24 * 60 * 60 * 1000
 const QUEUE_FILE = /^(\d{4}-\d{2}-\d{2})\.jsonl$/
 
-function days(value: any, fallback: any) {
+export interface GcPlans {
+  queue: string[]
+  versions: string[]
+  replayRuns: string[]
+  batches: string[]
+  reports: string[]
+  recalls: string[]
+  [name: string]: string[]
+}
+
+export interface GcUsage {
+  file: string
+  dropped: number
+  keep: unknown[]
+  skipped?: boolean
+}
+
+export interface GcStatRecord {
+  kind: string
+  date: string
+  [key: string]: unknown
+}
+
+export interface GcStatsEntry {
+  file: string
+  row: GcStatRecord
+}
+
+export interface GcPlanStats {
+  file: string
+  rows: GcStatsEntry[]
+}
+
+export interface GcResultStats {
+  file: string | null
+  planned: number
+  recorded: number
+}
+
+export interface GcUnreadable {
+  file: string
+  bucket?: string
+  message: string
+}
+
+export interface GcPlan {
+  scope: string
+  paths: StoreLayoutPaths
+  plans: GcPlans
+  stats: GcPlanStats
+  unmanagedReports: string[]
+  usage: GcUsage
+  warnings: string[]
+  unreadable: GcUnreadable[]
+  cwd: string
+  home?: string
+}
+
+export type GcApplyResult = Omit<GcPlan, 'stats'> & {
+  dryRun: boolean
+  removed: string[]
+  usageDropped: number
+  warnings: string[]
+  failed: number
+  stats: GcResultStats
+}
+
+export interface PlanGcOptions {
+  cwd?: string
+  home?: string
+  config?: Record<string, unknown>
+  now?: number
+}
+
+interface DayOfFile {
+  date: string
+  parsed: Record<string, unknown> | null
+}
+
+function days(value: unknown, fallback: number): number {
   const number = Number(value)
   return Number.isFinite(number) && number > 0 ? number : fallback
 }
 
-function keep(value: any, fallback: any) {
+function keep(value: unknown, fallback: number): number {
   const number = Number(value)
   return Number.isInteger(number) && number >= 0 ? number : fallback
 }
@@ -34,22 +115,23 @@ function keep(value: any, fallback: any) {
  * and an empty one indistinguishable: `gc` reported `versions: 0` and a run
  * that pruned nothing looked exactly like a run with nothing to prune.
  */
-function readdir(dir: any, warnings: any) {
+function readdir(dir: string, warnings: string[]) {
   try {
     return fs.readdirSync(dir, { withFileTypes: true })
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(dir)} (${oneLine(err.code ?? err.message)})`)
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    if (failure.code !== 'ENOENT') warnings.push(`could not read ${oneLine(dir)} (${oneLine(failure.code ?? failure.message)})`)
     return []
   }
 }
 
-function listFiles(dir: any, warnings: any = []) {
+function listFiles(dir: string, warnings: string[] = []): string[] {
   return readdir(dir, warnings)
-    .filter((entry: any) => entry.isFile())
-    .map((entry: any) => path.join(dir, entry.name))
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(dir, entry.name))
 }
 
-function oldEnough(file: any, cutoffMs: any) {
+function oldEnough(file: string, cutoffMs: number): boolean {
   try {
     return fs.statSync(file).mtimeMs < cutoffMs
   } catch {
@@ -76,12 +158,12 @@ function oldEnough(file: any, cutoffMs: any) {
  * with zeros for "we could not look" would be the silent-zero mistake this
  * codebase keeps naming, in the one file that outlives its evidence.
  */
-function queueDayRow(file: any, warnings: any) {
-  let rows: any
+function queueDayRow(file: string, warnings: string[]): GcStatRecord | null {
+  let rows: unknown
   try {
     rows = readJsonl(file)
-  } catch (err: any) {
-    warnings.push(`could not read ${oneLine(file)} to record it before pruning (${oneLine(err.message, 120)})`)
+  } catch (err) {
+    warnings.push(`could not read ${oneLine(file)} to record it before pruning (${oneLine((err as Error).message, 120)})`)
     return null
   }
   const summary = summarizeQueue(rows)
@@ -93,15 +175,16 @@ function queueDayRow(file: any, warnings: any) {
     ...(summary.malformed > 0 ? { malformed: summary.malformed } : {}),
     signals: { S1: summary.signals.S1, S2: summary.signals.S2 },
     ...(summary.byTool.length > 0
-      ? { byTool: Object.fromEntries(summary.byTool.map((entry: any) => [entry.tool, entry.records])) }
+      ? { byTool: Object.fromEntries(summary.byTool.map((entry): [string, number] => [entry.tool, entry.records])) }
       : {}),
   }
 }
 
-function dayOfFile(file: any, field: any) {
+function dayOfFile(file: string, field: string): DayOfFile | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
-    const value = typeof parsed?.[field] === 'string' ? parsed[field] : null
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Record<string, unknown> | null
+    const rawValue = parsed?.[field]
+    const value = typeof rawValue === 'string' ? rawValue : null
     const when = value === null ? NaN : Date.parse(value)
     if (Number.isFinite(when)) return { date: new Date(when).toISOString().slice(0, 10), parsed }
     return { date: new Date(fs.statSync(file).mtimeMs).toISOString().slice(0, 10), parsed }
@@ -110,13 +193,14 @@ function dayOfFile(file: any, field: any) {
   }
 }
 
-function batchRow(file: any, warnings: any) {
+function batchRow(file: string, warnings: string[]): GcStatRecord | null {
   const seen = dayOfFile(file, 'closedAt')
   if (seen === null) {
     warnings.push(`could not read ${oneLine(file)} to record it before pruning`)
     return null
   }
-  const produced = Number.isFinite(seen.parsed?.produced) ? seen.parsed.produced : null
+  const rawProduced = seen.parsed?.produced
+  const produced = typeof rawProduced === 'number' && Number.isFinite(rawProduced) ? rawProduced : null
   return {
     kind: 'batch',
     date: seen.date,
@@ -128,20 +212,21 @@ function batchRow(file: any, warnings: any) {
   }
 }
 
-function replayRunRow(file: any, warnings: any) {
+function replayRunRow(file: string, warnings: string[]): GcStatRecord | null {
   const seen = dayOfFile(file, 'finished')
   if (seen === null) {
     warnings.push(`could not read ${oneLine(file)} to record it before pruning`)
     return null
   }
+  const verdict = seen.parsed?.verdict
   return {
     kind: 'replay-run',
     date: seen.date,
-    ...(typeof seen.parsed?.verdict === 'string' ? { verdict: seen.parsed.verdict } : {}),
+    ...(typeof verdict === 'string' ? { verdict } : {}),
   }
 }
 
-function reportRow(file: any) {
+function reportRow(file: string): GcStatRecord | null {
   // `reportRow` used to stat outside a guard: a file that vanished between the
   // listing and the stat (another process, a spotless cleanup) took the whole
   // `gc` down after it had already deleted files. A row is a measurement; one
@@ -168,12 +253,12 @@ function reportRow(file: any) {
  * neither pins anything — and neither bucket is ever pruned, which is how
  * pinning their runs once made run retention stop working entirely.
  */
-function liveProposals(scope: any, opts: any, onError: any) {
-  return ['merged', 'pending'].flatMap((bucket: any) => listProposals(scope, bucket, { ...opts, onError }))
+function liveProposals(scope: string, opts: StoreScopeOptions, onError: (err: StoreError) => void): StoredProposal[] {
+  return ['merged', 'pending'].flatMap((bucket) => listProposals(scope, bucket, { ...opts, onError }))
 }
 
-function pinnedVersions(scope: any, opts: any, paths: any, onError: any) {
-  const pinned = new Set()
+function pinnedVersions(scope: string, opts: StoreScopeOptions, paths: StoreLayoutPaths, onError: (err: StoreError) => void): Set<string> {
+  const pinned = new Set<string>()
   for (const proposal of liveProposals(scope, opts, onError)) {
     // Only `beforeHash` is a rollback target. `afterHash` describes the body that
     // is currently live, so no stored copy is needed for it.
@@ -183,13 +268,13 @@ function pinnedVersions(scope: any, opts: any, paths: any, onError: any) {
   // on their ledger `before`. The ledger is append-only, so `after` must stay
   // out of this set — every write records one, and pinning those turned
   // `VERSION_RETENTION` into a knob that could never prune anything.
-  let ledger: any[] = []
+  let ledger: Record<string, unknown>[] = []
   try {
-    ledger = readJsonl(paths.ledger)
-  } catch (err: any) {
+    ledger = readJsonl<Record<string, unknown>>(paths.ledger)
+  } catch (err) {
     // The ledger is the fallback source of rollback targets. Unreadable, we
     // cannot know what is pinned, so nothing may be pruned.
-    if (typeof onError === 'function') onError({ file: paths.ledger, message: err.message })
+    if (typeof onError === 'function') onError({ file: paths.ledger, message: (err as Error).message })
     return pinned
   }
   // Only a `before` that something could still roll back is pinned: a write
@@ -198,21 +283,23 @@ function pinnedVersions(scope: any, opts: any, paths: any, onError: any) {
   // pinned every version ever written — every write records one — so
   // `VERSION_RETENTION` could never prune anything in a real store, the same
   // way pinning `after` used to.
-  const reachable = new Set(
+  const reachable = new Set<string>(
     [...listProposals(scope, 'merged', { ...opts, onError }), ...listProposals(scope, 'pending', { ...opts, onError })]
-      .map((proposal: any) => proposal?.id)
+      .map((proposal) => proposal?.id)
       .filter(Boolean),
   )
   for (const entry of ledger) {
-    const reason = typeof entry?.reason === 'string' ? entry.reason : ''
-    const hasBefore = typeof entry?.before === 'string'
+    const rawReason = entry?.reason
+    const reason = typeof rawReason === 'string' ? rawReason : ''
+    const rawBefore = entry?.before
+    const before = typeof rawBefore === 'string' ? rawBefore : null
     const fromProposal = /proposal:([^\s]+)/.exec(reason)?.[1]
     if (fromProposal) {
-      if (hasBefore && reachable.has(fromProposal)) pinned.add(entry.before)
+      if (before !== null && reachable.has(fromProposal)) pinned.add(before)
       continue
     }
     if (reason.startsWith('restore:')) {
-      if (hasBefore) pinned.add(entry.before)
+      if (before !== null) pinned.add(before)
       // A real `proposal rollback` writes `restore:<targetHash> (rollback:<id>)`.
       // Pin the restored target too, not only the body that was replaced, so
       // retention cannot prune a version a rollback still names even when
@@ -223,7 +310,7 @@ function pinnedVersions(scope: any, opts: any, paths: any, onError: any) {
       }
       continue
     }
-    if (hasBefore && reason.startsWith('rollback:')) pinned.add(entry.before)
+    if (before !== null && reason.startsWith('rollback:')) pinned.add(before)
   }
   return pinned
 }
@@ -237,8 +324,8 @@ function pinnedVersions(scope: any, opts: any, paths: any, onError: any) {
  * read again: retention quietly deleting the thing that justified a change.
  * Same rule as version files — the safety net outranks the storage policy.
  */
-function pinnedReplayRuns(scope: any, opts: any, onError: any) {
-  const pinned = new Set()
+function pinnedReplayRuns(scope: string, opts: StoreScopeOptions, onError: (err: StoreError) => void): Set<string> {
+  const pinned = new Set<string>()
   // Only a change that is still live can need its evidence read again.
   for (const proposal of liveProposals(scope, opts, onError)) {
     const runId = proposal?.replay?.runId
@@ -247,7 +334,7 @@ function pinnedReplayRuns(scope: any, opts: any, onError: any) {
   return pinned
 }
 
-export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now = Date.now() }: any = {}) {
+export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, now = Date.now() }: PlanGcOptions = {}): GcPlan {
   const paths = layout(scope, { cwd, home })
   const queueDays = days(config.QUEUE_RETENTION_DAYS, 90)
   const versionKeep = keep(config.VERSION_RETENTION, 50)
@@ -256,14 +343,14 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
   const reportDays = days(config.REPORT_RETENTION_DAYS, 90)
   const usageDays = days(config.USAGE_RETENTION_DAYS, 180)
 
-  const warnings: any[] = []
+  const warnings: string[] = []
   // An unreadable proposal hides the hashes and run ids that pinning depends on,
   // so a store in that state must not prune what a rollback might need.
-  const unreadable: any[] = []
-  const unreadableFiles = new Set()
+  const unreadable: GcUnreadable[] = []
+  const unreadableFiles = new Set<string>()
   // Proposals and the ledger both decide what pinning protects, so one callback
   // serves both and one skip decision covers them.
-  const onProposalError = (err: any) => {
+  const onProposalError = (err: StoreError) => {
     // Both pinning passes walk the same buckets, so the same file arrives twice.
     if (unreadableFiles.has(err.file)) return
     unreadableFiles.add(err.file)
@@ -272,10 +359,10 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
 
   const recallDir = path.join(paths.stats, 'recalls')
   const recalls = readdir(recallDir, warnings)
-    .filter((entry: any) => entry.isFile() && QUEUE_FILE.test(entry.name) &&
+    .filter((entry) => entry.isFile() && QUEUE_FILE.test(entry.name) &&
       Date.parse(entry.name.slice(0, 10)) + DAY_MS <= now - usageDays * DAY_MS)
-    .map((entry: any) => path.join(recallDir, entry.name))
-  const queue: any[] = []
+    .map((entry) => path.join(recallDir, entry.name))
+  const queue: string[] = []
   try {
     for (const entry of fs.readdirSync(paths.queue, { withFileTypes: true })) {
       if (!entry.isFile()) continue
@@ -286,11 +373,12 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
         queue.push(path.join(paths.queue, entry.name))
       }
     }
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.queue)} (${oneLine(err.code ?? err.message)})`)
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    if (failure.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.queue)} (${oneLine(failure.code ?? failure.message)})`)
   }
 
-  const versions: any[] = []
+  const versions: string[] = []
   const pinned = pinnedVersions(scope, { cwd, home }, paths, onProposalError)
   for (const entry of readdir(paths.versions, warnings)) {
     if (!entry.isDirectory()) continue
@@ -299,18 +387,18 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
       // Only files this kernel wrote. Pruning any `.md` in a versions directory
       // deleted a hand-copied `notes.md` while leaving `2024-01-01.txt` forever
       // — a rule the `versions` command did not share.
-      .filter((file: any) => VERSION_FILE.test(path.basename(file)))
-      .map((file: any) => {
+      .filter((file) => VERSION_FILE.test(path.basename(file)))
+      .map((file) => {
         try {
           return { file, mtime: fs.statSync(file).mtimeMs }
         } catch {
           return null
         }
       })
-      .filter(Boolean)
-      .sort((a: any, b: any) => b.mtime - a.mtime)
-      .filter((item: any) => !pinned.has(path.basename(item.file, '.md')))
-    for (const item of (files as any[]).slice(versionKeep)) versions.push(item.file)
+      .filter((item): item is { file: string; mtime: number } => item !== null)
+      .sort((a, b) => b.mtime - a.mtime)
+      .filter((item) => !pinned.has(path.basename(item.file, '.md')))
+    for (const item of files.slice(versionKeep)) versions.push(item.file)
   }
 
   const citedRuns = pinnedReplayRuns(scope, { cwd, home }, onProposalError)
@@ -318,39 +406,39 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
   // directory is not history, and deleting it by location is the same overreach
   // `versions/` had.
   const replayRuns = listFiles(paths.replayRuns, warnings).filter(
-    (file: any) =>
+    (file) =>
       REPLAY_RUN_FILE.test(path.basename(file)) &&
       oldEnough(file, now - replayDays * DAY_MS) &&
       !citedRuns.has(path.basename(file, '.json')),
   )
   const batches = listFiles(paths.batches, warnings).filter(
-    (file: any) => BATCH_FILE.test(path.basename(file)) && oldEnough(file, now - batchDays * DAY_MS),
+    (file) => BATCH_FILE.test(path.basename(file)) && oldEnough(file, now - batchDays * DAY_MS),
   )
-  const reports = listFiles(paths.reports, warnings).filter((file: any) => oldEnough(file, now - reportDays * DAY_MS))
+  const reports = listFiles(paths.reports, warnings).filter((file) => oldEnough(file, now - reportDays * DAY_MS))
   // `listFiles` takes files only, so a report written as a *bundle* in a
   // subdirectory is never pruned — and `counts.reports` counting only files made
   // it look like the whole directory was under retention. Same shape as the
   // foreign-version report: name what this command will not touch, so the reader
   // is not told a retention promise that does not hold.
   const unmanagedReports = readdir(paths.reports, warnings)
-    .filter((entry: any) => !entry.isFile())
-    .map((entry: any) => path.join(paths.reports, entry.name))
+    .filter((entry) => !entry.isFile())
+    .map((entry) => path.join(paths.reports, entry.name))
 
-  let usage: any = { file: paths.usage, dropped: 0, keep: [] }
+  let usage: GcUsage = { file: paths.usage, dropped: 0, keep: [] }
   if (fs.existsSync(paths.usage)) {
-    let records: any
+    let records: UsageRecord[] | null
     try {
-      records = readJsonl(paths.usage)
-    } catch (err: any) {
+      records = readJsonl<UsageRecord>(paths.usage)
+    } catch (err) {
       // Rewriting a torn log from the rows that happen to parse would drop the
       // rest permanently. Skip it and say why.
-      warnings.push(`could not read ${paths.usage} (${err.message}); usage retention skipped`)
+      warnings.push(`could not read ${paths.usage} (${(err as Error).message}); usage retention skipped`)
       records = null
     }
     if (records === null) {
       usage = { file: paths.usage, dropped: 0, keep: [], skipped: true }
     } else {
-    const keepRecords = records.filter((record: any) => {
+    const keepRecords = records.filter((record) => {
       const ts = Date.parse(record?.ts)
       return !Number.isFinite(ts) || ts >= now - usageDays * DAY_MS
     })
@@ -365,7 +453,7 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
     warnings.push(
       `${unreadable.length} file(s) that decide what is pinned could not be read, ` +
         'so versions and replay runs are not pruned',
-      ...unreadable.map((err: any) => `unreadable ${err.file} (${err.message})`),
+      ...unreadable.map((err) => `unreadable ${err.file} (${err.message})`),
     )
     versions.length = 0
     replayRuns.length = 0
@@ -374,8 +462,8 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
   // What each file about to go held, built before anything is deleted: the dry
   // run must show the same rows it would write, or the side effect of `--write`
   // is the one thing an operator cannot review.
-  const statsRows: any[] = []
-  const note = (file: any, row: any) => {
+  const statsRows: GcStatsEntry[] = []
+  const note = (file: string, row: GcStatRecord | null) => {
     if (row !== null) statsRows.push({ file, row })
   }
   for (const file of queue) note(file, queueDayRow(file, warnings))
@@ -404,7 +492,7 @@ export function planGc(scope: any, { cwd = process.cwd(), home, config = {}, now
   }
 }
 
-export function applyGc(plan: any, { write = false }: any = {}) {
+export function applyGc(plan: GcPlan, { write = false }: { write?: boolean } = {}): GcApplyResult {
   if (!write) {
     return {
       ...plan,
@@ -419,7 +507,7 @@ export function applyGc(plan: any, { write = false }: any = {}) {
   // Enforce the pending-transaction fence inside applyGc itself so direct
   // programmatic callers cannot bypass the CLI-level guard.
   assertNoPendingStoreTx(plan.scope, { cwd: plan.cwd, home: plan.home })
-  const removed: any[] = []
+  const removed: string[] = []
   const warnings = [...(plan.warnings ?? [])]
   // Deleting a batch deletes the only record that it produced nothing, and a
   // loop that has been idle for months then looks healthy. Keep the verdict in
@@ -427,9 +515,9 @@ export function applyGc(plan: any, { write = false }: any = {}) {
   const paths = layout(plan.scope, { write: false, cwd: plan.cwd, home: plan.home })
   // A batch whose deletion fails would otherwise get a fresh verdict on every
   // run, and `doctor` would count one batch three times. One verdict per batch.
-  const alreadyRecorded = new Set()
+  const alreadyRecorded = new Set<string | undefined>()
   try {
-    for (const entry of readJsonl(paths.ledger)) {
+    for (const entry of readJsonl<LedgerRecordInput>(paths.ledger)) {
       if (entry?.event === 'batch:pruned' && typeof entry.id === 'string') alreadyRecorded.add(entry.id)
     }
   } catch {
@@ -438,14 +526,14 @@ export function applyGc(plan: any, { write = false }: any = {}) {
        fails closed before any batch file is deleted. */
   }
   for (const file of plan.plans.batches ?? []) {
-    let batch: any
+    let batch: { produced?: unknown; id?: string; records?: unknown } | null
     try {
-      batch = JSON.parse(fs.readFileSync(file, 'utf8'))
+      batch = JSON.parse(fs.readFileSync(file, 'utf8')) as { produced?: unknown; id?: string; records?: unknown } | null
     } catch {
       /* a batch that cannot be read leaves no verdict behind */
       continue
     }
-    if (typeof batch?.produced !== 'number') continue
+    if (!batch || typeof batch.produced !== 'number') continue
     if (alreadyRecorded.has(batch.id)) continue
     // Ledger write failure (e.g. torn tail) must fail closed rather than
     // silently deleting the batch without recording its verdict.
@@ -459,17 +547,18 @@ export function applyGc(plan: any, { write = false }: any = {}) {
     }, { cwd: plan.cwd, home: plan.home })
     alreadyRecorded.add(batch.id)
   }
-  for (const files of Object.values(plan.plans as Record<string, any[]>)) {
+  for (const files of Object.values(plan.plans)) {
     for (const file of files) {
       try {
         fs.rmSync(file, { force: true })
         removed.push(file)
-      } catch (err: any) {
+      } catch (err) {
         // A file that would not delete is the difference between "pruned" and
         // "looked pruned"; saying nothing repeats the silent-zero mistake.
         // `file` is a path and can be a name someone else chose: a newline in it
         // would print a `WARNING:` line that the kernel did not write.
-        warnings.push(`could not remove ${oneLine(file)} (${oneLine(err.code ?? err.message)})`)
+        const failure = err as NodeJS.ErrnoException
+        warnings.push(`could not remove ${oneLine(file)} (${oneLine(failure.code ?? failure.message)})`)
       }
     }
   }
@@ -487,22 +576,23 @@ export function applyGc(plan: any, { write = false }: any = {}) {
   // than happened is recoverable by re-reading the store; one that says more is
   // fabricated, and nothing can tell it apart from a real measurement.
   const removedSet = new Set(removed)
-  const plannedRows = (plan.stats?.rows ?? []).filter((entry: any) => removedSet.has(entry.file))
+  const plannedRows = (plan.stats?.rows ?? []).filter((entry) => removedSet.has(entry.file))
   let statsRecorded = 0
   for (const entry of plannedRows) {
     try {
       appendJsonl(plan.stats.file, { ts: nowIso(), scope: plan.scope, ...entry.row })
       statsRecorded += 1
-    } catch (err: any) {
+    } catch (err) {
+      const failure = err as NodeJS.ErrnoException
       warnings.push(
-        `could not record what ${oneLine(entry.file)} held before it was pruned (${oneLine(err.code ?? err.message)}); ` +
+        `could not record what ${oneLine(entry.file)} held before it was pruned (${oneLine(failure.code ?? failure.message)}); ` +
           'the report will under-count this window',
       )
     }
   }
   // Planned is not removed. Reporting the plan counts under a "files removed"
   // header said `versions 1` while the delete had failed.
-  const failed = warnings.filter((warning: any) => warning.startsWith('could not remove '))
+  const failed = warnings.filter((warning) => warning.startsWith('could not remove '))
   return {
     ...plan,
     dryRun: false,
@@ -514,9 +604,9 @@ export function applyGc(plan: any, { write = false }: any = {}) {
   }
 }
 
-export function formatGc(plan: any) {
+export function formatGc(plan: Pick<GcPlan, 'plans'>): string {
   const rows = Object.entries(plan.plans).map(
-    ([name, files]: any) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`,
+    ([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`,
   )
   return rows.join('\n')
 }

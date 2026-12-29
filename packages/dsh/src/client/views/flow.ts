@@ -1,9 +1,50 @@
+import type { ReactElement, ReactNode } from 'react'
 import { SMALL_SAMPLE } from '../constants.js'
 import { h } from '../host.js'
 import { fill, formatters, num, ratioText, reveal, word } from '../store.js'
+import type { MemorySummary, OnChain, Outcome, Report, Translator } from '../store.js'
 import { Bar, Legend } from './common.js'
+import type { Seg } from './common.js'
 
+    export interface SummaryProps {
+      report: Report | null
+      t: Translator
+      mergedHere: boolean
+      scope: string
+      note?: string | null
+      shortcuts?: ReactNode
+      running?: boolean | null
+    }
 
+    export interface OutcomesProps {
+      outcomes: Outcome[]
+      t: Translator
+      onDismiss: (id: string) => void
+    }
+
+    export interface MemoryProps {
+      memory: MemorySummary
+      t: Translator
+    }
+
+    export interface FlowProps {
+      report: Report
+      t: Translator
+      onChain: OnChain
+    }
+
+    interface Stage {
+      key: string
+      label: string
+      value: number
+      unit: string
+      sub: string | null
+      segs: Seg[]
+      warns: Array<string | null>
+      note?: string | null
+      names?: string[]
+      never?: Set<string>
+    }
 
     /**
      * The first card on the page: the answer, and what the loop needs next.
@@ -16,18 +57,18 @@ import { Bar, Legend } from './common.js'
      * proposals nobody has decided, a batch whose proposals are all decided. A
      * step that names a command names the one the loop actually runs.
      */
-    export function Summary(props: any) {
+    export function Summary(props: SummaryProps) {
       const { report, t, mergedHere, scope, note, shortcuts, running } = props
       if (!report) return shortcuts
       const pending = report.gate?.pending ?? {}
       const total = num(pending.total)
       const oldest = num(pending.oldestDays)
       const batch = report.reflection?.batch ?? null
-      const steps: any[] = []
+      const steps: ReactElement[] = []
       // Every command names the store it acts on. A bare `nebis reflect` run
       // somewhere else acts on whichever store that directory resolves to.
-      const withScope = (cmd: any) => `${cmd} --scope ${scope}`
-      const step = (key: any, cmd: any, params: any = {}) => {
+      const withScope = (cmd: string) => `${cmd} --scope ${scope}`
+      const step = (key: string, cmd: string, params: Record<string, unknown> = {}) => {
         const [before, after] = fill(t(key), { ...params, cmd: '{cmd}' }).split('{cmd}')
         return h('li', { key, className: 'nb-next__step' }, before, h('code', { className: 'nb-next__cmd' }, withScope(cmd)), after)
       }
@@ -79,7 +120,7 @@ import { Bar, Legend } from './common.js'
             ? h('span', { className: 'nb-summary__meta' }, fill(t('summary.oldest'), { d: oldest, unit: oldest === 1 ? t('unit.day') : t('unit.days') }))
             : null,
         ),
-        pending.outsideWindow > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: formatters.count(pending.outsideWindow) })) : null,
+        (pending.outsideWindow ?? 0) > 0 ? h('div', { className: 'nb-note' }, fill(t('flow.outside'), { n: formatters.count(pending.outsideWindow) })) : null,
         next,
       )
     }
@@ -93,16 +134,16 @@ import { Bar, Legend } from './common.js'
      * table. So the outcome is not drawn under the row at all — it is drawn
      * here, and it stays until it is dismissed.
      */
-    export function Outcomes(props: any) {
+    export function Outcomes(props: OutcomesProps) {
       const { outcomes, t, onDismiss } = props
       if (!Array.isArray(outcomes) || outcomes.length === 0) return null
       return h(
         'div',
         { className: 'nb-outcomes' },
-        outcomes.map((outcome: any) => {
+        outcomes.map((outcome) => {
           const value = outcome.value ?? {}
           const warnings = [value.rollbackWarning, value.shadowWarning].filter(
-            (warning: any) => typeof warning === 'string' && warning !== '',
+            (warning) => typeof warning === 'string' && warning !== '',
           )
           const accepted = outcome.kind === 'approve'
           // A write the kernel answered with a refusal did not happen, and is
@@ -132,7 +173,7 @@ import { Bar, Legend } from './common.js'
                 : !accepted && outcome.reason
                   ? h('div', { className: 'nb-outcome__reason' }, fill(t('outcome.reason'), { reason: outcome.reason }))
                   : null,
-              warnings.map((warning: any, index: any) => h('div', { key: index, className: 'nb-outcome__warn' }, warning)),
+              warnings.map((warning, index) => h('div', { key: index, className: 'nb-outcome__warn' }, warning)),
             ),
             h('button', { type: 'button', className: 'nb-btn', onClick: () => onDismiss(outcome.id) }, t('outcome.dismiss')),
           )
@@ -150,17 +191,17 @@ import { Bar, Legend } from './common.js'
      * back together would hide the first, which is the one that needs a
      * decision.
      */
-    export function Memory(props: any) {
+    export function Memory(props: MemoryProps) {
       const { memory, t } = props
       const active = num(memory.active)
-      const states = [
+      const states = ([
         ['scheduled', num(memory.scheduled)],
         ['expired', num(memory.expired)],
         ['retired', num(memory.retired)],
         ['rolled_back', num(memory.rolled_back)],
         ['superseded', num(memory.superseded)],
         ['proposed', num(memory.proposed)],
-      ].filter(([, count]: any) => count > 0)
+      ] as Array<[string, number]>).filter(([, count]) => count > 0)
       if (active === 0 && states.length === 0) return null
       const expired = num(memory.expired)
       const retired = num(memory.retired)
@@ -169,7 +210,7 @@ import { Bar, Legend } from './common.js'
         { className: 'nb-memory' },
         h('span', { className: 'nb-memory__label' }, t('memory.title')),
         h('span', { className: 'nb-memory__value' }, fill(t('memory.active'), { n: formatters.count(active) })),
-        states.map(([state, count]: any) =>
+        states.map(([state, count]) =>
           h(
             'span',
             { key: state, className: `nb-memory__state nb-memory__state--${state}` },
@@ -192,7 +233,7 @@ import { Bar, Legend } from './common.js'
      * printed on the stage it happened to, because that is where the question
      * "is this stage healthy?" is asked.
      */
-    export function Flow(props: any) {
+    export function Flow(props: FlowProps) {
       const { report, t, onChain } = props
       const capture = report.capture ?? {}
       const reflection = report.reflection ?? {}
@@ -226,28 +267,28 @@ import { Bar, Legend } from './common.js'
       const skillTotal = num(skills.total)
       const read = num(skills.read)
       const neverRead = Array.isArray(skills.neverRead)
-        ? skills.neverRead.filter((name: any) => typeof name === 'string' && name !== '')
+        ? skills.neverRead.filter((name): name is string => typeof name === 'string' && name !== '')
         : []
 
       const decided = mergedTotal + rejectedTotal + rolledTotal
-      const share = (part: any, whole: any) => (whole > 0 ? part / whole : 0)
+      const share = (part: number, whole: number) => (whole > 0 ? part / whole : 0)
       const count = formatters.count
-      const rate = (key: any, ratio: any, total: any) => {
+      const rate = (key: string, ratio: unknown, total: number) => {
         const text = ratioText(ratio, total)
         return text === '' ? null : fill(t(key), { rate: text })
       }
       const droppedReasons = Object.entries(dropped.byReason ?? {})
-        .sort((a: any, b: any) => num(b[1]) - num(a[1]) || String(a[0]).localeCompare(String(b[0])))
-        .map(([reason, n]: any) => `${reason} ×${count(num(n))}`)
+        .sort((a, b) => num(b[1]) - num(a[1]) || String(a[0]).localeCompare(String(b[0])))
+        .map(([reason, n]) => `${reason} ×${count(num(n))}`)
         .join(', ')
       // Every skill the store holds, in the kernel's order. A count of skills
       // nobody opened is a budget question, and a budget question needs names —
       // and a name is a chain: which body is live, what wrote it, who read it.
-      const skillNames = (Array.isArray(skills.names) ? skills.names : []).filter((name: any) => typeof name === 'string' && name !== '')
+      const skillNames = (Array.isArray(skills.names) ? skills.names : []).filter((name): name is string => typeof name === 'string' && name !== '')
       const neverSet = new Set(neverRead)
       const mergedRate = rate('rate.merged', merged.acceptRate, decided)
 
-      const stages = [
+      const stages: Stage[] = [
         {
           key: 'capture',
           label: t('stage.capture'),
@@ -329,7 +370,7 @@ import { Bar, Legend } from './common.js'
       // A window that retention has already pruned is not an empty window. The
       // caveat belongs beside the numbers it qualifies, not behind a fold.
       const pruned = num(report.history?.days) > 0
-      const caveats: any[] = []
+      const caveats: string[] = []
       if (coverage.queue?.complete === false) caveats.push(fill(t('coverage.queue'), { d: formatters.day(coverage.queue.firstDay) }))
       if (coverage.batches?.complete === false) caveats.push(fill(t('coverage.batches'), { d: formatters.day(coverage.batches.first) }))
       if (coverage.usage?.complete === false) caveats.push(fill(t('coverage.usage'), { d: formatters.day(coverage.usage.first) }))
@@ -375,7 +416,7 @@ import { Bar, Legend } from './common.js'
         h(
           'div',
           { className: 'nb-flow' },
-          stages.map((stage: any) =>
+          stages.map((stage) =>
             h(
               'div',
               { key: stage.key, className: 'nb-stage' },
@@ -389,20 +430,20 @@ import { Bar, Legend } from './common.js'
               stage.sub ? h('div', { className: 'nb-stage__sub' }, stage.sub) : null,
               h(Bar, { segs: stage.segs }),
               h(Legend, { segs: stage.segs, note: stage.note ?? null }),
-              stage.warns.filter(Boolean).map((line: any, warnIndex: any) => h('div', { key: warnIndex, className: 'nb-stage__warn' }, line)),
+              stage.warns.filter(Boolean).map((line, warnIndex) => h('div', { key: warnIndex, className: 'nb-stage__warn' }, line)),
               stage.names && stage.names.length > 0 && typeof onChain === 'function'
                 ? h(
                     'div',
                     { className: 'nb-stage__skills' },
-                    stage.names.slice(0, 8).map((name: any) =>
+                    stage.names.slice(0, 8).map((name) =>
                       h(
                         'button',
                         {
                           key: name,
                           type: 'button',
-                          className: `nb-btn nb-btn--chip${stage.never.has(name) ? ' nb-skill--never' : ''}`,
-                          title: stage.never.has(name) ? t('skill.never') : undefined,
-                          onClick: (event: any) => onChain(name, event?.currentTarget ?? null),
+                          className: `nb-btn nb-btn--chip${stage.never?.has(name) ? ' nb-skill--never' : ''}`,
+                          title: stage.never?.has(name) ? t('skill.never') : undefined,
+                          onClick: (event) => onChain(name, event?.currentTarget ?? null),
                         },
                         name,
                       ),

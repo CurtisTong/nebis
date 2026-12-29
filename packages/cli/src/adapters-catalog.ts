@@ -1,10 +1,149 @@
 import path from 'node:path'
 
+export type SupportLevelName = 'committed' | 'verified-auxiliary' | 'preview' | 'unverified'
+
+export interface SupportLevelInfo {
+  label: string
+  labelZh: string
+  definition: string
+}
+
+export interface AdapterCapabilities {
+  taskIds?: boolean
+  skillRead?: boolean
+  promptSubmit?: boolean
+  promptIngest?: boolean
+  autoRecall?: boolean
+}
+
+export interface AdapterEnableSwitch {
+  path: string[]
+  off?: boolean | string
+  on?: boolean | string
+  reason?: string
+  planReason?: string
+}
+
+export interface AdapterTrust {
+  user?: boolean
+  project?: boolean
+  plan?: string
+  hint?: { en: string; zh: string }
+  [key: string]: unknown
+}
+
+export interface AdapterWire {
+  project?: (root: string) => string
+  user?: (root: string) => string
+  events?: string[]
+  hooksPath?: string[]
+  recallNote?: string
+  strictTaskHooks?: boolean
+  enableSwitch?: AdapterEnableSwitch
+  trust?: AdapterTrust
+  legacyCommandAccept?: boolean
+  unwireArgs?: boolean
+  pruneOwnHooksOnly?: boolean
+  originReceipt?: boolean
+}
+
+export interface AdapterMcpConfig {
+  project?: (root: string) => string
+  user?: (root: string) => string
+  serversPath?: string[]
+  server?: string
+  host?: string
+  defaultScope?: string
+  reloadNote?: string
+  setup?: { en: { title: string; lines: string[] }; zh: { title: string; lines: string[] } }
+}
+
+export interface AdapterPack {
+  id: string
+  builtinSkill?: { name: string; dir: string[] }
+  instruction?: { source: string[]; name: string }
+  frontmatter?: Array<[string, string]>
+}
+
+export interface AdapterExportTargets {
+  project: string[]
+  user: string[]
+}
+
+export interface VerificationLevels {
+  schema: boolean
+  runtime: boolean
+  events: boolean
+  e2e: boolean
+  [key: string]: boolean
+}
+
+export interface VerificationEvidenceEntry {
+  version: string
+  date: string
+  command: string
+  result: string
+  model: string
+  sanitized: boolean
+  [key: string]: unknown
+}
+
+export interface VerificationEntry {
+  tier: string | null
+  supportLevel: string
+  levels: VerificationLevels
+  testedVersion: string | null
+  testedAt: string | null
+  verifiedOn: string | null
+  evidence: VerificationEvidenceEntry[]
+  gaps: string[]
+}
+
+export interface Adapter {
+  id: string
+  label: string
+  supportLevel?: string
+  tier?: string | null
+  mechanism?: string
+  translator?: string
+  binary?: string
+  capabilities?: AdapterCapabilities
+  resume?: string
+  projectFiles?: (root: string) => string[]
+  homeFiles?: (root: string) => string[]
+  projectDirs?: (root: string) => string[]
+  homeDirs?: (root: string) => string[]
+  wire?: AdapterWire
+  exportTargets?: AdapterExportTargets
+  mcpConfig?: AdapterMcpConfig
+  pack?: AdapterPack
+  notes?: string[]
+  packageName?: string
+  packageVersion?: string | null
+  protectedPaths?: string[]
+  source?: string
+  installed?: boolean
+  verification?: Partial<VerificationLevels>
+  verifiedOn?: string | null
+  testedVersion?: string | null
+  testedAt?: string | null
+  gaps?: string[]
+  evidence?: VerificationEvidenceEntry[]
+  packageDir?: string
+  [key: string]: unknown
+}
+
+export interface RecallCapability {
+  event?: string
+  optIn?: string
+  gap?: string
+}
+
 // Host support levels are intentionally separate from capability tiers (T0/T0*/T1):
 // a tier says what a host can do; a support level says what nebis has actually
 // exercised and promises to keep working. `committed` requires real-host E2E
 // evidence (trigger -> capture -> process -> return) recorded in VERIFICATION.
-export const SUPPORT_LEVELS = {
+export const SUPPORT_LEVELS: Record<SupportLevelName, SupportLevelInfo> = {
   committed: {
     label: 'Official commitment',
     labelZh: '正式承诺',
@@ -31,7 +170,7 @@ export const SUPPORT_LEVELS = {
 export const PILOT_HOSTS = ['claude-code', 'codex', 'opencode']
 
 // 任务前注入和轮次结束记录分开报告。这里描述可用契约，不推断本机已启用或授信。
-export const recallCapabilities = {
+export const recallCapabilities: Record<string, RecallCapability> = {
   'claude-code': { event: 'UserPromptSubmit', optIn: 'nebis setup --tool claude-code --write' },
   zcode: { event: 'UserPromptSubmit', optIn: 'nebis setup --tool zcode --write' },
   codex: {
@@ -55,7 +194,7 @@ export const recallCapabilities = {
 // `translator` 是 hook.mjs 里 translator 注册表的键（claude / zcode / generic）。
 // 原生 Hook 载荷由哪个 translator 解释，是 adapter descriptor 的属性，内核不按宿主 id 分支；
 // 未声明或声明了未知值的 descriptor 落到 generic。
-export const BUILTIN_ADAPTERS = [
+export const BUILTIN_ADAPTERS: Adapter[] = [
   {
     id: 'claude-code',
     label: 'Claude Code',
@@ -66,11 +205,11 @@ export const BUILTIN_ADAPTERS = [
     binary: 'claude',
     capabilities: { taskIds: true, skillRead: true, promptSubmit: true, autoRecall: true },
     resume: 'Stop hook exit code 2 continues the conversation',
-    projectFiles: (cwd: any) => [path.join(cwd, '.claude', 'settings.json')],
-    homeFiles: (home: any) => [path.join(home, '.claude', 'settings.json')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.claude', 'settings.json')],
+    homeFiles: (home: string) => [path.join(home, '.claude', 'settings.json')],
     wire: {
-      project: (cwd: any) => path.join(cwd, '.claude', 'settings.json'),
-      user: (home: any) => path.join(home, '.claude', 'settings.json'),
+      project: (cwd: string) => path.join(cwd, '.claude', 'settings.json'),
+      user: (home: string) => path.join(home, '.claude', 'settings.json'),
       events: ['SessionEnd', 'UserPromptSubmit', 'PostToolUse'],
       hooksPath: ['hooks'],
       recallNote: 'Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit.',
@@ -89,13 +228,13 @@ export const BUILTIN_ADAPTERS = [
     translator: 'generic',
     capabilities: { taskIds: true, promptSubmit: true, autoRecall: true },
     resume: 'Stop hook returning decision:"block" continues',
-    projectFiles: (cwd: any) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
-    homeFiles: (home: any) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
+    homeFiles: (home: string) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
     // Wiring goes to hooks.json, not config.toml: the merge stays pure JSON
     // and a TOML round-trip (which would need a parser) is avoided entirely.
     wire: {
-      project: (cwd: any) => path.join(cwd, '.codex', 'hooks.json'),
-      user: (home: any) => path.join(home, '.codex', 'hooks.json'),
+      project: (cwd: string) => path.join(cwd, '.codex', 'hooks.json'),
+      user: (home: string) => path.join(home, '.codex', 'hooks.json'),
       events: ['SessionEnd', 'UserPromptSubmit'],
       hooksPath: ['hooks'],
       strictTaskHooks: true,
@@ -132,11 +271,11 @@ export const BUILTIN_ADAPTERS = [
     translator: 'generic',
     capabilities: {},
     resume: 'stop hook followup_message (loop_limit defaults to 5)',
-    projectFiles: (cwd: any) => [path.join(cwd, '.cursor', 'hooks.json')],
-    homeFiles: (home: any) => [path.join(home, '.cursor', 'hooks.json')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.cursor', 'hooks.json')],
+    homeFiles: (home: string) => [path.join(home, '.cursor', 'hooks.json')],
     wire: {
-      project: (cwd: any) => path.join(cwd, '.cursor', 'hooks.json'),
-      user: (home: any) => path.join(home, '.cursor', 'hooks.json'),
+      project: (cwd: string) => path.join(cwd, '.cursor', 'hooks.json'),
+      user: (home: string) => path.join(home, '.cursor', 'hooks.json'),
       hooksPath: ['hooks'],
     },
     exportTargets: { project: ['.cursor', 'skills'], user: ['.cursor', 'skills'] },
@@ -154,11 +293,11 @@ export const BUILTIN_ADAPTERS = [
     translator: 'zcode',
     capabilities: { taskIds: true, skillRead: true, promptSubmit: true, promptIngest: true, autoRecall: true },
     resume: 'Stop hook block, at most 3 consecutive times',
-    projectFiles: (cwd: any) => [path.join(cwd, '.zcode', 'config.json')],
-    homeFiles: (home: any) => [path.join(home, '.zcode', 'cli', 'config.json')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.zcode', 'config.json')],
+    homeFiles: (home: string) => [path.join(home, '.zcode', 'cli', 'config.json')],
     wire: {
-      project: (cwd: any) => path.join(cwd, '.zcode', 'config.json'),
-      user: (home: any) => path.join(home, '.zcode', 'cli', 'config.json'),
+      project: (cwd: string) => path.join(cwd, '.zcode', 'config.json'),
+      user: (home: string) => path.join(home, '.zcode', 'cli', 'config.json'),
       events: ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
       hooksPath: ['hooks', 'events'],
       recallNote: 'Record managed SKILL.md reads and return up to 3 local matches on UserPromptSubmit and collect correction and failure fingerprints.',
@@ -198,11 +337,11 @@ export const BUILTIN_ADAPTERS = [
     mechanism: 'mcp',
     capabilities: {},
     resume: 'MCP tools only — recall/capture are model-called; no automatic hook capture',
-    projectFiles: (cwd: any) => [path.join(cwd, '.workbuddy', 'mcp.json')],
-    homeFiles: (home: any) => [path.join(home, '.workbuddy', 'mcp.json')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.workbuddy', 'mcp.json')],
+    homeFiles: (home: string) => [path.join(home, '.workbuddy', 'mcp.json')],
     mcpConfig: {
-      project: (cwd: any) => path.join(cwd, '.workbuddy', 'mcp.json'),
-      user: (home: any) => path.join(home, '.workbuddy', 'mcp.json'),
+      project: (cwd: string) => path.join(cwd, '.workbuddy', 'mcp.json'),
+      user: (home: string) => path.join(home, '.workbuddy', 'mcp.json'),
       serversPath: ['mcpServers'],
       server: 'nebis',
       host: 'workbuddy',
@@ -258,7 +397,7 @@ export const BUILTIN_ADAPTERS = [
 ]
 
 /** Adapters we publish but do not bundle. Listed so doctor can report them missing. */
-export const KNOWN_EXTERNAL = [
+export const KNOWN_EXTERNAL: Adapter[] = [
   {
     id: 'deepseek-harness',
     label: 'DeepSeek Harness',
@@ -291,8 +430,8 @@ export const KNOWN_EXTERNAL = [
     exportTargets: { project: ['.opencode', 'skill'], user: ['.config', 'opencode', 'skill'] },
     // `adapters --apply` installs this file, so `doctor` has to look at the
     // same paths or the two commands disagree about whether it is installed.
-    projectFiles: (cwd: any) => [path.join(cwd, '.opencode', 'plugin', 'nebis.js')],
-    homeFiles: (home: any) => [path.join(home, '.config', 'opencode', 'plugin', 'nebis.js')],
+    projectFiles: (cwd: string) => [path.join(cwd, '.opencode', 'plugin', 'nebis.js')],
+    homeFiles: (home: string) => [path.join(home, '.config', 'opencode', 'plugin', 'nebis.js')],
     resume: 'no blocking end-of-turn hook — records on session execution end or session.idle, or use an external scheduler',
     notes: [
       'plugin verified on opencode 2.6.4: { id, setup } + event.subscribe for session.execution.* and session.idle, session.context({sessionID}) → flat {type,text} / {type,content,tokens}',
@@ -313,7 +452,7 @@ export const KNOWN_EXTERNAL = [
  * was listed and 0/4 when the package was installed. A third-party manifest may
  * declare its own levels; this table is what the kernel itself has measured.
  */
-export const VERIFICATION = {
+export const VERIFICATION: Record<string, VerificationEntry> = {
   'claude-code': {
     tier: 'T0',
     supportLevel: 'committed',

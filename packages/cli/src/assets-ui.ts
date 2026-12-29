@@ -26,6 +26,8 @@ import { buildAssetView, buildCopyPrompt } from './assets-ui-view.js'
 import { resolveLocale } from './locale.js'
 import { assertDays } from './days.js'
 import { oneLine } from './text.js'
+import type { AssetView, AssetViewPayload, PendingAssetView, TeamAssetView } from './assets-ui-view.js'
+import type { CliFlags } from './types.js'
 
 export { isExpiredOn, parseTagInputValue, versionsWithDiffs } from './assets-ui-diff.js'
 export { buildAssetView } from './assets-ui-view.js'
@@ -33,10 +35,10 @@ export { buildAssetView } from './assets-ui-view.js'
 const ICON_DATA_URI =
   'data:image/svg+xml,%3Csvg%20xmlns=%27http://www.w3.org/2000/svg%27%20viewBox=%270%200%20512%20512%27%3E%3Crect%20width=%27512%27%20height=%27512%27%20rx=%27112%27%20fill=%27%230F172A%27/%3E%3Ccircle%20cx=%27246%27%20cy=%27256%27%20r=%27146%27%20fill=%27none%27%20stroke=%27%23F8FAFC%27%20stroke-width=%2728%27/%3E%3Ccircle%20cx=%27246%27%20cy=%27256%27%20r=%2794%27%20fill=%27none%27%20stroke=%27%2338BDF8%27%20stroke-width=%2726%27/%3E%3Cpath%20d=%27M274%20282%20L332%20340%20L432%20240%27%20fill=%27none%27%20stroke=%27%230F172A%27%20stroke-width=%2758%27%20stroke-linecap=%27square%27%20stroke-linejoin=%27miter%27%20stroke-miterlimit=%276%27/%3E%3Cpath%20d=%27M282%20290%20L332%20340%20L424%20248%27%20fill=%27none%27%20stroke=%27%23FBBF24%27%20stroke-width=%2730%27%20stroke-linecap=%27butt%27%20stroke-linejoin=%27miter%27%20stroke-miterlimit=%276%27/%3E%3C/svg%3E'
 
-export function exampleAssetView(locale: any = 'zh', now: any = Date.now()) {
+export function exampleAssetView(locale: string = 'zh', now: number = Date.now()): AssetViewPayload {
   const zh = locale === 'zh'
-  const iso = (daysAgo: any) => new Date(now - daysAgo * 86_400_000).toISOString()
-  const assets: any[] = zh
+  const iso = (daysAgo: number) => new Date(now - daysAgo * 86_400_000).toISOString()
+  const assets: AssetView[] = zh
     ? [
         {
           id: 'ex-weekly-report',
@@ -273,7 +275,7 @@ export function exampleAssetView(locale: any = 'zh', now: any = Date.now()) {
     a.copyPrompt = buildCopyPrompt(a.title, a.body, a.kind, locale, { when: a.when ?? '', notWhen: a.notWhen ?? '' })
   }
 
-  const pending: any[] = zh
+  const pending: PendingAssetView[] = zh
     ? [
         {
           id: 'ex-p-1',
@@ -339,7 +341,7 @@ export function exampleAssetView(locale: any = 'zh', now: any = Date.now()) {
         },
       ]
 
-  const teamAssets: any[] = zh
+  const teamAssets: TeamAssetView[] = zh
     ? [
         {
           id: 'team-onboarding',
@@ -390,13 +392,13 @@ export function exampleAssetView(locale: any = 'zh', now: any = Date.now()) {
     projectName: zh ? '示例工作区' : 'Sample workspace',
     summary: {
       totalAssets: assets.length,
-      rules: assets.filter((a: any) => a.kind === 'rule').length,
-      playbooks: assets.filter((a: any) => a.kind === 'playbook').length,
-      reusesInWindow: assets.reduce((s: any, a: any) => s + a.reuses, 0),
-      reusesTotal: assets.reduce((s: any, a: any) => s + a.reusesTotal, 0),
+      rules: assets.filter((a) => a.kind === 'rule').length,
+      playbooks: assets.filter((a) => a.kind === 'playbook').length,
+      reusesInWindow: assets.reduce((s, a) => s + a.reuses, 0),
+      reusesTotal: assets.reduce((s, a) => s + a.reusesTotal, 0),
       pendingCount: pending.length,
       teamCount: teamAssets.length,
-      verifiedCount: assets.filter((a: any) => a.tier !== 'T0').length,
+      verifiedCount: assets.filter((a) => a.tier !== 'T0').length,
       generatedSkipped: 0,
     },
     assets,
@@ -459,7 +461,7 @@ export function exampleAssetView(locale: any = 'zh', now: any = Date.now()) {
   }
 }
 
-function safeJsonForHtml(value: any) {
+function safeJsonForHtml(value: unknown): string {
   return JSON.stringify(value)
     .replace(/</g, '\\u003c')
     .replace(/>/g, '\\u003e')
@@ -469,7 +471,12 @@ function safeJsonForHtml(value: any) {
 }
 
 
-export function renderAssetsHtml(view: any, { exampleView = null, realView = null }: any = {}) {
+export interface RenderAssetsOptions {
+  exampleView?: AssetViewPayload | null
+  realView?: AssetViewPayload | null
+}
+
+export function renderAssetsHtml(view: AssetViewPayload, { exampleView = null, realView = null }: RenderAssetsOptions = {}): string {
   const locale = view.locale === 'zh' ? 'zh' : 'en'
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
@@ -484,7 +491,7 @@ export function renderAssetsHtml(view: any, { exampleView = null, realView = nul
     real: isExample ? emptyReal : view,
     example: isExample ? view : (exampleView ?? exampleAssetView(locale)),
   }
-  const t = (z: any, e: any) => (zh ? z : e)
+  const t = (z: string, e: string) => (zh ? z : e)
   const clientJs = buildAssetsClientJs({ iconDataUri: ICON_DATA_URI, parseTagInputValue, isExpiredOn })
   return `<!doctype html>
 <html lang="${zh ? 'zh-CN' : 'en'}">
@@ -509,7 +516,11 @@ ${renderAssetsModals(t)}
 `
 }
 
-export function saveAssetsHtml(view: any, cwd: any, { file: targetFile = null, exampleView = null, realView = null }: any = {}) {
+export interface SaveAssetsOptions extends RenderAssetsOptions {
+  file?: string | null
+}
+
+export function saveAssetsHtml(view: AssetViewPayload, cwd: string, { file: targetFile = null, exampleView = null, realView = null }: SaveAssetsOptions = {}): { path: string; bytes: number } {
   const html = renderAssetsHtml(view, { exampleView, realView })
   if (targetFile) {
     const resolved = path.resolve(cwd, targetFile)
@@ -524,7 +535,7 @@ export function saveAssetsHtml(view: any, cwd: any, { file: targetFile = null, e
   return { path: file, bytes: Buffer.byteLength(html) }
 }
 
-export function cmdUi(flags: any, args: any, cwd: any) {
+export function cmdUi(flags: CliFlags, args: string[], cwd: string) {
   if (args.length || flags.rollback || flags.apply || flags.uninstall || (flags.html && flags.json && !flags.write) || (flags.file && !flags.write)) {
     die('ui accepts [--html] [--write [--file <path>]] [--examples] [--days <n>] [--locale en|zh] [--json]', 2)
   }

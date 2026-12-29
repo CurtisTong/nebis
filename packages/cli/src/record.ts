@@ -62,14 +62,154 @@ const VALID_SOURCES = new Set(Object.keys(SOURCES))
 
 export class RecordError extends Error {}
 
-export function parseSource(value: any) {
+export interface BillingRecord {
+  provider: string
+  model: string
+  input: number
+  cacheRead: number
+  cacheWrite: number
+  output: number
+}
+
+export interface Measurements {
+  billing?: BillingRecord
+  requestId?: string
+  accepted?: boolean
+  humanMinutes?: number
+  taskHash?: string
+  turn?: string
+  usageKind?: string
+}
+
+export interface NormalizedSignal {
+  type: string
+  name: string
+  count: number
+  refs: string[]
+  categories?: Record<string, number>
+}
+
+export interface TranscriptCorrectionRow {
+  ts: string | null
+  task?: string
+  turn?: string
+}
+
+export interface TranscriptUsageRow extends TranscriptCorrectionRow {
+  requestId: string
+  tokens: { in: number; out: number }
+  billing?: BillingRecord
+}
+
+export interface TranscriptDetails {
+  claude?: {
+    usage: TranscriptUsageRow[]
+    corrections: TranscriptCorrectionRow[]
+  }
+}
+
+export interface NormalizedRecord {
+  id: string
+  ts: string
+  source: string
+  tool: string
+  session: string
+  project: string | null
+  cwd: string
+  payloadCwd?: string
+  outcome: string
+  signals: NormalizedSignal[]
+  billing?: BillingRecord
+  requestId?: string
+  accepted?: boolean
+  humanMinutes?: number
+  taskHash?: string
+  turn?: string
+  usageKind?: string
+  claude?: {
+    usage: TranscriptUsageRow[]
+    corrections: TranscriptCorrectionRow[]
+  }
+  artifacts: { skills_used: string[]; files_written: number }
+  tokens: { in: number; out: number }
+  event?: string
+  taskId?: string
+  [key: string]: unknown
+}
+
+export interface AnonymousSessionOptions {
+  tool: string
+  source: string
+  cwd: string
+  transcriptRequestId?: unknown
+}
+
+export interface NormalizeOptions {
+  tool?: string
+  cwd?: string
+  source?: string
+}
+
+export interface DecideTriggerOptions {
+  n?: number
+  hasLearnableInWindow?: boolean
+}
+
+export interface TriggerDecision {
+  reflect: boolean
+  reason: string
+  counter: number
+  reset?: boolean
+}
+
+interface RawRecord {
+  [key: string]: unknown
+  event_id?: unknown
+  eventId?: unknown
+  requestHash?: unknown
+  requestId?: unknown
+  request_id?: unknown
+  billing?: { requestId?: unknown } | null
+  hook_event_name?: unknown
+  hookEventName?: unknown
+  event?: unknown
+  tool_use_id?: unknown
+  toolUseId?: unknown
+  task_id?: unknown
+  taskId?: unknown
+  turn_id?: unknown
+  turnId?: unknown
+  accepted?: unknown
+  humanMinutes?: unknown
+  usage?: unknown
+  corrections?: unknown
+  claude?: unknown
+  signals?: unknown
+  outcome?: unknown
+  ts?: unknown
+  tool?: unknown
+  session?: unknown
+  session_id?: unknown
+  cwd?: unknown
+  payloadCwd?: unknown
+  usageKind?: unknown
+  tokens?: { in?: unknown; out?: unknown } | null
+  artifacts?: { skills_used?: unknown; files_written?: unknown } | null
+}
+
+const isSafeInteger = (value: unknown): value is number => Number.isSafeInteger(value)
+const isInteger = (value: unknown): value is number => Number.isInteger(value)
+const isFiniteNumber = (value: unknown): value is number => Number.isFinite(value)
+const isSignalType = (value: unknown): value is string => typeof value === 'string' && VALID_SIGNALS.has(value)
+
+export function parseSource(value: unknown): string {
   const source = value ?? 'agent'
-  if (!VALID_SOURCES.has(source)) {
+  if (!VALID_SOURCES.has(source as string)) {
     throw new RecordError(
       `unknown source: ${JSON.stringify(source)} (known: ${[...VALID_SOURCES].join(', ')})`,
     )
   }
-  return source
+  return source as string
 }
 
 /**
@@ -79,26 +219,35 @@ export function parseSource(value: any) {
  * one buggy adapter could make the total negative or Infinity, which is the
  * opposite of an auditable number.
  */
-function nonNegativeInt(value: any) {
-  return Number.isSafeInteger(value) && value >= 0 ? value : 0
+function nonNegativeInt(value: unknown): number {
+  return isSafeInteger(value) && value >= 0 ? value : 0
 }
 
 // 仅接受模型或供应商标识，拒绝 URL、凭据和自由文本。
-function isIdentifier(value: any) {
+function isIdentifier(value: unknown): value is string {
   return typeof value === 'string' && /^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(value) &&
     !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(value)
 }
 
-export function billingOf(value: any) {
-  if (!isIdentifier(value?.provider) || !isIdentifier(value.model)) return null
-  const { provider, model, cacheRead, cacheWrite, output, inputIncludesCache = false } = value
-  if (typeof inputIncludesCache !== 'boolean' || !Number.isSafeInteger(value.input) ||
-      !Number.isSafeInteger(cacheRead) || !Number.isSafeInteger(cacheWrite)) return null
-  const input = inputIncludesCache ? value.input - cacheRead - cacheWrite : value.input
+export function billingOf(value: unknown): BillingRecord | null {
+  const raw = value as {
+    provider?: unknown
+    model?: unknown
+    input?: unknown
+    cacheRead?: unknown
+    cacheWrite?: unknown
+    output?: unknown
+    inputIncludesCache?: unknown
+  } | null | undefined
+  if (!raw || !isIdentifier(raw.provider) || !isIdentifier(raw.model)) return null
+  const { provider, model, cacheRead, cacheWrite, output, inputIncludesCache = false } = raw
+  if (typeof inputIncludesCache !== 'boolean' || !isSafeInteger(raw.input) ||
+      !isSafeInteger(cacheRead) || !isSafeInteger(cacheWrite)) return null
+  const input = inputIncludesCache ? raw.input - cacheRead - cacheWrite : raw.input
   const counts = [input, cacheRead, cacheWrite, output]
-  if (!counts.every((n: any) => Number.isSafeInteger(n) && n >= 0) ||
-      !Number.isSafeInteger(input + cacheRead + cacheWrite + output)) return null
-  return { provider, model, input, cacheRead, cacheWrite, output }
+  if (!counts.every((n) => isSafeInteger(n) && n >= 0) ||
+      !isSafeInteger(input + cacheRead + cacheWrite + (output as number))) return null
+  return { provider, model, input, cacheRead, cacheWrite, output: output as number }
 }
 
 export function hostIdDigest(value: unknown): string | null {
@@ -106,7 +255,7 @@ export function hostIdDigest(value: unknown): string | null {
 }
 
 // 插件在发往内核前已做摘要。直接提交的 requestId 始终按原文处理。
-function requestDigest(id: any, hash: any = undefined) {
+function requestDigest(id: unknown, hash: unknown = undefined): string | null {
   if (typeof id === 'string' && id.trim()) return sha256(id)
   return typeof hash === 'string' && /^[a-f0-9]{64}$/.test(hash) ? hash : null
 }
@@ -114,95 +263,122 @@ function requestDigest(id: any, hash: any = undefined) {
 const placeholderRequests = new Set(['', 'unknown', 'Unknown', 'UNKNOWN'].map(sha256))
 
 // 任务和轮次可能是局部序号，只用于隔离，不能单独证明重投。
-export function anonymousSession(raw: any, { tool, source, cwd, transcriptRequestId = undefined }: any) {
-  const id = (value: any) => typeof value === 'string' && value.trim() && !/^unknown$/i.test(value.trim()) ? value : null
-  const event = id(raw.event_id ?? raw.eventId)
-  const hash = placeholderRequests.has(raw.requestHash) ? null : raw.requestHash
-  const request = requestDigest(id(raw.requestId ?? raw.request_id ?? raw.billing?.requestId), hash)
+export function anonymousSession(raw: unknown, { tool, source, cwd, transcriptRequestId = undefined }: AnonymousSessionOptions): string {
+  const payload = raw as RawRecord
+  const id = (value: unknown): string | null => typeof value === 'string' && value.trim() && !/^unknown$/i.test(value.trim()) ? value : null
+  const event = id(payload.event_id ?? payload.eventId)
+  const hash = placeholderRequests.has(payload.requestHash as string) ? null : payload.requestHash
+  const request = requestDigest(id(payload.requestId ?? payload.request_id ?? payload.billing?.requestId), hash)
     ?? requestDigest(id(transcriptRequestId))
-  const kind = id(raw.hook_event_name ?? raw.hookEventName ?? raw.event)
-  const call = id(raw.tool_use_id ?? raw.toolUseId)
+  const kind = id(payload.hook_event_name ?? payload.hookEventName ?? payload.event)
+  const call = id(payload.tool_use_id ?? payload.toolUseId)
   // 一次模型请求可并行调用多个工具，单有请求标识无法区分这些失败。
   if (!event && (!request || (kind === 'PostToolUseFailure' && !call))) {
     return `anon-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
   }
-  const task = hostIdDigest(raw.task_id ?? raw.taskId)
-  const turn = hostIdDigest(raw.turn_id ?? raw.turnId)
+  const task = hostIdDigest(payload.task_id ?? payload.taskId)
+  const turn = hostIdDigest(payload.turn_id ?? payload.turnId)
   return `anon-${sha256(JSON.stringify([source, tool, cwd, kind, event, request, call, task, turn])).slice(0, 24)}`
 }
 
-export function measurements(raw: any): any {
-  const fields: any = {}
-  const billing = billingOf(raw.billing)
+export function measurements(raw: unknown): Measurements {
+  const payload = raw as RawRecord
+  const fields: Measurements = {}
+  const billing = billingOf(payload.billing)
   if (billing) fields.billing = billing
-  const request = requestDigest(raw.requestId ?? raw.request_id ?? raw.billing?.requestId, raw.requestHash)
+  const request = requestDigest(payload.requestId ?? payload.request_id ?? payload.billing?.requestId, payload.requestHash)
   if (request) fields.requestId = request
-  if (typeof raw.accepted === 'boolean') fields.accepted = raw.accepted
-  if (Number.isFinite(raw.humanMinutes) && raw.humanMinutes >= 0 && raw.humanMinutes <= Number.MAX_SAFE_INTEGER) {
-    fields.humanMinutes = raw.humanMinutes
+  if (typeof payload.accepted === 'boolean') fields.accepted = payload.accepted
+  if (isFiniteNumber(payload.humanMinutes) && payload.humanMinutes >= 0 && payload.humanMinutes <= Number.MAX_SAFE_INTEGER) {
+    fields.humanMinutes = payload.humanMinutes
   }
   return fields
 }
 
 // 转录明细和顶层记录采用相同的白名单；明细中的标识已由钩子摘要。
 // 字段名 `claude` 是 payload 的 schema，接受与否只看形状，不看宿主名。
-function transcriptDetails(value: any) {
-  if (!Array.isArray(value?.usage) || !Array.isArray(value.corrections)) return {}
-  const link = (row: any) => {
-    const valid = (v: any) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
-    const stamp = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
+function transcriptDetails(value: unknown): TranscriptDetails {
+  const raw = value as { usage?: unknown; corrections?: unknown } | null | undefined
+  if (!raw || !Array.isArray(raw.usage) || !Array.isArray(raw.corrections)) return {}
+  const link = (row: unknown): TranscriptCorrectionRow => {
+    const item = row as { ts?: unknown; task?: unknown; turn?: unknown } | null | undefined
+    const valid = (v: unknown): v is string => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)
+    const stamp = typeof item?.ts === 'string' ? Date.parse(item.ts) : NaN
+    const task = item?.task
+    const turn = item?.turn
     return { ts: Number.isFinite(stamp) ? new Date(stamp).toISOString() : null,
-      ...(valid(row?.task) && { task: row.task }), ...(valid(row?.turn) && { turn: row.turn }) }
+      ...(valid(task) && { task }), ...(valid(turn) && { turn }) }
   }
-  const usage: any[] = []
-  for (const row of value.usage) {
-    if (typeof row?.requestId !== 'string' || !/^[a-f0-9]{64}$/.test(row.requestId)) return {}
-    const billing = billingOf(row.billing)
-    const tokens = { in: nonNegativeInt(row.tokens?.in), out: nonNegativeInt(row.tokens?.out) }
-    usage.push({ ...link(row), requestId: row.requestId, tokens, ...(billing && { billing }) })
+  const usage: TranscriptUsageRow[] = []
+  for (const row of raw.usage) {
+    const item = row as {
+      requestId?: unknown
+      billing?: unknown
+      tokens?: { in?: unknown; out?: unknown } | null
+      ts?: unknown
+      task?: unknown
+      turn?: unknown
+    } | null | undefined
+    if (typeof item?.requestId !== 'string' || !/^[a-f0-9]{64}$/.test(item.requestId)) return {}
+    const billing = billingOf(item.billing)
+    const tokens = { in: nonNegativeInt(item.tokens?.in), out: nonNegativeInt(item.tokens?.out) }
+    usage.push({ ...link(item), requestId: item.requestId, tokens, ...(billing && { billing }) })
   }
-  return { claude: { usage, corrections: value.corrections.map(link) } }
+  return { claude: { usage, corrections: raw.corrections.map(link) } }
 }
 
 function todayStamp() {
   return new Date().toISOString().slice(0, 10).replace(/-/g, '')
 }
 
-export function normalize(raw: any, { tool = 'unknown', cwd = process.cwd(), source = 'agent' }: any = {}) {
+export function normalize(raw: unknown, { tool = 'unknown', cwd = process.cwd(), source = 'agent' }: NormalizeOptions = {}): NormalizedRecord {
   if (raw === null || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new RecordError('record must be a JSON object')
   }
+  const payload = raw as RawRecord
 
-  const signals = Array.isArray(raw.signals) ? raw.signals : []
-  const cleaned: any[] = []
-  for (const s of signals) {
-    if (!VALID_SIGNALS.has(s?.type)) {
-      if (s?.type === 'S0') throw new RecordError('S0 signals are forbidden and must never be recorded')
-      throw new RecordError(`invalid signal type: ${JSON.stringify(s?.type)}`)
+  const signals = Array.isArray(payload.signals) ? payload.signals : []
+  const cleaned: NormalizedSignal[] = []
+  for (const rawSignal of signals) {
+    const s = rawSignal as {
+      type?: unknown
+      categories?: unknown
+      name?: unknown
+      count?: unknown
+      refs?: unknown
+    }
+    const type = s?.type
+    if (!isSignalType(type)) {
+      if (type === 'S0') throw new RecordError('S0 signals are forbidden and must never be recorded')
+      throw new RecordError(`invalid signal type: ${JSON.stringify(type)}`)
     }
     // What kind of feedback a correction was, when the adapter classified it.
     // Unknown keys are dropped and the counts are bounded: this is data from a
     // payload, and `analytics`/`classify` read it.
-    const categories: any = {}
-    if (s.categories && typeof s.categories === 'object' && !Array.isArray(s.categories)) {
+    const categories: Record<string, number> = {}
+    const rawCategories = s.categories
+    if (rawCategories && typeof rawCategories === 'object' && !Array.isArray(rawCategories)) {
+      const map = rawCategories as Record<string, unknown>
       for (const key of CORRECTION_CATEGORIES) {
-        const value = nonNegativeInt(s.categories[key])
+        const value = nonNegativeInt(map[key])
         if (value > 0) categories[key] = Math.min(value, 99)
       }
     }
+    const name = s.name
+    const count = s.count
     cleaned.push({
-      type: s.type,
+      type,
       // Payload-derived, and never meant to carry a line break: a record is a
       // one-line summary, and the renderer must not have to defend itself.
-      name: oneLine(String(s.name ?? 'unnamed'), MAX_SIGNAL_NAME_LENGTH),
-      count: Number.isInteger(s.count) && s.count > 0 ? s.count : 1,
-      refs: Array.isArray(s.refs) ? s.refs.slice(0, MAX_SIGNAL_REFS).map((ref: any) => oneLine(String(ref), MAX_REF_LENGTH)) : [],
+      name: oneLine(String(name ?? 'unnamed'), MAX_SIGNAL_NAME_LENGTH),
+      count: isInteger(count) && count > 0 ? count : 1,
+      refs: Array.isArray(s.refs) ? s.refs.slice(0, MAX_SIGNAL_REFS).map((ref) => oneLine(String(ref), MAX_REF_LENGTH)) : [],
       ...(Object.keys(categories).length > 0 ? { categories } : {}),
     })
   }
 
-  const outcome = raw.outcome ?? 'unknown'
-  if (!['success', 'partial', 'failed', 'aborted', 'unknown'].includes(outcome)) {
+  const outcome = payload.outcome ?? 'unknown'
+  if (!['success', 'partial', 'failed', 'aborted', 'unknown'].includes(outcome as string)) {
     throw new RecordError(`invalid outcome: ${outcome}`)
   }
 
@@ -210,9 +386,10 @@ export function normalize(raw: any, { tool = 'unknown', cwd = process.cwd(), sou
   // one is not: the reflection window is `ts >= since`, so a record stamped in
   // 2099 re-enters every later batch and inflates its size forever. A small
   // tolerance covers ordinary clock skew between host and kernel.
-  const parsed = typeof raw.ts === 'string' ? Date.parse(raw.ts) : NaN
+  const rawTs = payload.ts
+  const parsed = typeof rawTs === 'string' ? Date.parse(rawTs) : NaN
   const ts =
-    Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : raw.ts
+    Number.isNaN(parsed) || parsed > Date.now() + FUTURE_TOLERANCE_MS ? nowIso() : rawTs as string
   // Every observation gets an immutable kernel-assigned id. Callers cannot
   // supply or collide one; older queue rows without an id remain readable.
   const day = Number.isFinite(Date.parse(ts))
@@ -220,14 +397,14 @@ export function normalize(raw: any, { tool = 'unknown', cwd = process.cwd(), sou
     : todayStamp()
   const id = `obs-${day}-${randomBytes(6).toString('hex')}`
   const adapterTool =
-    tool !== 'unknown' ? tool : typeof raw.tool === 'string' && raw.tool !== '' ? raw.tool : 'unknown'
-  const given = raw.session ?? raw.session_id
+    tool !== 'unknown' ? tool : typeof payload.tool === 'string' && payload.tool !== '' ? payload.tool : 'unknown'
+  const given = payload.session ?? payload.session_id
   // NEBIS-013: runtimeCwd is owned by the trusted CLI execution context.
   // Untrusted payload `raw.cwd` may never override `cwd` or spoof project tags;
   // the sole narrow exception is a host `plugin` adapter invoked from outside
   // any repository (e.g. DSH spawning from $HOME) reporting an absolute session
   // cwd. In all other cases `raw.cwd` is quarantined in `payloadCwd`.
-  const canonicalPath = (value: any) => {
+  const canonicalPath = (value: string): string => {
     try {
       return fs.realpathSync(value)
     } catch {
@@ -235,34 +412,37 @@ export function normalize(raw: any, { tool = 'unknown', cwd = process.cwd(), sou
     }
   }
   const runtimeCwd = canonicalPath(typeof cwd === 'string' && cwd !== '' ? cwd : process.cwd())
+  const rawPayloadCwdField = payload.payloadCwd
+  const rawCwdField = payload.cwd
   const rawPayloadCwd =
-    typeof raw.payloadCwd === 'string' && raw.payloadCwd.trim() !== ''
-      ? oneLine(raw.payloadCwd, 500)
-      : typeof raw.cwd === 'string' && raw.cwd.trim() !== ''
-        ? oneLine(raw.cwd, 500)
+    typeof rawPayloadCwdField === 'string' && rawPayloadCwdField.trim() !== ''
+      ? oneLine(rawPayloadCwdField, 500)
+      : typeof rawCwdField === 'string' && rawCwdField.trim() !== ''
+        ? oneLine(rawCwdField, 500)
         : null
   const pluginOriginAllowed =
     source === 'plugin' &&
     rawPayloadCwd !== null &&
     path.isAbsolute(rawPayloadCwd) &&
     findProjectRoot(runtimeCwd, { home: os.homedir() }) === null
-  const effectiveCwd = pluginOriginAllowed ? canonicalPath(rawPayloadCwd) : runtimeCwd
+  const effectiveCwd = pluginOriginAllowed ? canonicalPath(rawPayloadCwd as string) : runtimeCwd
   const payloadCwd = rawPayloadCwd && rawPayloadCwd !== effectiveCwd ? rawPayloadCwd : null
   const fields = measurements(raw)
   if (source === 'plugin') {
-    const task = hostIdDigest(raw.task_id ?? raw.taskId)
-    const turn = hostIdDigest(raw.turn_id ?? raw.turnId)
+    const task = hostIdDigest(payload.task_id ?? payload.taskId)
+    const turn = hostIdDigest(payload.turn_id ?? payload.turnId)
     if (task) fields.taskHash = task
     if (turn) fields.turn = turn
   }
-  if (source === 'plugin' && raw.usageKind === 'turn') {
+  if (source === 'plugin' && payload.usageKind === 'turn') {
     // 逐轮用量是插件对 payload 的声明，只保留账本能核对的两类形状：校验通过的
     // billing，或没有 billing 时才给出的非负整数 tokens。billing 校验失败时，
     // 同一行的累计 tokens 不能当成本轮增量。
-    const turnTokens = raw.billing === undefined &&
-      [raw.tokens?.in, raw.tokens?.out].every((n: any) => Number.isSafeInteger(n) && n >= 0)
+    const turnTokens = payload.billing === undefined &&
+      [payload.tokens?.in, payload.tokens?.out].every((n) => isSafeInteger(n) && n >= 0)
     if (fields.billing || turnTokens) fields.usageKind = 'turn'
   }
+  const rawSkillsUsed = payload.artifacts?.skills_used
   return {
     id,
     ts,
@@ -279,31 +459,35 @@ export function normalize(raw: any, { tool = 'unknown', cwd = process.cwd(), sou
     project: null,
     cwd: effectiveCwd,
     ...(payloadCwd ? { payloadCwd } : {}),
-    outcome,
+    outcome: outcome as string,
     signals: cleaned,
     ...fields,
-    ...(source === 'native-hook' && transcriptDetails(raw.claude)),
+    ...(source === 'native-hook' && transcriptDetails(payload.claude)),
     artifacts: {
-      skills_used: Array.isArray(raw.artifacts?.skills_used)
-        ? raw.artifacts.skills_used.slice(0, 20).map(String)
+      skills_used: Array.isArray(rawSkillsUsed)
+        ? rawSkillsUsed.slice(0, 20).map(String)
         : [],
-      files_written: nonNegativeInt(raw.artifacts?.files_written),
+      files_written: nonNegativeInt(payload.artifacts?.files_written),
     },
     tokens: {
-      in: nonNegativeInt(raw.tokens?.in),
-      out: nonNegativeInt(raw.tokens?.out),
+      in: nonNegativeInt(payload.tokens?.in),
+      out: nonNegativeInt(payload.tokens?.out),
     },
   }
 }
 
 /** True when the record carries evidence strong enough to learn from. */
-export function isLearnable(record: any) {
+export function isLearnable(record: unknown): boolean {
   // `signals` is an array in every row `normalize` writes, but a row can also come
   // from an older kernel, a hand edit, or a transcription of one. A row whose
   // signals cannot be read is not learnable — and asking the question must not be
   // the thing that crashes `report`, `analytics` or `reflect`.
-  if (!Array.isArray(record?.signals)) return false
-  return record.signals.some((signal: any) => signal?.type === 'S1' || signal?.type === 'S2')
+  const row = record as { signals?: unknown } | null | undefined
+  if (!row || !Array.isArray(row.signals)) return false
+  return row.signals.some((signal) => {
+    const type = (signal as { type?: unknown } | null | undefined)?.type
+    return type === 'S1' || type === 'S2'
+  })
 }
 
 /**
@@ -316,9 +500,10 @@ export function isLearnable(record: any) {
  * only worth reflecting on if something in the window failed: reflecting on a
  * clean run invents lessons that were never there.
  */
-export function decideTrigger(record: any, counter: any, options: any = {}) {
+export function decideTrigger(record: unknown, counter: unknown, options: DecideTriggerOptions = {}): TriggerDecision {
+  const counterRow = counter as { n?: number }
   const n = options.n ?? 5
-  const next = (counter.n ?? 0) + 1
+  const next = (counterRow.n ?? 0) + 1
   const learnableInWindow = options.hasLearnableInWindow ?? isLearnable(record)
 
   if (next < n) {
@@ -330,7 +515,7 @@ export function decideTrigger(record: any, counter: any, options: any = {}) {
   return { reflect: true, reason: `n-tasks(${n})`, counter: next }
 }
 
-export function summarize(record: any) {
+export function summarize(record: unknown): string {
   // `summarize` is what `reflect` prints per record, and `tool`/`name` arrive from
   // a payload: a newline in either forged an entry that looked like kernel output.
   //
@@ -339,12 +524,15 @@ export function summarize(record: any) {
   // reflection agent had to open the record file to see them. Two per signal and
   // 60 characters each: the listing has to stay scannable, and the full list is
   // still in `--json`.
-  const sig = (record.signals ?? [])
-    .map((s: any) => {
+  const row = record as { signals?: unknown; outcome?: unknown; tool?: unknown }
+  const signals = (row.signals ?? []) as unknown[]
+  const sig = signals
+    .map((rawSignal) => {
+      const s = rawSignal as { type?: unknown; name?: unknown; count?: unknown; refs?: unknown; categories?: Record<string, unknown> | null }
       const refs = (Array.isArray(s.refs) ? s.refs : [])
         .slice(0, MAX_SUMMARY_REFS)
-        .map((ref: any) => oneLine(ref, MAX_SUMMARY_REF_CHARS))
-        .filter((ref: any) => ref !== '')
+        .map((ref) => oneLine(ref, MAX_SUMMARY_REF_CHARS))
+        .filter((ref) => ref !== '')
       const isCandidateOnly =
         s.type === 'S2' &&
         s.categories &&
@@ -356,5 +544,5 @@ export function summarize(record: any) {
       return `${s.type}:${oneLine(s.name)}×${s.count}${isCandidateOnly ? ' [candidate]' : ''}${refs.length > 0 ? ` (${refs.join('; ')})` : ''}`
     })
     .join(' ')
-  return `${oneLine(record.outcome)} ${oneLine(record.tool)} ${sig || '(no signal)'}`
+  return `${oneLine(row.outcome)} ${oneLine(row.tool)} ${sig || '(no signal)'}`
 }

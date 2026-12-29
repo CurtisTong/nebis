@@ -5,6 +5,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import type { AdapterInspection, McpConfigSummary } from './adapters.js'
 import { inspectAll, verificationBadge } from './adapters.js'
 import { applyGc } from './gc.js'
 import { chineseText } from './locale.js'
@@ -18,6 +19,15 @@ import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposal
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.js'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.js'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
+import type { LedgerIntegrityIssue } from './ledger.js'
+import type { ResolvedConfig } from './scope.js'
+import type { DroppedTurnRecord } from './store-memory.js'
+import type { BatchRecord, BatchSummary } from './store.js'
+import type { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
+import { MAX_SKILL_BYTES, skillFileIssues, type SkillFileIssue, type SkillFileProblem } from './skill-trust.js'
+export { MAX_SKILL_BYTES, skillFileIssues }
+export type { SkillFileIssue, SkillFileProblem }
+import type { LoadedTeam, TeamProblem } from './team.js'
 
 /**
  * The "kernel is not on PATH" pair, printed by `doctor` and carried by `--json`.
@@ -46,79 +56,6 @@ export const KERNEL_PATH_ADVICE =
  * `status` can report both without reading the file twice into the same call.
  */
 /**
- * Skills the kernel should not hand to an agent.
- *
- * The proposal path caps a body at 256 KiB; a skill that predates that cap (or
- * was written by hand) can still be enormous or not even be text. Neither is a
- * skill an agent can use, and both are invisible from `skills`, which only
- * lists names.
- */
-export const MAX_SKILL_BYTES = 256 * 1024
-
-
-export function skillFileIssues(cwd: any, { home }: any = {}) {
-  const issues: any[] = []
-  const opts = home === undefined ? { cwd } : { cwd, home }
-  for (const scope of ['project', 'user', 'builtin']) {
-    // A directory with no SKILL.md is not a skill, but leaving it unreported
-    // means a hand-created one (or an interrupted write) is invisible.
-    for (const name of orphanSkillDirs(scope, opts)) {
-      issues.push({ scope, name, bytes: 0, problem: 'no-skill-md', detail: 'no SKILL.md in this directory' })
-    }
-    for (const name of listSkills(scope, opts)) {
-      const file = path.join(skillDir(scope, name, opts), 'SKILL.md')
-      let bytes: any
-      try {
-        bytes = fs.readFileSync(file)
-      } catch {
-        continue
-      }
-      // `detail` is the sentence the text view prints, carried in the JSON so the
-      // machine-readable view says the same thing instead of only encoding it in
-      // `problem: "not-utf8"`.
-      const entry = { scope, name, bytes: bytes.length }
-      // One problem per skill: a 300 KiB non-UTF-8 body is reported by its size
-      // and encoding, not three times over. The listing prints one line each.
-      if (bytes.length > MAX_SKILL_BYTES) {
-        issues.push({ ...entry, problem: 'oversized', detail: `${bytes.length} bytes (limit ${MAX_SKILL_BYTES})` })
-        continue
-      }
-      let decoded = null
-      try {
-        decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
-      } catch {
-        decoded = null
-      }
-      if (decoded === null) {
-        issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
-        continue
-      }
-      // A conflict is one problem with a file and a line number, reported by
-      // `defects.mergeConflicts`; listing the same merge here as an unusable
-      // skill too would count one file twice and hide which is the cause.
-      if (conflictMarker(decoded, { skipFenced: true }) > 0) continue
-
-      // A SKILL.md that loads as text but has no usable frontmatter is just as
-      // unusable to the agent as one that is not UTF-8 — and it used to pass here
-      // and then be *exported*, so `.agents/skills/<name>` pointed at a skill no
-      // host would load. `assertSkillFrontmatter` guards every write; this is the
-      // read-side check for a file that got in another way (hand-written, copied,
-      // or written before the rule existed).
-      try {
-        assertSkillFrontmatter(decoded, { expectedName: name, label: `${name} SKILL.md` })
-      } catch (err: any) {
-        // Only a validation refusal is a content problem. A `ReferenceError` here
-        // once got recorded as `bad-frontmatter` for every skill in the store,
-        // because the import was missing and the catch was wide.
-        if (!(err instanceof ValidationError)) throw err
-        issues.push({ ...entry, problem: 'bad-frontmatter', detail: err.message })
-      }
-    }
-  }
-  return issues
-}
-
-/**
  * Merged memory rows sharing an id.
  *
  * Ids come from `Date.now().toString(36)` plus random, so a clash needs an
@@ -128,10 +65,16 @@ export function skillFileIssues(cwd: any, { home }: any = {}) {
  * ever being named. Reported rather than resolved, because the kernel cannot
  * know which row is the real one.
  */
-export function duplicateMemoryIds(cwd: any) {
-  const found: any[] = []
+export interface DuplicateMemoryId {
+  scope: string
+  id: string
+  count: number
+}
+
+export function duplicateMemoryIds(cwd: string): DuplicateMemoryId[] {
+  const found: DuplicateMemoryId[] = []
   for (const scope of ['project', 'user', 'builtin']) {
-    const counts = new Map()
+    const counts = new Map<string, number>()
     for (const entry of readMemory(scope, { cwd, onError: () => {} })) {
       if (!entry || entry.status !== 'merged' || typeof entry.id !== 'string' || entry.id === '') continue
       counts.set(entry.id, (counts.get(entry.id) ?? 0) + 1)
@@ -186,24 +129,37 @@ export const PROBLEM_GROUPS = [
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],
-]
+] as const
 
+export type ProblemKey = typeof PROBLEM_GROUPS[number][0]
 
-export function summarizeProblems(defects: any) {
-  const groups = PROBLEM_GROUPS.map(([key, label]: any) => {
-    const value = defects?.[key]
+export interface ProblemGroup {
+  key: ProblemKey
+  label: string
+  count: number
+}
+
+export interface ProblemSummary {
+  total: number
+  groups: ProblemGroup[]
+}
+
+export function summarizeProblems(defects: unknown): ProblemSummary {
+  const groups = PROBLEM_GROUPS.map(([key, label]): ProblemGroup => {
+    const value = (defects as Record<string, unknown> | null | undefined)?.[key]
     if (!Array.isArray(value)) return { key, label, count: 0 }
+    const entries: unknown[] = value
     // Some entries carry a count of their own (`pendingInOtherScopes` is one
     // entry per scope). Counting entries would say "1" for a scope holding five
     // proposals, which is the number the reader is deciding about.
-    const counted = value.every((entry: any) => entry && typeof entry.count === 'number')
+    const counted = entries.every((entry) => entry && typeof (entry as { count?: unknown }).count === 'number')
     return {
       key,
       label,
-      count: counted ? value.reduce((sum: any, entry: any) => sum + entry.count, 0) : value.length,
+      count: counted ? entries.reduce((sum: number, entry) => sum + (entry as { count: number }).count, 0) : entries.length,
     }
-  }).filter((group: any) => group.count > 0)
-  return { total: groups.reduce((sum: any, group: any) => sum + group.count, 0), groups }
+  }).filter((group) => group.count > 0)
+  return { total: groups.reduce((sum, group) => sum + group.count, 0), groups }
 }
 
 /**
@@ -216,10 +172,16 @@ export function summarizeProblems(defects: any) {
  * (queue, proposals, runs) are skipped: they are gitignored, so a conflict there
  * means a hand edit, and the unreadable-file warnings already carry the message.
  */
-export function mergeConflictFiles(cwd: any) {
-  const found: any[] = []
-  const inspect = (scope: any, file: any, options: any = undefined) => {
-    let text: any
+export interface MergeConflict {
+  scope: string
+  file: string
+  line: number
+}
+
+export function mergeConflictFiles(cwd: string): MergeConflict[] {
+  const found: MergeConflict[] = []
+  const inspect = (scope: string, file: string, options: { skipFenced?: boolean } | undefined = undefined) => {
+    let text: string
     try {
       text = fs.readFileSync(file, 'utf8')
     } catch {
@@ -242,7 +204,7 @@ export function mergeConflictFiles(cwd: any) {
       }
     }
   }
-  return found.sort((a: any, b: any) => a.file.localeCompare(b.file))
+  return found.sort((a, b) => a.file.localeCompare(b.file))
 }
 
 /**
@@ -252,7 +214,12 @@ export function mergeConflictFiles(cwd: any) {
  * version still needs it. A missing entry is not fatal on its own; it becomes a
  * committed counter or queue the first time someone runs `git add -A`.
  */
-export function ignoreDrift(cwd: any) {
+export interface IgnoreDrift {
+  file: string
+  missing: string[]
+}
+
+export function ignoreDrift(cwd: string): IgnoreDrift {
   const file = path.join(layout('project', { cwd }).root, '.gitignore')
   let text = ''
   try {
@@ -261,8 +228,8 @@ export function ignoreDrift(cwd: any) {
     // A store whose file is gone predates the rule or had it removed; both are
     // drift, and reporting every entry is the honest answer.
   }
-  const lines = new Set(text.split('\n').map((line: any) => line.trim()))
-  return { file, missing: MACHINE_LOCAL_ENTRIES.filter((entry: any) => !lines.has(entry)) }
+  const lines = new Set(text.split('\n').map((line) => line.trim()))
+  return { file, missing: MACHINE_LOCAL_ENTRIES.filter((entry) => !lines.has(entry)) }
 }
 
 /**
@@ -278,14 +245,14 @@ export function ignoreDrift(cwd: any) {
  * Silent when the store is not inside a git work tree, or when git is not
  * available: there is nothing to be wrong about there.
  */
-export function ignoredInGit(storeRoot: any) {
+export function ignoredInGit(storeRoot: string): string[] {
   const result = spawnSync('git', ['rev-parse', '--is-inside-work-tree'], {
     cwd: storeRoot,
     encoding: 'utf8',
     timeout: 2000,
   })
   if (result.status !== 0 || String(result.stdout ?? '').trim() !== 'true') return []
-  const leaked: any[] = []
+  const leaked: string[] = []
   for (const entry of MACHINE_LOCAL_ENTRIES) {
     const check = spawnSync('git', ['check-ignore', '--quiet', path.join('.nebis', entry)], {
       cwd: storeRoot,
@@ -298,3 +265,283 @@ export function ignoredInGit(storeRoot: any) {
   return leaked
 }
 
+/* ------------------------------------------------------- shared view types */
+
+/** A single actionable diagnosis, shared by `doctor --json` and both text views. */
+export interface Diagnosis {
+  code: string
+  severity: string
+  reason: string
+  impact: string
+  remediation: string
+  nextCommand: string | null
+  expectedExitCode: number | null
+  guide?: string
+}
+
+export interface DiagnosticTarget {
+  kind: 'adapter' | 'defect'
+  id?: string
+  key?: string
+  index?: number
+  scope?: string
+  file?: string
+  value?: string
+}
+
+export interface DiagnosticEntry extends Diagnosis {
+  source: 'adapter' | 'defect'
+  adapterId?: string
+  key?: string
+  target: DiagnosticTarget
+}
+
+export type { AdapterInspection } from './adapters.js'
+export type AdapterMcpEntry = McpConfigSummary['entries'][number]
+
+export interface DoctorAdapterRow extends AdapterInspection {
+  recorded: number
+  lastSeen: string | null
+  verdict: string
+  note?: string
+  diagnosis?: Diagnosis
+  [key: string]: unknown
+}
+
+export type { LoadedTeam, TeamProblem } from './team.js'
+
+export interface SkillDescriptionBudget {
+  skills: number
+  skillsByScope: Record<string, number>
+  descChars: number
+  descPct: number
+  contextTokens: number
+}
+
+export interface DoctorBudget extends SkillDescriptionBudget {
+  descBudgetPct: number
+  descOver: boolean
+  memoryTokens: number
+  memoryRatio: number
+  memoryBudgetRatio: number
+  memoryOver: boolean
+  memoryCapRatio: number
+  memoryBudgetReachable: boolean
+  memoryRendered: number
+  memoryDropped: number
+}
+
+export interface SkillTrustView {
+  schema: number
+  ok: boolean
+  generatedAt: string
+  team: ReturnType<typeof diagnoseTeamSkills> | null
+  local: ReturnType<typeof diagnoseLocalSkills>
+}
+
+export type { BatchRecord, BatchSummary } from './store.js'
+
+export interface KernelPathDefect {
+  path: null
+  warning: string
+  advice: string
+}
+
+export interface McpConfigDefect {
+  id: string
+  scope: string
+  file: string
+  reason: string
+  advice?: string
+}
+
+export interface OtherScopePendingDefect {
+  scope: string
+  count: number
+}
+
+export interface MissingReplayDefect {
+  id: string
+  runId: string
+}
+
+export interface UnreadableFileDefect {
+  scope?: string
+  file: string
+  message: string
+  bucket?: string
+  detail?: string
+}
+
+export interface ExpiredClaimDefect {
+  scope: string
+  id: string | null
+  claim: string
+  validUntil: string | null
+}
+
+export interface ScheduledClaimDefect {
+  scope: string
+  id: string | null
+  validFrom: string | null
+}
+
+export interface DanglingTeamLink {
+  skill: string
+  dest: string
+}
+
+export interface MandatoryOverrideDefect {
+  skill: string
+  reason: string
+}
+
+export interface IgnoreDriftDefect {
+  file: string
+  missing: string[]
+  note: string
+}
+
+export interface PendingTransactionDefect {
+  scope: string
+  file: string
+  txState: string
+  status: string
+  txId: string | null
+  proposalId: string | null
+  errorCode: string
+  detail: string
+  advice: string
+}
+
+export interface ConfigErrorDefect {
+  scope: string
+  file: string
+  error: unknown
+}
+
+export interface ConfigValueDefect {
+  scope: string
+  file: string
+  key: string
+  value: unknown
+  problem: string
+}
+
+export interface ClosedBatchDefect {
+  id: unknown
+  records: number
+  closedAt: unknown
+  produced: number | null
+  source: string
+}
+
+export interface IncompleteLedgerDefect {
+  scope: string
+  file: string
+  tailBytes: number
+  tailStart: number
+  parseable: boolean
+  sha256: string | null
+  errorCode: string
+  detail: string
+  advice: string
+}
+
+export interface LedgerIntegrityDefect {
+  scope: string
+  file: string
+  errorCode: string
+  detail: string
+  issues: LedgerIntegrityIssue[]
+  advice: string
+}
+
+export interface UnrollbackableDefect {
+  id: string
+  target: string
+  beforeHash: string
+  reason: string
+  detail?: string | null
+}
+
+export interface BlockedPendingDefect {
+  id: string
+  target: string
+}
+
+export interface VanishedMergeDefect {
+  id: string
+  kind: 'skill' | 'memory'
+  target: string
+  expected: string | null
+}
+
+export interface DoctorDefects {
+  incompleteLedgers: IncompleteLedgerDefect[]
+  ledgerIntegrity: LedgerIntegrityDefect[]
+  kernelNotOnPath: KernelPathDefect[]
+  pluginNotInstalled: string[]
+  configuredNeverTriggered: string[]
+  mcpConfigInvalid: McpConfigDefect[]
+  pendingInOtherScopes: OtherScopePendingDefect[]
+  pendingMissingReplay: MissingReplayDefect[]
+  unreadableProposals: UnreadableFileDefect[]
+  mergeConflicts: MergeConflict[]
+  gitignoreIneffective: string[]
+  expiredClaims: ExpiredClaimDefect[]
+  scheduledClaims: ScheduledClaimDefect[]
+  teamKnowledge: TeamProblem[]
+  danglingTeamLinks: DanglingTeamLink[]
+  mandatoryTeamOverrides: MandatoryOverrideDefect[]
+  ignoreDrift: IgnoreDriftDefect[]
+  unreadableBatch: UnreadableFileDefect[]
+  pendingTransactions: PendingTransactionDefect[]
+  unparsableConfig: ConfigErrorDefect[]
+  invalidConfigValues: ConfigValueDefect[]
+  emptyBatches: ClosedBatchDefect[]
+  emptyStreak: number
+  unusableSkills: SkillFileIssue[]
+  duplicateMemoryIds: DuplicateMemoryId[]
+  unreadableMemory: UnreadableFileDefect[]
+  droppedTurns: DroppedTurnRecord[]
+  unrollbackable: UnrollbackableDefect[]
+  blockedPending: BlockedPendingDefect[]
+  vanishedMerges: VanishedMergeDefect[]
+  reflectionDue: boolean
+  [key: string]: unknown
+}
+
+export interface DoctorTextEnInput {
+  kernelOnPath: string | null
+  rows: DoctorAdapterRow[]
+  pluginMissing: DoctorAdapterRow[]
+  neverTriggered: DoctorAdapterRow[]
+  inUseUnverified: DoctorAdapterRow[]
+  team: LoadedTeam
+  teamProblems: TeamProblem[]
+  danglingTeam: DanglingTeamLink[]
+  mandatoryTeamOverrides: MandatoryOverrideDefect[]
+  problemSummary: ProblemSummary
+  budget: DoctorBudget
+  config: ResolvedConfig
+  mergedMemory: number
+  batch: BatchRecord | null
+  batchProblems: UnreadableFileDefect[]
+  defects: DoctorDefects
+  dropsByReason: Record<string, number>
+  skillTrust: SkillTrustView | null
+  diagnostics?: DiagnosticEntry[]
+}
+
+export interface DoctorTextZhInput {
+  kernelOnPath: string | null
+  rows: DoctorAdapterRow[]
+  budget: DoctorBudget
+  defects: DoctorDefects
+  problemSummary: ProblemSummary
+  team: LoadedTeam
+  batch: BatchRecord | null
+  skillTrust: SkillTrustView | null
+  diagnostics?: DiagnosticEntry[]
+}

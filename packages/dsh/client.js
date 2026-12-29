@@ -1652,7 +1652,7 @@ async function readAssets(store, localeOf, revision, force = false) {
     }
   } catch (err) {
     if (store.get().assetsLoadingKey === key) {
-      store.set({ assetsLoadingKey: null, assetsError: String(err && err.message || err), assetsErrorKey: null });
+      store.set({ assetsLoadingKey: null, assetsError: String(err?.message || err), assetsErrorKey: null });
     }
   }
 }
@@ -1688,7 +1688,7 @@ async function readSummary(store, localeOf, id, { recheck = false } = {}) {
     const action = store.get().action;
     if (action === null || action.id !== id || action.kind !== "approve") return;
     const checked = recheck || action.checked === true;
-    store.set({ action: { ...action, loading: false, checked, error: String(err && err.message || err), errorKey: null } });
+    store.set({ action: { ...action, loading: false, checked, error: String(err?.message || err), errorKey: null } });
   }
 }
 function reveal(node) {
@@ -2146,7 +2146,7 @@ function Bar(props) {
         key: index,
         className: `nb-bar__seg nb-bar__seg--${seg.tone}`,
         style: { width: `${(seg.frac * 100).toFixed(2)}%` },
-        title: seg.label ?? null
+        title: seg.label ?? void 0
       })
     )
   );
@@ -2226,7 +2226,7 @@ function Summary(props) {
       h("h2", { className: "nb-summary__title" }, title),
       total > 0 && oldest > 0 ? h("span", { className: "nb-summary__meta" }, fill(t("summary.oldest"), { d: oldest, unit: oldest === 1 ? t("unit.day") : t("unit.days") })) : null
     ),
-    pending.outsideWindow > 0 ? h("div", { className: "nb-note" }, fill(t("flow.outside"), { n: formatters.count(pending.outsideWindow) })) : null,
+    (pending.outsideWindow ?? 0) > 0 ? h("div", { className: "nb-note" }, fill(t("flow.outside"), { n: formatters.count(pending.outsideWindow) })) : null,
     next
   );
 }
@@ -2460,8 +2460,8 @@ function Flow(props) {
                 {
                   key: name,
                   type: "button",
-                  className: `nb-btn nb-btn--chip${stage.never.has(name) ? " nb-skill--never" : ""}`,
-                  title: stage.never.has(name) ? t("skill.never") : void 0,
+                  className: `nb-btn nb-btn--chip${stage.never?.has(name) ? " nb-skill--never" : ""}`,
+                  title: stage.never?.has(name) ? t("skill.never") : void 0,
                   onClick: (event) => onChain(name, event?.currentTarget ?? null)
                 },
                 name
@@ -3226,7 +3226,8 @@ function TaskInfo({ t, task }) {
   );
 }
 function CorrectionReview({ t, panel, controls, assistant }) {
-  const { value, view, selected, draft = {}, context = "", checks = {} } = panel;
+  const { view, selected, draft = {}, context = "", checks = {} } = panel;
+  const value = panel.value ?? {};
   const { edit, run, show } = controls;
   const back = shortcutButton(t("corr.back"), () => show("corrections"));
   const preview = (decision) => run("correctionPreview", { decision });
@@ -3260,9 +3261,11 @@ function CorrectionReview({ t, panel, controls, assistant }) {
     maxLength,
     onChange: (e) => edit({ draft: { ...draft, [key]: e.target.value }, sameScope: false })
   }));
-  const textLimit = ["memory", "rule"].includes(draft.solution) ? 300 : 500;
-  const tooLong = draft.text?.length > textLimit;
-  const candidate = value.candidates.find((item) => item.id === selected) ?? value.candidates[0];
+  const textLimit = ["memory", "rule"].includes(draft.solution ?? "") ? 300 : 500;
+  const tooLong = (draft.text?.length ?? 0) > textLimit;
+  const candidates = value.candidates ?? [];
+  const rules = value.rules ?? [];
+  const candidate = candidates.find((item) => item.id === selected) ?? candidates[0];
   const form = candidate && h(
     React.Fragment,
     null,
@@ -3322,11 +3325,11 @@ function CorrectionReview({ t, panel, controls, assistant }) {
       ),
       button("ignore", () => preview({ action: "ignore", id: candidate.id }))
     ),
-    value.candidates.length > 1 ? h(
+    candidates.length > 1 ? h(
       "details",
       null,
       h("summary", null, t("corr.more")),
-      value.candidates.filter((item) => item !== candidate).map((item) => shortcutButton(
+      candidates.filter((item) => item !== candidate).map((item) => shortcutButton(
         `${item.tool} · ${item.fingerprints.join(" / ")}`,
         () => edit({ selected: item.id, draft: {}, sameScope: false, context: "" }),
         { key: item.id }
@@ -3382,7 +3385,7 @@ function CorrectionReview({ t, panel, controls, assistant }) {
     null,
     value.warnings?.length ? t("quick.incomplete") : null,
     form || t("corr.empty"),
-    value.rules.map((rule) => {
+    rules.map((rule) => {
       const { tasks, summary } = rule.followup;
       return h(
         "details",
@@ -3397,7 +3400,10 @@ function CorrectionReview({ t, panel, controls, assistant }) {
   );
 }
 function Governance({ t, panel, controls }) {
-  const { view, value, change, reason = "", revisionText } = panel;
+  const { view, change } = panel;
+  const value = panel.value ?? {};
+  const reason = panel.reason ?? "";
+  const revisionText = panel.revisionText;
   const { run, show, edit } = controls;
   const back = shortcutButton(t("gov.back"), () => show("knowledge"));
   const actions = (row2) => h("div", null, t(`gov.${row2.action}`), " · ", row2.ids.join(" + "));
@@ -3406,17 +3412,20 @@ function Governance({ t, panel, controls }) {
     { role: "status" },
     value.proposalId || t("gov.saved")
   ), actions(value), h("p", null, value.next ?? t("gov.refresh")), back);
-  if (view === "governPreview") return h(
-    React.Fragment,
-    null,
-    actions(value.decision),
-    h("p", null, value.decision.reason),
-    value.decision.text && h("pre", { className: "nb-code" }, value.decision.text),
-    value.risk === "high" && h("div", { role: "alert" }, t("gov.high")),
-    value.restored?.map((row2) => h("div", { key: row2.id }, row2.id, h("pre", { className: "nb-code" }, row2.text))),
-    h("div", { className: "nb-note" }, value.next ?? t("gov.confirmNote")),
-    h("div", { className: "nb-quick__row" }, value.token && shortcutButton(t("gov.confirm"), () => run("governConfirm", { token: value.token })), back)
-  );
+  if (view === "governPreview") {
+    const decision = value.decision;
+    return h(
+      React.Fragment,
+      null,
+      actions(decision),
+      h("p", null, decision.reason),
+      decision.text && h("pre", { className: "nb-code" }, decision.text),
+      value.risk === "high" && h("div", { role: "alert" }, t("gov.high")),
+      value.restored?.map((row2) => h("div", { key: row2.id }, row2.id, h("pre", { className: "nb-code" }, row2.text))),
+      h("div", { className: "nb-note" }, value.next ?? t("gov.confirmNote")),
+      h("div", { className: "nb-quick__row" }, value.token && shortcutButton(t("gov.confirm"), () => run("governConfirm", { token: value.token })), back)
+    );
+  }
   const inspect = (ids) => run("governInspect", { ids });
   const prepare = (action, ids, text = void 0) => edit({ change: { action, ids }, revisionText: text, reason: "" });
   if (change) {
@@ -3449,7 +3458,7 @@ function Governance({ t, panel, controls }) {
     );
   }
   if (view === "governInspect") {
-    const { sources } = value;
+    const sources = value.sources ?? [];
     const merge = sources.length === 2 && sources[0].id.split(":")[0] === sources[1].id.split(":")[0];
     return h(
       React.Fragment,
@@ -3465,7 +3474,7 @@ function Governance({ t, panel, controls }) {
       h("div", { className: "nb-quick__row" }, merge && shortcutButton(t("gov.merge"), () => prepare("merge", sources.map((s) => s.id), sources[0].text)), back)
     );
   }
-  const { items, policies, history } = value.governance;
+  const { items = [], policies = [], history = [] } = value.governance ?? {};
   const row = (item, index) => h(
     "div",
     { key: index, className: "nb-quick__line" },
@@ -3498,10 +3507,12 @@ function Governance({ t, panel, controls }) {
   );
 }
 function KnowledgeImpact({ t, panel, controls }) {
-  const { value, query = "", filter = "all" } = panel;
+  const { query = "", filter = "all" } = panel;
+  const value = panel.value ?? {};
   const search = query.trim().toLowerCase();
-  const items = value.versions.filter((v) => {
-    if (filter === "attention" && ["collect-more-data", "keep-monitoring"].includes(v.action)) return false;
+  const versions = value.versions ?? [];
+  const items = versions.filter((v) => {
+    if (filter === "attention" && ["collect-more-data", "keep-monitoring"].includes(v.action ?? "")) return false;
     if (["skill", "memory"].includes(filter) && !v.knowledgeId.startsWith(`${filter}:`)) return false;
     return v.knowledgeId.toLowerCase().includes(search) || v.rows?.some((task) => task.taskId.includes(search));
   });
@@ -3527,8 +3538,8 @@ function KnowledgeImpact({ t, panel, controls }) {
     ))),
     items.length ? h("ul", { className: "nb-quick__list" }, items.map((item) => {
       const values = Object.fromEntries(Object.entries(item).map(([key, value2]) => [key, formatters.count(value2)]));
-      values.acceptanceRatio = item.known > 0 ? `${values.accepted}/${values.known}` : "—";
-      values.recurrenceRatio = item.followed > 0 ? `${values.recurring}/${values.followed}` : "—";
+      values.acceptanceRatio = (item.known ?? 0) > 0 ? `${values.accepted}/${values.known}` : "—";
+      values.recurrenceRatio = (item.followed ?? 0) > 0 ? `${values.recurring}/${values.followed}` : "—";
       const line = (name) => h("div", null, fill(t(`impact.${name}`), values));
       return h(
         "li",
@@ -3569,9 +3580,10 @@ function eventText(t, entry) {
   return [formatters.time(entry.at), word(t, `event.${entry.kind}`, entry.kind), result].filter((v) => v != null).join(" · ");
 }
 function ShortcutPanel({ state, controls, t, scopeLabel, history }) {
-  const { shortcut: panel, meta, today, report } = state;
+  const { shortcut: panel, today, report } = state;
   if (!panel) return null;
-  const { assistant } = meta;
+  const meta = state.meta;
+  const assistant = meta.assistant;
   const { view, value, busy } = panel;
   const { show, run, edit, close } = controls;
   const modePanel = ["mode", "confirm"].includes(view);
@@ -3772,9 +3784,11 @@ function ShortcutPanel({ state, controls, t, scopeLabel, history }) {
   const error = panel.errorKey ? t(panel.errorKey) : panel.error;
   const inline = ["search", "knowledge", "history", "governInspect", "governPreview", "governConfirm", "corrections", "correctionPreview", "correctionConfirm"].includes(view);
   if (view === "source") return null;
+  const wrapper = inline ? "div" : Drawer;
+  const wrapperProps = inline ? { key: view, className: `nb-tool nb-tool--${view}`, id: "nb-shortcut" } : { key: view, id: "nb-shortcut", className: "nb-quick__panel nb-approve", onClose: close };
   return h(
-    inline ? "div" : Drawer,
-    inline ? { key: view, className: `nb-tool nb-tool--${view}`, id: "nb-shortcut" } : { key: view, id: "nb-shortcut", className: "nb-quick__panel nb-approve", onClose: close },
+    wrapper,
+    wrapperProps,
     !inline ? h("div", { className: "nb-summary__line" }, h("strong", null, title), shortcutButton(t("chain.close"), close, { disabled: panel.writing })) : null,
     content,
     busy ? h("div", { role: "status" }, t("act.busy")) : null,
@@ -3875,7 +3889,7 @@ function Workspace({ state, t, controls, scopeLabel }) {
   );
 }
 function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry }) {
-  const { assistant } = state.meta;
+  const assistant = state.meta.assistant;
   const { mode, phase, used, dailyLimit, failures, failureLimit } = assistant;
   const history = reviewHistory(assistant);
   const { today, report, shortcut } = state;
@@ -3891,7 +3905,7 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
   const running = phase && phase !== "idle";
   const issue = assistant.handoff || assistant.error || mode !== "manual" && !assistant.available;
   const empty = report?.coverage?.queue?.complete === null && !report?.history?.days && !report?.capture?.records && !report?.gate?.filed;
-  const next = running ? "progress" : issue ? "issue" : mode === "paused" ? "resume" : assistant.needsExport ? "preview" : total > 0 && pending.rows?.length ? "review" : !capped && (hasBatch || day?.learnable > 0) ? "reflect" : "idle";
+  const next = running ? "progress" : issue ? "issue" : mode === "paused" ? "resume" : assistant.needsExport ? "preview" : total > 0 && pending.rows?.length ? "review" : !capped && (hasBatch || (day?.learnable ?? 0) > 0) ? "reflect" : "idle";
   const trigger = (view, label, main = false) => shortcutButton(label, controls.toggle(view), {
     className: main ? "nb-btn nb-main-action" : "nb-btn",
     disabled: busy,
@@ -3903,9 +3917,9 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
   const proposalLabel = total === 1 ? t("summary.single") : fill(t("summary.pending"), { n: count(total) });
   const batchLabel = batch?.records != null ? fill(t("quick.batch"), { n: count(batch.records) }) : t("home.reflect");
   const facts3 = [
-    pending.wouldPass > 0 && fill(t("home.count"), { n: pending.wouldPass }),
-    pending.refused > 0 && fill(t("home.blockCount"), { n: pending.refused }),
-    pending.oldestDays > 0 && fill(t("summary.oldest"), { d: pending.oldestDays, unit: t(pending.oldestDays === 1 ? "unit.day" : "unit.days") })
+    (pending.wouldPass ?? 0) > 0 && fill(t("home.count"), { n: pending.wouldPass }),
+    (pending.refused ?? 0) > 0 && fill(t("home.blockCount"), { n: pending.refused }),
+    (pending.oldestDays ?? 0) > 0 && fill(t("summary.oldest"), { d: pending.oldestDays, unit: t(pending.oldestDays === 1 ? "unit.day" : "unit.days") })
   ].filter(Boolean);
   let title, description, button;
   switch (next) {
@@ -3950,7 +3964,7 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
     default:
       if (today?.error || today?.errorKey || total > 0 || day?.degraded) title = t("home.unknown");
       else if (!today || today.loading) title = t("home.loading");
-      else if (capped && (hasBatch || day?.learnable > 0)) title = t("home.limit");
+      else if (capped && (hasBatch || (day?.learnable ?? 0) > 0)) title = t("home.limit");
       else title = t(empty ? "home.empty" : "home.clear");
       description = empty ? t("home.emptyNote") : history.length ? eventText(t, history[0]) : t("home.noAction");
       button = empty ? trigger("doctor", t("quick.doctor"), true) : shortcutButton(t("home.openActivity"), () => controls.navigate("activity"), { className: "nb-btn nb-main-action", disabled: busy });
@@ -3964,7 +3978,7 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
   const details = [
     hasBatch && next !== "reflect" && next !== "progress" && batchLabel,
     !hasBatch && day?.counter != null && day.threshold != null && fill(t("quick.progress"), { n: day.counter, limit: day.threshold }),
-    !hasBatch && day?.learnable > 0 && fill(t("quick.learnable"), { n: day.learnable }),
+    !hasBatch && (day?.learnable ?? 0) > 0 && fill(t("quick.learnable"), { n: day?.learnable }),
     day?.degraded && t("quick.degraded")
   ].filter(Boolean);
   return h(
@@ -3985,8 +3999,8 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
     h(
       "div",
       { className: "nb-tools" },
-      day?.corrections > 0 ? shortcutButton(
-        `${t("quick.corrections")} · ${day.corrections}`,
+      (day?.corrections ?? 0) > 0 ? shortcutButton(
+        `${t("quick.corrections")} · ${day?.corrections}`,
         () => controls.navigate("knowledge", "corrections"),
         { disabled: busy }
       ) : null,
@@ -3999,11 +4013,11 @@ function Shortcuts({ state, t, controls, scopeLabel, onReview, onReset, onRetry 
       fill(t("mode.usage"), { used, limit: dailyLimit, failures, max: failureLimit }),
       capped ? t("mode.limit") : null
     ) : null,
-    today?.error || today?.errorKey ? h("div", { role: "alert" }, today.error || t(today.errorKey), shortcutButton(t("act.retry"), onRetry)) : null,
+    today?.error || today?.errorKey ? h("div", { role: "alert" }, today.error || t(today.errorKey ?? ""), shortcutButton(t("act.retry"), onRetry)) : null,
     shortcut?.view === "more" && details.length ? h("div", { className: "nb-context nb-context--compact" }, details.join(" · ")) : null,
     h(ShortcutPanel, { state, controls, t, scopeLabel, history }),
     total > 0 && next !== "review" ? h("h2", { className: "nb-section__title" }, fill(t("home.waiting"), { n: count(total) })) : null,
-    pending.outsideWindow > 0 ? h("div", { className: "nb-note" }, fill(t("flow.outside"), { n: count(pending.outsideWindow) })) : null
+    (pending.outsideWindow ?? 0) > 0 ? h("div", { className: "nb-note" }, fill(t("flow.outside"), { n: count(pending.outsideWindow) })) : null
   );
 }
 
@@ -4047,7 +4061,7 @@ function ApprovalSummary(props) {
     );
   }
   const proposal = summary.proposal ?? {};
-  const veto = gone ? null : row.veto ?? null;
+  const veto = row?.veto ?? null;
   const vetoType = typeof veto?.type === "string" ? veto.type : null;
   const settles = typeof veto?.settles === "boolean" ? veto.settles : vetoType === "target" || vetoType === "rule";
   const unjudged = vetoType === "unreadable";
@@ -4340,7 +4354,7 @@ function Pending(props) {
       const refusing = acting && action.kind === "reject";
       const drawerId = `nb-drawer-${slugOf(row.id)}`;
       const claim = typeof row.claim === "string" ? row.claim.trim() : "";
-      const age = Number.isFinite(row.ageDays) && row.ageDays >= 0 ? row.ageDays === 0 ? t("pending.underDay") : `${row.ageDays} ${row.ageDays === 1 ? t("unit.day") : t("unit.days")}` : null;
+      const age = Number.isFinite(row.ageDays) && (row.ageDays ?? 0) >= 0 ? row.ageDays === 0 ? t("pending.underDay") : `${row.ageDays} ${row.ageDays === 1 ? t("unit.day") : t("unit.days")}` : null;
       const meta = [
         word(t, `scope.${row.scope}`, row.scope),
         word(t, `action.${row.action}`, row.action),
@@ -4504,7 +4518,7 @@ function shortcutControls(store, localeOf, restoreFocus) {
     if (page !== state.page) ownElement(`nb-nav-${page}`)?.focus?.();
     store.set({ ...next, savedPanels, shortcut });
     if (key === "corrections") return run("corrections");
-    if (key === "knowledge" && !shortcut.busy && (!shortcut.value || shortcut.revision !== state.meta.revision)) {
+    if (key === "knowledge" && !shortcut?.busy && (!shortcut?.value || shortcut?.revision !== state.meta.revision)) {
       return run("knowledge");
     }
   };
@@ -4524,7 +4538,7 @@ function shortcutControls(store, localeOf, restoreFocus) {
       store.set({ shortcut: { view: "history", focusId: canReturn ? id : null }, savedPanels });
       return;
     }
-    const overlay = ["mode", "confirm", "doctor"].includes(state.shortcut?.view);
+    const overlay = ["mode", "confirm", "doctor"].includes(state.shortcut?.view ?? "");
     store.set({ shortcut: overlay && previous ? previous : initial(key), savedPanels });
     restoreFocus("shortcut");
   };
@@ -4553,7 +4567,8 @@ function shortcutControls(store, localeOf, restoreFocus) {
     if (!answer.ok) return store.set({ shortcut: result });
     const value = answer.value;
     if (op === "settings" || op === "reflect") {
-      const assistant = current.meta.assistant.version > value.version ? current.meta.assistant : value;
+      const settingsValue = value;
+      const assistant = current.meta.assistant.version > settingsValue.version ? current.meta.assistant : settingsValue;
       const key = slot(current);
       const savedPanels = { ...current.savedPanels };
       const previous = savedPanels[key];
@@ -4639,7 +4654,7 @@ function assetKindLabel(kind, t) {
   return kind === "playbook" ? t("assets.kindPlaybook") : t("assets.kindRule");
 }
 function assetCatLabel(cat, t) {
-  return ASSET_CATS.includes(cat) && cat !== "all" ? t("assets.cat." + cat) : String(cat ?? "");
+  return typeof cat === "string" && ASSET_CATS.includes(cat) && cat !== "all" ? t("assets.cat." + cat) : String(cat ?? "");
 }
 function assetTierText(asset, t) {
   const base = word(t, `assets.tier.${asset.tier}`, asset.tier ?? "");
@@ -4713,7 +4728,7 @@ function AssetCard(props) {
       h(
         "div",
         { className: "nb-acard__main" },
-        h("h3", { className: "nb-acard__title", title: asset.body || asset.title }, asset.title),
+        h("h3", { className: "nb-acard__title", title: asset.body || asset.title || void 0 }, asset.title),
         asset.summary && asset.summary !== asset.title ? h("p", { className: "nb-acard__summary" }, asset.summary) : null,
         h(
           "div",
@@ -4831,7 +4846,7 @@ function AssetsPage(props) {
       await reload();
       return true;
     } catch (err) {
-      toast(String(err && err.message || err));
+      toast(String(err?.message || err));
       return false;
     } finally {
       store.set({ assetBusy: false });
@@ -4867,7 +4882,7 @@ function AssetsPage(props) {
       await reload();
     } catch (err) {
       const current = store.get().assetCapture;
-      if (current !== null) set({ assetCapture: { ...current, busy: false, error: String(err && err.message || err) } });
+      if (current !== null) set({ assetCapture: { ...current, busy: false, error: String(err?.message || err) } });
     }
   };
   const saveCapture = () => {
@@ -5772,7 +5787,7 @@ function Panel(props) {
         if (stopped || poll !== requestId) return;
         clearReceipt();
         failures += 1;
-        store.set({ phase: current.report === null ? "error" : "ready", error: String(err && err.message || err), errorKey: null });
+        store.set({ phase: current.report === null ? "error" : "ready", error: String(err?.message || err), errorKey: null });
         schedule(POLL_ERROR_MS);
       }
     };
@@ -5889,7 +5904,7 @@ function Panel(props) {
       store.set({ action: { ...current, busy: false, ...failure(answer, "act.refused") } });
     } catch (err) {
       const current = store.get().action;
-      const message = String(err && err.message || err);
+      const message = String(err?.message || err);
       if (current === null || current.id !== action.id || current.kind !== action.kind) {
         const failed = { kind: action.kind, id: action.id, value: {}, reason: action.reason, failed: true, error: message, focus: true };
         store.set({
@@ -5925,7 +5940,7 @@ function Panel(props) {
       } catch (err) {
         const open = store.get().why;
         if (open === null || open.id !== action.id) return;
-        store.set({ why: { id: action.id, loading: false, value: null, error: String(err && err.message || err) } });
+        store.set({ why: { id: action.id, loading: false, value: null, error: String(err?.message || err) } });
       }
     })();
   };
@@ -5941,7 +5956,7 @@ function Panel(props) {
           store.set({ team: { loading: false, value: null, error: sentence } });
         }
       } catch (err) {
-        store.set({ team: { loading: false, value: null, error: String(err && err.message || err) } });
+        store.set({ team: { loading: false, value: null, error: String(err?.message || err) } });
       }
     })();
   };
@@ -5965,7 +5980,7 @@ function Panel(props) {
         else store.set({ tracing: false, trace: null, ...failure(answer, "error.traceFailed") });
       } catch (err) {
         if (store.get().traceFor !== ref) return;
-        store.set({ tracing: false, trace: null, traceError: String(err && err.message || err), traceErrorKey: null });
+        store.set({ tracing: false, trace: null, traceError: String(err?.message || err), traceErrorKey: null });
       }
     })();
   };
@@ -5990,7 +6005,7 @@ function Panel(props) {
       } catch (err) {
         const chain2 = store.get().chain;
         if (chain2 === null || chain2.ref !== ref) return;
-        store.set({ chain: { ...chain2, trace: null, loading: false, error: String(err && err.message || err), errorKey: null } });
+        store.set({ chain: { ...chain2, trace: null, loading: false, error: String(err?.message || err), errorKey: null } });
       }
     })();
   };
@@ -6032,7 +6047,7 @@ function Panel(props) {
   const outcomes = Array.isArray(state.outcomes) ? state.outcomes : [];
   const traceError = state.traceErrorKey !== null ? t(state.traceErrorKey) : state.traceError;
   const actionError = state.action === null ? null : state.action.errorKey !== null ? t(state.action.errorKey) : state.action.error;
-  const actingRow = state.action === null ? null : pendingRows.find((row) => row?.id === state.action.id) ?? null;
+  const actingRow = state.action === null ? null : pendingRows.find((row) => row?.id === state.action?.id) ?? null;
   const orphaned = state.action !== null && actingRow === null;
   const pending = report?.gate?.pending ?? {};
   const scope = (report?.store?.scope ?? meta.assistant?.scope) === "project" ? "project" : "user";
@@ -6064,7 +6079,7 @@ function Panel(props) {
       else openAction("approve", row.id, opener);
     }
   }) : null;
-  const modeOpen = ["mode", "confirm"].includes(state.shortcut?.view);
+  const modeOpen = ["mode", "confirm"].includes(state.shortcut?.view ?? "");
   return h(
     "div",
     { className: "nb-page" },
@@ -6206,7 +6221,7 @@ function Panel(props) {
         activity && recentRows.length > 0 ? h(
           Collapsible,
           { label: t("recent.title"), badge: String(recentRows.length), defaultOpen: pendingRows.length === 0 },
-          h(Recent, { recent: report.gate.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) })
+          h(Recent, { recent: report?.gate?.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) })
         ) : null,
         activity && report ? h(
           Section,
@@ -6283,7 +6298,7 @@ function Panel(props) {
               Section,
               { key: "warnings", title: t("section.warnings") },
               h("div", { className: "nb-note nb-note--quiet" }, t("kernel.english")),
-              ...report.warnings.map((line, index) => h("div", { key: index, className: "nb-note" }, `· ${formatters.text(line, 260)}`))
+              ...(report.warnings ?? []).map((line, index) => h("div", { key: index, className: "nb-note" }, `· ${formatters.text(line, 260)}`))
             ) : null
           ),
           h(

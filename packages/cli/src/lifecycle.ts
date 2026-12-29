@@ -1,5 +1,49 @@
 import { sha256Bytes } from './util.js'
 
+export type LifecycleState = 'unreadable' | 'retired' | 'rolled_back' | 'superseded' | 'proposed' | 'scheduled' | 'expired' | 'active'
+export type ConfidenceWord = 'low' | 'medium' | 'high'
+
+export interface LifecycleEntry {
+  status?: unknown
+  validFrom?: unknown
+  validUntil?: unknown
+  evidence?: unknown
+  promotedFrom?: unknown
+  confidence?: unknown
+  supersedes?: unknown
+  kind?: unknown
+}
+
+export interface EvidenceItem {
+  session?: unknown
+  taskId?: unknown
+  signal?: unknown
+  [key: string]: unknown
+}
+
+export interface IndependentEvidence {
+  evidence: EvidenceItem[]
+  independent: EvidenceItem[]
+  duplicateSessions: number
+  duplicateTasks: number
+  distinctSessions: number
+  distinctTasks: number
+}
+
+export interface ConfidenceBasis {
+  observations: number
+  rawObservations: number
+  duplicateSessions: number
+  duplicateTasks: number
+  mechanical: boolean
+  projects: number
+}
+
+export interface ConfidenceResult {
+  confidence: number
+  basis: ConfidenceBasis
+}
+
 /**
  * Memory lifecycle.
  *
@@ -22,7 +66,7 @@ import { sha256Bytes } from './util.js'
  */
 
 /** The date component of an ISO string, or null when it is not a usable date. */
-export function dayOf(value: any) {
+export function dayOf(value: unknown): string | null {
   if (typeof value !== 'string') return null
   const match = /^(\d{4}-\d{2}-\d{2})/.exec(value)
   if (!match) return null
@@ -38,16 +82,17 @@ export function dayOf(value: any) {
  * still applies. Both are needed: an `expired` claim is still merged (nobody
  * retired it), and a `retired` claim is retired whatever its dates say.
  */
-export function lifecycleOf(entry: any, today: any = null) {
+export function lifecycleOf(entry: unknown, today: string | null = null): LifecycleState {
   if (!entry || typeof entry !== 'object') return 'unreadable'
-  if (entry.status === 'retired') return 'retired'
-  if (entry.status === 'rolled_back') return 'rolled_back'
-  if (entry.status === 'superseded') return 'superseded'
-  if (entry.status !== 'merged') return 'proposed'
+  const row = entry as LifecycleEntry
+  if (row.status === 'retired') return 'retired'
+  if (row.status === 'rolled_back') return 'rolled_back'
+  if (row.status === 'superseded') return 'superseded'
+  if (row.status !== 'merged') return 'proposed'
   const now = today ?? new Date().toISOString().slice(0, 10)
-  const from = dayOf(entry.validFrom)
+  const from = dayOf(row.validFrom)
   if (from && from > now) return 'scheduled'
-  const until = dayOf(entry.validUntil)
+  const until = dayOf(row.validUntil)
   // `validUntil` is the last day the claim applies, so it is expired the day
   // after. A date that equals today is still valid — retiring at midnight of the
   // day it was written for would make the field mean something else.
@@ -56,12 +101,12 @@ export function lifecycleOf(entry: any, today: any = null) {
 }
 
 /** Only these entries belong in what the agent reads. */
-export function activeMemory(entries: any, today: any = null) {
-  return (Array.isArray(entries) ? entries : []).filter((entry: any) => lifecycleOf(entry, today) === 'active')
+export function activeMemory<T extends readonly unknown[]>(entries: T, today: string | null = null): T {
+  return (Array.isArray(entries) ? entries : []).filter((entry: unknown) => lifecycleOf(entry, today) === 'active') as unknown as T
 }
 
 /** Counts per lifecycle, for `status` and `doctor`. */
-export function lifecycleSummary(entries: any, today: any = null) {
+export function lifecycleSummary(entries: unknown, today: string | null = null): Record<string, number> {
   const counts: Record<string, number> = { active: 0, scheduled: 0, expired: 0, retired: 0, rolled_back: 0, superseded: 0, proposed: 0 }
   for (const entry of Array.isArray(entries) ? entries : []) {
     const state = lifecycleOf(entry, today)
@@ -87,11 +132,12 @@ export function lifecycleSummary(entries: any, today: any = null) {
  * present) so multiple citations from the same session or task cannot inflate
  * derived confidence.
  */
-export function independentEvidenceOf(entry: any) {
-  const evidence = Array.isArray(entry?.evidence) ? entry.evidence.filter(Boolean) : []
-  const seenSessions = new Set()
-  const seenTasks = new Set()
-  const independent: any[] = []
+export function independentEvidenceOf(entry: unknown): IndependentEvidence {
+  const rawEvidence = (entry as LifecycleEntry | null | undefined)?.evidence
+  const evidence: EvidenceItem[] = Array.isArray(rawEvidence) ? rawEvidence.filter(Boolean) as EvidenceItem[] : []
+  const seenSessions = new Set<string>()
+  const seenTasks = new Set<string>()
+  const independent: EvidenceItem[] = []
   let duplicateSessions = 0
   let duplicateTasks = 0
   for (const item of evidence) {
@@ -119,11 +165,12 @@ export function independentEvidenceOf(entry: any) {
   }
 }
 
-export function confidenceOf(entry: any) {
+export function confidenceOf(entry: unknown): ConfidenceResult {
   const { evidence, independent, duplicateSessions, duplicateTasks } = independentEvidenceOf(entry)
   const observations = independent.length
-  const mechanical = independent.some((item: any) => item.signal === 'S1')
-  const projects = Array.isArray(entry?.promotedFrom) ? entry.promotedFrom.filter(Boolean).length : 0
+  const mechanical = independent.some((item) => item.signal === 'S1')
+  const promotedFrom = (entry as LifecycleEntry | null | undefined)?.promotedFrom
+  const projects = Array.isArray(promotedFrom) ? promotedFrom.filter(Boolean).length : 0
   let score = 0.25 + 0.1 * Math.min(observations, 4)
   if (mechanical) score += 0.1
   if (projects >= 2) score += 0.1
@@ -155,26 +202,27 @@ export function confidenceOf(entry: any) {
  * with a mechanical signal. A proposal may declare less than this and lose
  * nothing; declaring more is an overclaim, which the gate escalates.
  */
-export function confidenceWordOf(entry: any) {
+export function confidenceWordOf(entry: unknown): ConfidenceWord {
   const { confidence } = confidenceOf(entry)
   if (confidence >= 0.7) return 'high'
   if (confidence >= 0.45) return 'medium'
   return 'low'
 }
 
-const CONFIDENCE_RANK = Object.freeze({ low: 0, medium: 1, high: 2 })
+const CONFIDENCE_RANK: Readonly<Record<ConfidenceWord, number>> = Object.freeze({ low: 0, medium: 1, high: 2 })
 
 /**
  * Distinguish a proposal's declared confidence from its evidence-derived
  * confidence without altering the proposal object.
  */
-export function evaluateConfidence(entry: any) {
-  const declared = typeof entry?.confidence === 'string' && Object.hasOwn(CONFIDENCE_RANK, entry.confidence)
-    ? entry.confidence
+export function evaluateConfidence(entry: unknown) {
+  const row = entry as LifecycleEntry | null | undefined
+  const declared = typeof row?.confidence === 'string' && Object.hasOwn(CONFIDENCE_RANK, row.confidence)
+    ? row.confidence as ConfidenceWord
     : null
   const derivedResult = confidenceOf(entry)
   const derived = confidenceWordOf(entry)
-  const overclaimed = declared !== null && (CONFIDENCE_RANK as any)[declared] > (CONFIDENCE_RANK as any)[derived]
+  const overclaimed = declared !== null && CONFIDENCE_RANK[declared] > CONFIDENCE_RANK[derived]
   return {
     declared,
     derived,
@@ -190,12 +238,13 @@ export function evaluateConfidence(entry: any) {
  * `amendMemory` writes `supersedes: <old id>` on the replacement, so a chain is
  * readable in one direction. A claim that was never amended has none.
  */
-export function supersedesOf(entry: any) {
-  return typeof entry?.supersedes === 'string' && entry.supersedes !== '' ? entry.supersedes : null
+export function supersedesOf(entry: unknown): string | null {
+  const supersedes = (entry as LifecycleEntry | null | undefined)?.supersedes
+  return typeof supersedes === 'string' && supersedes !== '' ? supersedes : null
 }
 
 /** Total order for a lifecycle list: active first, dead last, stable inside. */
-export function lifecycleRank(state: any) {
+export function lifecycleRank(state: string): number {
   return ['active', 'scheduled', 'expired', 'retired', 'rolled_back', 'superseded', 'proposed', 'unreadable'].indexOf(state)
 }
 
@@ -208,6 +257,6 @@ export function lifecycleRank(state: any) {
  * test one, and guessing from a short session id would also catch the kernel's
  * own smoke checks — every one of them cites `session: 's'`.
  */
-export function isFixture(proposal: any) {
-  return proposal?.kind === 'fixture'
+export function isFixture(proposal: unknown): boolean {
+  return (proposal as LifecycleEntry | null | undefined)?.kind === 'fixture'
 }

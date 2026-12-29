@@ -7,12 +7,17 @@ import path from 'node:path'
 
 import { ReplayError } from './replay-error.js'
 
-function snapshotPatternList(value: any, label: any) {
+export interface SnapshotSpec {
+  include: string[]
+  exclude: string[]
+}
+
+function snapshotPatternList(value: unknown, label: string): string[] {
   if (value === undefined) return []
   if (!Array.isArray(value) || value.length > 64) {
     throw new ReplayError(`${label} must be an array of at most 64 patterns`)
   }
-  return value.map((raw: any) => {
+  return value.map((raw: unknown) => {
     if (typeof raw !== 'string' || raw.trim() === '' || raw.length > 256) {
       throw new ReplayError(`${label} must contain non-empty path/glob strings`)
     }
@@ -25,19 +30,20 @@ function snapshotPatternList(value: any, label: any) {
   })
 }
 
-export function normalizeSnapshotSpec(value: any) {
+export function normalizeSnapshotSpec(value: unknown): SnapshotSpec {
   if (value === undefined) return { include: [], exclude: [] }
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     throw new ReplayError('task.executor.snapshot must be an object with optional include/exclude arrays')
   }
-  for (const key of Object.keys(value)) {
+  const spec = value as { include?: unknown; exclude?: unknown }
+  for (const key of Object.keys(spec)) {
     if (!['include', 'exclude'].includes(key)) {
       throw new ReplayError(`task.executor.snapshot has unknown key ${JSON.stringify(key)}`)
     }
   }
   return {
-    include: snapshotPatternList(value.include, 'task.executor.snapshot.include'),
-    exclude: snapshotPatternList(value.exclude, 'task.executor.snapshot.exclude'),
+    include: snapshotPatternList(spec.include, 'task.executor.snapshot.include'),
+    exclude: snapshotPatternList(spec.exclude, 'task.executor.snapshot.exclude'),
   }
 }
 
@@ -50,7 +56,7 @@ const SNAPSHOT_SKIP_PATTERNS = [
   /^id_(?:rsa|ed25519|ecdsa|dsa)(?:\.pub)?$/i,
 ]
 
-function snapshotGlob(pattern: any) {
+function snapshotGlob(pattern: string): RegExp {
   let source = pattern.endsWith('/') ? `${pattern}**` : pattern
   let regex = '^'
   for (let index = 0; index < source.length; index += 1) {
@@ -78,7 +84,7 @@ function snapshotGlob(pattern: any) {
   return new RegExp(`${regex}$`)
 }
 
-function snapshotPatternMatches(relative: any, pattern: any, cache: any = new Map()) {
+function snapshotPatternMatches(relative: string, pattern: string, cache: Map<string, RegExp> = new Map()): boolean {
   const normalized = relative.split(path.sep).join('/')
   let regex = cache.get(pattern)
   if (!regex) {
@@ -90,14 +96,14 @@ function snapshotPatternMatches(relative: any, pattern: any, cache: any = new Ma
   return !pattern.includes('/') && regex.test(path.posix.basename(normalized))
 }
 
-function snapshotSensitive(relative: any) {
+function snapshotSensitive(relative: string): boolean {
   const normalized = relative.split(path.sep).join('/')
   return normalized.split('/').some(
-    (segment: any) => SNAPSHOT_SKIP_NAMES.has(segment) || SNAPSHOT_SKIP_PATTERNS.some((pattern: any) => pattern.test(segment)),
+    (segment) => SNAPSHOT_SKIP_NAMES.has(segment) || SNAPSHOT_SKIP_PATTERNS.some((pattern) => pattern.test(segment)),
   )
 }
 
-function walkSnapshotFiles(root: any, dir: any = root, found: any = []) {
+function walkSnapshotFiles(root: string, dir: string = root, found: string[] = []): string[] {
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.isSymbolicLink()) continue
     const full = path.join(dir, entry.name)
@@ -111,7 +117,7 @@ function walkSnapshotFiles(root: any, dir: any = root, found: any = []) {
   return found
 }
 
-function gitTrackedSnapshotFiles(root: any) {
+function gitTrackedSnapshotFiles(root: string): string[] | null {
   const probe = spawnSync('git', ['-C', root, 'rev-parse', '--is-inside-work-tree'], {
     encoding: 'utf8',
     timeout: 10000,
@@ -125,7 +131,7 @@ function gitTrackedSnapshotFiles(root: any) {
   if (listed.status !== 0) {
     throw new ReplayError(`could not list Git-tracked files for snapshot: ${(listed.stderr || '').trim().slice(0, 200)}`)
   }
-  return listed.stdout.split('\0').filter(Boolean).map((entry: any) => entry.split(path.sep).join('/'))
+  return listed.stdout.split('\0').filter(Boolean).map((entry) => entry.split(path.sep).join('/'))
 }
 
 /**
@@ -137,10 +143,10 @@ function gitTrackedSnapshotFiles(root: any) {
  * a non-Git directory with no include list fails closed. The built-in sensitive
  * names and `executor.snapshot.exclude` are applied on top in both modes.
  */
-export function copySnapshot(src: any, dest: any, spec: any = { include: [], exclude: [] }) {
-  const include = Array.isArray(spec.include) ? spec.include : []
-  const exclude = Array.isArray(spec.exclude) ? spec.exclude : []
-  let candidates: any
+export function copySnapshot(src: string, dest: string, spec: SnapshotSpec = { include: [], exclude: [] }): void {
+  const include: string[] = Array.isArray(spec.include) ? spec.include : []
+  const exclude: string[] = Array.isArray(spec.exclude) ? spec.exclude : []
+  let candidates: string[] | null
   if (include.length > 0) {
     candidates = walkSnapshotFiles(src)
   } else {
@@ -151,12 +157,12 @@ export function copySnapshot(src: any, dest: any, spec: any = { include: [], exc
       )
     }
   }
-  const cache = new Map()
-  const selected = candidates.filter((relative: any) => {
-    if (relative.split('/').some((part: any) => part === '' || part === '.' || part === '..')) return false
+  const cache = new Map<string, RegExp>()
+  const selected = candidates.filter((relative) => {
+    if (relative.split('/').some((part) => part === '' || part === '.' || part === '..')) return false
     if (snapshotSensitive(relative)) return false
-    if (include.length > 0 && !include.some((pattern: any) => snapshotPatternMatches(relative, pattern, cache))) return false
-    if (exclude.some((pattern: any) => snapshotPatternMatches(relative, pattern, cache))) return false
+    if (include.length > 0 && !include.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
+    if (exclude.some((pattern) => snapshotPatternMatches(relative, pattern, cache))) return false
     return true
   })
   fs.mkdirSync(dest, { recursive: true })
@@ -166,7 +172,7 @@ export function copySnapshot(src: any, dest: any, spec: any = { include: [], exc
     let safe = true
     for (let index = 0; index < parts.length; index += 1) {
       from = path.join(from, parts[index])
-      let stat: any
+      let stat: fs.Stats
       try {
         stat = fs.lstatSync(from)
       } catch {

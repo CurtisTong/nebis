@@ -21,26 +21,70 @@ import { exists } from './util.js'
 import { createZip } from './zip.js'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.js'
 import { cmdExportPack } from './export-pack.js'
+import type { AppliedExportPlan } from './export.js'
+import type { ExportTarget } from './export-links.js'
+import type { LoadedTeam } from './team.js'
+import type { CliFlags } from './types.js'
 
 export { cmdExportPack } from './export-pack.js'
+
+/** Counts `memoryNoteSuffix` reads from a generated memory-skill result. */
+interface MemoryNoteMemory {
+  entries: number
+  rendered?: number
+  dropped?: number
+  truncated?: number
+}
+
+/** The memory-skill result shapes the `export` command can hold. */
+interface ExportMemoryResult {
+  name?: string
+  entries: number
+  written?: boolean
+  removed?: boolean
+  unchanged?: boolean
+  wouldWrite?: boolean
+  wouldRemove?: boolean
+  error?: string
+  rendered?: number
+  dropped?: number
+  truncated?: number
+  refused?: boolean
+  retained?: boolean
+  lifecycle?: Record<string, number>
+}
+
+/** The index-skill result shapes the `export` command can hold. */
+interface ExportIndexResult {
+  name?: string
+  entries: number
+  written?: boolean
+  removed?: boolean
+  unchanged?: boolean
+  wouldWrite?: boolean
+  wouldRemove?: boolean
+  error?: string
+  refused?: boolean
+  retained?: boolean
+}
 
 /**
  * Say what the renderer left out. A skill that claims to be project memory but
  * silently omits the oldest claims is worse than one that says so.
  */
-function memoryNoteSuffix(memory: any) {
+function memoryNoteSuffix(memory: MemoryNoteMemory) {
   if (!memory || typeof memory.dropped !== 'number') return ''
-  const parts: any[] = []
+  const parts: string[] = []
   if (memory.dropped > 0) {
     parts.push(
       `${memory.rendered} of ${memory.entries} entries; ${memory.dropped} older entr${memory.dropped === 1 ? 'y' : 'ies'} not rendered`,
     )
   }
-  if (memory.truncated > 0) parts.push(`${memory.truncated} claim(s) cut at ${MAX_CLAIM_CHARS} chars`)
+  if ((memory.truncated ?? 0) > 0) parts.push(`${memory.truncated} claim(s) cut at ${MAX_CLAIM_CHARS} chars`)
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
 
-export function cmdExport(flags: any, cwd: any) {
+export function cmdExport(flags: CliFlags, cwd: string) {
   if (flags.pack !== undefined) return cmdExportPack(flags, cwd)
   if (flags.out !== undefined) die('--out requires export --pack', 2)
   if (flags.skill !== undefined) die('--skill is only for export --pack', 2)
@@ -51,10 +95,10 @@ export function cmdExport(flags: any, cwd: any) {
   if (!exists(layout(scope, { cwd: base, home }).root)) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
   }
-  let targets: any
+  let targets: ExportTarget[] | null
   try {
     targets = selectTargets({ tool: flags.tool, all: flags.all }, { cwd: base, home })
-  } catch (err: any) {
+  } catch (err) {
     // A contradictory flag pair is a bad invocation, not a crash.
     if (err instanceof ValidationError) die(err.message, 2)
     throw err
@@ -67,7 +111,7 @@ export function cmdExport(flags: any, cwd: any) {
   // fails loudly instead of shipping a skill with holes.
   const storeRows = readMemory(scope, { cwd: base, home, onError: () => {} })
   const merged = activeMemory(storeRows).filter(
-    (entry: any) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
+    (entry) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
   )
   // What the generated skill deliberately leaves out. A count that only names
   // the included entries says nothing about a claim that expired yesterday.
@@ -86,10 +130,24 @@ export function cmdExport(flags: any, cwd: any) {
   // own view and leaves the team source alone. Loaded before the tiers so a team
   // skill's own `tier` can decide whether it is linked or listed.
   const config = loadConfig(base, home)
-  const team =
+  const team: LoadedTeam =
     scope === 'project'
       ? teamForConfig(config, { cwd: base, home })
-      : { configured: false, skills: [], revoked: [], deprecated: [], problems: [] }
+      : {
+          configured: false,
+          usable: false,
+          root: null,
+          roots: [],
+          manifest: null,
+          skills: [],
+          problems: [],
+          revoked: [],
+          blocked: [],
+          deprecated: [],
+          mandatory: [],
+          policies: [],
+          chain: [],
+        }
 
   // Team admission runs before any generated store file or host link is
   // written. doctor, remote team validate, export and every host-write path
@@ -101,7 +159,7 @@ export function cmdExport(flags: any, cwd: any) {
     home,
     team,
     source: 'export',
-  } as any)
+  })
   const teamTrust = preflight.skillTrust
   const blocking = preflight.blocking
   const admissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
@@ -112,25 +170,25 @@ export function cmdExport(flags: any, cwd: any) {
     : null
   const pruneNames = [
     ...new Set([
-      ...((team.revoked ?? []).map((item: any) => item.name)),
-      ...((team.blocked ?? []).map((item: any) => item.name)),
+      ...((team.revoked ?? []).map((item) => item.name)),
+      ...((team.blocked ?? []).map((item) => item.name)),
       ...((teamTrust?.skills ?? [])
-        .filter((skill: any) => skill.admission === 'denied' || skill.admission === 'excluded' || skill.admission === 'unknown')
-        .map((skill: any) => skill.skill)),
+        .filter((skill) => skill.admission === 'denied' || skill.admission === 'excluded' || skill.admission === 'unknown')
+        .map((skill) => skill.skill)),
     ]),
   ]
   const admittedNames = teamTrust
-    ? new Set(teamTrust.skills.filter((skill: any) => skill.admission === 'admitted').map((skill: any) => skill.skill))
+    ? new Set(teamTrust.skills.filter((skill) => skill.admission === 'admitted').map((skill) => skill.skill))
     : null
   const effectiveTeamSkills = flags.uninstall || !admittedNames
     ? (team.skills ?? [])
-    : (team.skills ?? []).filter((skill: any) => admittedNames.has(skill.name))
-  const admissionLedgerRecord = () => preflight.ledgerRecord!
+    : (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
+  const admissionLedgerRecord = () => preflight.ledgerRecord
 
   // Which skills load every turn and which wait for a matching task. The tier
   // lives in the body's frontmatter, so it travels with the skill — including a
   // team skill, whose provider decides how much context it may cost.
-  const tiers: any = {}
+  const tiers: Record<string, string> = {}
   for (const name of listSkills(scope, { cwd: base, home })) {
     const skill = readSkill(scope, name, { cwd: base, home })
     if (skill) tiers[name] = tierOf(skill.text)
@@ -141,11 +199,11 @@ export function cmdExport(flags: any, cwd: any) {
 
   // A team skill the project does not shadow — or a mandatory team skill — can be on demand too.
   const ownNames = new Set(listSkills(scope, { cwd: base, home }))
-  const teamSkills = effectiveTeamSkills.filter((skill: any) => skill.mandatory === true || !ownNames.has(skill.name))
+  const teamSkills = effectiveTeamSkills.filter((skill) => skill.mandatory === true || !ownNames.has(skill.name))
 
-  let index: any
-  let memory: any
-  let results: any
+  let index: ExportIndexResult
+  let memory: ExportMemoryResult
+  let results: AppliedExportPlan[] = []
   if (admissionRefusal) {
     // A refused export writes no store skill and no new host link. It may only
     // prune existing links to denied/revoked/unknown team skills so a bad link
@@ -159,11 +217,11 @@ export function cmdExport(flags: any, cwd: any) {
       tiers: {},
       revokedSkills: pruneNames,
     }).filter(
-      (plan: any) =>
+      (plan) =>
         plan.action === 'remove' &&
         (plan.level === 'team' ||
           (team.roots ?? (team.root ? [team.root] : [])).some(
-            (r: any) => typeof plan.source === 'string' && plan.source.startsWith(`${path.join(r, 'skills')}${path.sep}`),
+            (r) => typeof plan.source === 'string' && plan.source.startsWith(`${path.join(r, 'skills')}${path.sep}`),
           )),
     )
     if (flags.write) {
@@ -174,16 +232,16 @@ export function cmdExport(flags: any, cwd: any) {
             assertNoPendingStoreTx(scope, { cwd: base, home })
             const record = admissionLedgerRecord()
             if (record) appendLedger(scope, record, { cwd: base, home })
-            results = cleanupPlans.map((plan: any) => applyExport(plan, { write: true }))
+            results = cleanupPlans.map((plan) => applyExport(plan, { write: true }))
           },
           { cwd: base, home },
         )
-      } catch (err: any) {
+      } catch (err) {
         if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
         throw err
       }
     } else {
-      results = cleanupPlans.map((plan: any) => applyExport(plan, { write: false }))
+      results = cleanupPlans.map((plan) => applyExport(plan, { write: false }))
     }
     index = { name: INDEX_SKILL, entries: 0, refused: true }
     memory = {
@@ -211,10 +269,10 @@ export function cmdExport(flags: any, cwd: any) {
         : generateMemorySkill(scope, { cwd: base, home, dryRun: !flags.write })
       return { generatedIndex, generatedMemory }
     }
-    let generated: any
+    let generated: { generatedIndex: ExportIndexResult; generatedMemory: ExportMemoryResult }
     try {
       generated = withStoreLock(scope, generateSkills, { cwd: base, home })
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
       throw err
     }
@@ -232,10 +290,10 @@ export function cmdExport(flags: any, cwd: any) {
       teamRoots: team.roots ?? [],
       tiers,
       revokedSkills: pruneNames,
-    }).map((plan: any) => applyExport(plan, { write: flags.write }))
+    }).map((plan) => applyExport(plan, { write: flags.write }))
   }
-  const changed = results.filter((r: any) => r.action === 'create' || r.action === 'remove')
-  const refused = results.filter((r: any) => r.action === 'conflict' || r.action === 'error')
+  const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
+  const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
   // Store artefacts are changes too, and counting only the links made the
   // summary lie in the case that matters most: an accepted memory that has no
   // new skill to link regenerates `nebis-memory` and nothing else, so the run
@@ -253,8 +311,8 @@ export function cmdExport(flags: any, cwd: any) {
     (index.wouldWrite === true && index.wouldRemove !== true ? 1 : 0)
   const storeWouldRemove = (memory.wouldRemove === true ? 1 : 0) + (index.wouldRemove === true ? 1 : 0)
   const storeChanged = storeWritten + storeRemoved + storeWouldWrite + storeWouldRemove
-  const linkCreated = changed.filter((r: any) => r.action === 'create').length
-  const linkRemoved = changed.filter((r: any) => r.action === 'remove').length
+  const linkCreated = changed.filter((r) => r.action === 'create').length
+  const linkRemoved = changed.filter((r) => r.action === 'remove').length
   const noun = merged.length === 1 ? 'entry' : 'entries'
   const lifecycleNote =
     memoryLifecycle.scheduled + memoryLifecycle.expired > 0
@@ -309,7 +367,7 @@ export function cmdExport(flags: any, cwd: any) {
           }`,
         ]
       : []),
-    ...targets.map((target: any) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
+    ...targets.map((target) => `target: ${target.label}  ${targetRoot(target, { scope, cwd: base, home })}`),
     '',
     ...results.map(formatExportPlan),
     '',
@@ -343,12 +401,12 @@ export function cmdExport(flags: any, cwd: any) {
     memory,
     index,
     skillTrust: teamTrust,
-    targets: targets.map((target: any) => ({
+    targets: targets.map((target) => ({
       id: target.id,
       label: target.label,
       root: targetRoot(target, { scope, cwd: base, home }),
     })),
-    plans: results.map((r: any) => ({
+    plans: results.map((r) => ({
       target: r.target,
       skill: r.skill,
       // Which level the linked copy came from: the project store or the

@@ -7,9 +7,27 @@ import { discoverProjectRoot } from './scope.js'
 import { readQueueSince } from './store.js'
 import { sha256 } from './util.js'
 import { isHostInjectedRef } from './views.js'
+import type { CliFlags } from './types.js'
+import type { QueueRecord, QueueSignal } from './store.js'
+
+/** A queued turn row that passed `readQueueSince`'s timestamp filter. */
+type PatternRow = QueueRecord & { signals: QueueSignal[] }
+
+interface PatternCluster {
+  hash: string
+  signal: string
+  basis: string
+  category: string
+  source: string | undefined
+  originHash: string
+  sessions: Set<string>
+  refs: Set<string>
+  first: number
+  last: number
+}
 
 // 分类只用于解释。聚类仍按具体错误码或指纹，不能把同类故障当成同一根因。
-function errorCode(ref: any) {
+function errorCode(ref: string) {
   if (ref.includes('#')) return null
   const named = /^[\w.-]+Error\(([A-Z][A-Z0-9]+(?:_[A-Z0-9]+)+)(?:, exit -?\d+)?\)$/.exec(ref)
   if (named) return named[1]
@@ -17,7 +35,7 @@ function errorCode(ref: any) {
   return codes.size === 1 ? [...codes][0] : null
 }
 
-export function evidenceCategory(type: any, ref: any) {
+export function evidenceCategory(type: string, ref: string) {
   if (type === 'S2') return 'feedback'
   const code = errorCode(ref)
   if (!code) return 'unknown'
@@ -28,13 +46,13 @@ export function evidenceCategory(type: any, ref: any) {
 }
 
 // 宿主可能只返回全大写的工具名（如 EDIT），这也会命中宽泛的错误码正则。
-export function genericFailure(ref: any) {
+export function genericFailure(ref: string) {
   return /(?:\((?:error, )?exit -?\d+\)|:(?:failure|error))$/i.test(ref) ||
     (/^[A-Z]+$/.test(ref) && evidenceCategory('S1', ref) === 'unknown')
 }
 
 // 只归一化可辨认的错误码和句首纠正语。保留否定词、参数、数字和大小写。
-function cause(type: any, ref: any, hash: any) {
+function cause(type: string, ref: string, hash: string): string[] | null {
   if (type === 'S1') {
     if (genericFailure(ref)) return null
     const code = errorCode(ref)
@@ -46,23 +64,27 @@ function cause(type: any, ref: any, hash: any) {
   return ['correction', detail]
 }
 
-export function buildPatterns(scope: any, cwd: any, { days = 30, now = Date.now() }: any = {}) {
+export function buildPatterns(
+  scope: string,
+  cwd: string,
+  { days = 30, now = Date.now() }: { days?: number; now?: number } = {},
+) {
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
-  const warnings = new Set()
-  if (loadConfig(cwd).QUEUE_RETENTION_DAYS < days) warnings.add('Window exceeds queue retention.')
+  const warnings = new Set<string>()
+  if ((loadConfig(cwd).QUEUE_RETENTION_DAYS as number) < days) warnings.add('Window exceeds queue retention.')
   const onError = () => warnings.add('Unreadable queue data. Counts may be incomplete.')
-  let rows: any[] = []
-  try { rows = readQueueSince(scope, start, { cwd, onError }) } catch { onError() }
+  let rows: PatternRow[] = []
+  try { rows = readQueueSince(scope, start, { cwd, onError }) as PatternRow[] } catch { onError() }
   const project = scope === 'project' ? discoverProjectRoot(cwd) : null
-  const clusters = new Map()
+  const clusters = new Map<string, PatternCluster>()
   for (const row of rows) {
     const ts = Date.parse(row?.ts)
     if (!(ts >= start && ts <= now) || isFixture(row) || (row.scope && row.scope !== scope)) continue
     const source = origin(row, project)
     if (!source || /^(?:anon-|unknown$)/.test(row.session.trim())) continue
     for (const signal of row.signals) {
-      if (!['S1', 'S2'].includes(signal?.type) || !Array.isArray(signal.refs)) continue
+      if (!(signal?.type === 'S1' || signal?.type === 'S2') || !Array.isArray(signal.refs)) continue
       for (const raw of signal.refs) {
         if (typeof raw !== 'string') continue
         const ref = raw.trim().replace(/\s+/g, ' ')
@@ -70,14 +92,14 @@ export function buildPatterns(scope: any, cwd: any, { days = 30, now = Date.now(
         // 逐条通过 gaps 的证据检查，避免混合信号中的偏好和注入文本借用 explicit 计数。
         const [fp] = fingerprintsFor({ signals: [{ ...signal, refs: [ref] }] }, source)
         if (!fp) continue
-        const key = cause(fp.signal, ref, fp.hash)
+        const key = cause(fp.signal as string, ref, fp.hash)
         if (!key) continue
         const hash = sha256(JSON.stringify([source, fp.signal, key])).slice(0, 16)
         if (!clusters.has(hash)) clusters.set(hash, {
-          hash, signal: fp.signal, basis: key[0], category: evidenceCategory(fp.signal, ref),
-          source: row.source, originHash: sha256(source).slice(0, 16), sessions: new Set(), refs: new Set(), first: ts, last: ts,
+          hash, signal: fp.signal as string, basis: key[0], category: evidenceCategory(fp.signal as string, ref),
+          source: row.source, originHash: sha256(source).slice(0, 16), sessions: new Set<string>(), refs: new Set<string>(), first: ts, last: ts,
         })
-        const group = clusters.get(hash)
+        const group = clusters.get(hash)!
         group.sessions.add(row.session.trim())
         group.refs.add(fp.hash)
         group.first = Math.min(group.first, ts)
@@ -85,9 +107,9 @@ export function buildPatterns(scope: any, cwd: any, { days = 30, now = Date.now(
       }
     }
   }
-  const groups = [...clusters.values()].filter((g: any) => g.sessions.size >= 2)
-    .sort((a: any, b: any) => b.sessions.size - a.sessions.size || b.last - a.last || a.hash.localeCompare(b.hash))
-    .map((g: any) => ({
+  const groups = [...clusters.values()].filter((g) => g.sessions.size >= 2)
+    .sort((a, b) => b.sessions.size - a.sessions.size || b.last - a.last || a.hash.localeCompare(b.hash))
+    .map((g) => ({
       hash: g.hash, signal: g.signal, basis: g.basis, sessions: g.sessions.size, variants: g.refs.size,
       category: g.category, confidence: g.category === 'unknown' ? 'low' : 'medium', source: g.source, originHash: g.originHash,
       fingerprints: [...g.refs].sort().slice(0, 5), firstSeen: new Date(g.first).toISOString(), lastSeen: new Date(g.last).toISOString(),
@@ -96,18 +118,18 @@ export function buildPatterns(scope: any, cwd: any, { days = 30, now = Date.now(
   return { scope, window, total: groups.length, groups, warnings: [...warnings], note }
 }
 
-export function cmdPatterns(flags: any, args: any, cwd: any) {
+export function cmdPatterns(flags: CliFlags, args: string[], cwd: string) {
   if (args.length || flags.apply || flags.write || flags.rollback || flags.file !== undefined) die('patterns is read-only and takes no arguments or file', 2)
   const scope = resolvedScope(flags, cwd)
   const days = Number(flags.days ?? 30)
   assertDays(days, 'patterns')
-  const report: any = buildPatterns(scope, cwd, { days })
+  const report = buildPatterns(scope, cwd, { days })
   const zh = resolveLocale(flags.locale) === 'zh'
-  const labels = { 'error-code': '错误码', correction: '明确纠正', exact: '相同指纹' }
-  const categories = { environment: '环境', parameters: '参数', code: '代码', feedback: '反馈', unknown: '未知' }
+  const labels: Record<string, string> = { 'error-code': '错误码', correction: '明确纠正', exact: '相同指纹' }
+  const categories: Record<string, string> = { environment: '环境', parameters: '参数', code: '代码', feedback: '反馈', unknown: '未知' }
   const lines = [zh ? `候选根因（${scope}，近 ${days} 天）共 ${report.total} 组` : `Candidate causes (${scope}, last ${days}d) · ${report.total}`]
   for (const g of report.groups) {
-    const summary = zh ? `${(categories as any)[g.category]}（置信度${g.confidence === 'low' ? '低' : '中'}）  ${(labels as any)[g.basis]}  ${g.sessions} 个会话，${g.variants} 种表达` :
+    const summary = zh ? `${categories[g.category]}（置信度${g.confidence === 'low' ? '低' : '中'}）  ${labels[g.basis]}  ${g.sessions} 个会话，${g.variants} 种表达` :
       `${g.category} (${g.confidence} confidence)  ${g.basis}  ${g.sessions} sessions, ${g.variants} variants`
     lines.push(`${g.hash}  ${g.signal}  ${summary}  ${g.source}#${g.originHash}`)
   }

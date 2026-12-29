@@ -14,6 +14,39 @@ import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTas
 import { nowIso, readJson } from './util.js'
 import { KERNEL_ROOT, die, out, resolveContext } from './cli-core.js'
 import { replayRunHistory } from './proposal.js'
+import type { NormalizedReplayTask, ReplayRecordedSample, ResolvedExecutor } from './replay.js'
+import type { ReplayRun, ReplayTask, StoreError } from './store.js'
+import type { CliFlags } from './types.js'
+
+/** The shape of one starter task card read by `replay --examples`. */
+interface ReplayExampleTask {
+  target?: string
+  score?: { type?: string }
+  runs?: number
+  baseline?: { cmd?: string }
+  candidate?: { cmd?: string }
+}
+
+/** One measured side of a completed run; `runReplay` always records both. */
+interface RecordedReplaySide {
+  cmd?: string
+  mean?: number
+  results: ReplayRecordedSample[]
+  [key: string]: unknown
+}
+
+/**
+ * What `runReplay` records for a completed run: the runner always fills in the
+ * verdict and both measured sides (the shared record leaves them optional).
+ */
+interface RecordedReplayRun {
+  verdict: string
+  sigma?: number
+  delta?: number
+  warnings?: unknown[]
+  baseline: RecordedReplaySide
+  candidate: RecordedReplaySide
+}
 
 /**
  * A list heading that admits what could not be read.
@@ -22,32 +55,33 @@ import { replayRunHistory } from './proposal.js'
  * directory; `replay tasks (1)` with a torn task file reads as one task. The
  * files are named below, but the count is what a reader trusts.
  */
-function countHeading(label: any, count: any, broken: any, kind: any) {
-  const hidden = (broken ?? []).filter((err: any) => !kind || String(err.file ?? '').includes(kind)).length
+function countHeading(label: string, count: number, broken: StoreError[] | undefined, kind: string | null) {
+  const hidden = (broken ?? []).filter((err) => !kind || String(err.file ?? '').includes(kind)).length
   return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
 }
 
-export function cmdReplay(flags: any, args: any, cwd: any) {
+export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
   // Starter cards, printed and never written. `init` deliberately does not put a
   // card in the store: the task card is the trust root, so a human has to copy it
   // and edit the commands rather than inherit a measurement nobody defined.
   if (flags.examples) {
     if (args.length > 0) die('--examples prints the starter cards and takes no command or task id', 2)
     const dir = path.join(KERNEL_ROOT, 'builtin', 'replay-tasks')
-    let names: any[] = []
+    let names: string[] = []
     try {
-      names = fs.readdirSync(dir).filter((name: any) => name.endsWith('.json')).sort()
-    } catch (err: any) {
-      die(`replay examples are missing from this install (builtin/replay-tasks, ${err.code ?? err.message})`, 2)
+      names = fs.readdirSync(dir).filter((name) => name.endsWith('.json')).sort()
+    } catch (err) {
+      const failure = err as NodeJS.ErrnoException
+      die(`replay examples are missing from this install (builtin/replay-tasks, ${failure.code ?? failure.message})`, 2)
     }
-    const examples = names.map((name: any) => ({ file: name, task: readJson(path.join(dir, name), null) }))
+    const examples = names.map((name) => ({ file: name, task: readJson<ReplayExampleTask | null>(path.join(dir, name), null) }))
     out(
       { examples },
       flags.json,
       [
         'replay example cards (copy one into .nebis/replay/tasks/, then edit the commands)',
         '',
-        ...examples.flatMap((entry: any) => [
+        ...examples.flatMap((entry) => [
           `  ${entry.file}  target=${entry.task?.target ?? '?'}  score=${entry.task?.score?.type ?? '?'}  runs=${entry.task?.runs ?? 3}`,
           `    ${entry.task?.baseline?.cmd ?? '?'}  ->  ${entry.task?.candidate?.cmd ?? '?'}`,
         ]),
@@ -64,13 +98,13 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
   const action = args[0] ?? 'list'
 
   if (action === 'list') {
-    const broken: any[] = []
-    const onError = (err: any) => broken.push(err)
+    const broken: StoreError[] = []
+    const onError = (err: StoreError) => broken.push(err)
     const tasks = listReplayTasks(scope, { cwd, onError })
     const runs = listReplayRuns(scope, { cwd, onError })
     // P1-05: the verification overlay is derived at output time and never
     // written back to the stored run file.
-    const runsWithVerification = runs.map((run: any) => ({ ...run, verification: replayVerificationOf(run) }))
+    const runsWithVerification = runs.map((run) => ({ ...run, verification: replayVerificationOf(run) }))
     // `replay/runs/` is pruned and the ledger is not, so a run that has aged out
     // still happened, still belongs to one measurement, and is still what "how
     // many attempts did this take" has to count. `ledger` is that history;
@@ -81,17 +115,17 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
     // no longer show, which is the fact the line reports.
     const pruned = ledger === null ? null : Math.max(0, ledger.runs - runs.length)
     out(
-      { tasks, runs: runsWithVerification, ledger, pruned, unreadable: broken.map((err: any) => ({ file: err.file, message: err.message })) },
+      { tasks, runs: runsWithVerification, ledger, pruned, unreadable: broken.map((err) => ({ file: err.file, message: err.message })) },
       flags.json,
       [
         // Same rule as `proposal list`: a count that silently excludes the files
         // it could not read makes the list look shorter than the directory is.
         countHeading(`replay tasks`, tasks.length, broken, 'tasks'),
-        ...tasks.map((task: any) => `  ${task.id}  target=${task.target}  runs=${task.runs ?? 3}`),
+        ...tasks.map((task) => `  ${task.id}  target=${task.target}  runs=${task.runs ?? 3}`),
         '',
         countHeading(`replay runs`, runs.length, broken, 'runs'),
         ...runsWithVerification.map(
-          (run: any) =>
+          (run) =>
             `  ${run.id}  ${run.task}  ${run.verdict}  ${run.verification.level}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
         ),
         // Only when the two disagree: a line that always says "the ledger has the
@@ -108,7 +142,7 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
               ]
             : []),
         ...(broken.length > 0
-          ? ['', `WARNING — ${broken.length} replay file(s) could not be read:`, ...broken.map((err: any) => `  ${err.file}`)]
+          ? ['', `WARNING — ${broken.length} replay file(s) could not be read:`, ...broken.map((err) => `  ${err.file}`)]
           : []),
       ].join('\n'),
     )
@@ -118,10 +152,10 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
   if (action === 'show') {
     const id = args[1]
     if (!id) die('replay show <run-id>', 2)
-    let run: any
+    let run: ReplayRun | null
     try {
       run = readReplayRun(scope, id, { cwd })
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ValidationError) die(err.message, 2)
       throw err
     }
@@ -138,19 +172,19 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
       die('team-manifest-invalid(the configured team manifest is invalid; fix nebis-team.json before replay)', 3)
     }
 
-    let task: any
+    let task: ReplayTask | null
     try {
       task = readReplayTask(scope, id, { cwd })
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ValidationError) die(err.message, 2)
       throw err
     }
     if (!task) die(`no replay task ${id}`, 2)
 
-    let normalized: any
+    let normalized: NormalizedReplayTask
     try {
       normalized = validateReplayTask(task, id)
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ReplayError) die(err.message, 2)
       throw err
     }
@@ -168,16 +202,16 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
         `nebis: --runs ${runs} overrides the task card's ${taskRuns}; the run records both\n`,
       )
     }
-    const dirEntries = [
+    const dirEntries = ([
       ['task.cwd', normalized.cwd],
       ['baseline.cwd', normalized.baseline.cwd],
       ['candidate.cwd', normalized.candidate?.cwd],
-    ].filter(([, value]: any) => typeof value === 'string')
+    ] as Array<[string, string | undefined]>).filter(([, value]) => typeof value === 'string')
     for (const [label, value] of dirEntries) {
-      let dir: any
+      let dir: string
       try {
         dir = resolveReplayPath(cwd, value, label)
-      } catch (err: any) {
+      } catch (err) {
         if (err instanceof ReplayError) die(err.message, 2)
         throw err
       }
@@ -186,10 +220,10 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
 
     // Resolving the effective policy before the warning means a card that asks for
     // an unusable image or violates team policy fails as a bad invocation before spawn.
-    let executor: any
+    let executor: ResolvedExecutor
     try {
       ;({ executor } = resolveEffectiveReplayPolicy(normalized, config))
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ReplayError) die(err.message, 2)
       throw err
     }
@@ -209,15 +243,16 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
     // afterwards let a target rewritten during the run bind the old baseline
     // numbers to the new body, so `hydrateReplay`'s stale check never fired.
     const targetBefore = readSkill(scope, normalized.target, { cwd })
-    let result: any
+    let result: RecordedReplayRun
     try {
-      result = runReplay(normalized, { cwd, runs, config })
-    } catch (err: any) {
+      // `runReplay` always fills in the verdict and both measured sides.
+      result = runReplay(normalized, { cwd, runs, config }) as RecordedReplayRun
+    } catch (err) {
       // A card the runner rejects (its artifact is missing, its score type is
       // unusable) is a bad invocation: the operator has to fix the card, and a
       // script needs to tell that apart from a command that ran and failed.
       if (err instanceof ReplayError) die(err.message, 2)
-      die(`replay failed: ${err.message}`, 1)
+      die(`replay failed: ${(err as Error).message}`, 1)
     }
     const targetAfter = readSkill(scope, normalized.target, { cwd })
     const measured = targetBefore
@@ -264,9 +299,9 @@ export function cmdReplay(flags: any, args: any, cwd: any) {
             `selection: attempt ${history.attempt} of ${history.total} for this card and body — a repeated run is escalated (run-selected)`,
           ]
         : []),
-      ...(record.warnings?.length ? record.warnings.map((warning: any) => `WARNING: ${warning}`) : []),
-      `baseline: mean=${Number(record.baseline.mean).toFixed(4)} scores=${record.baseline.results.map((entry: any) => entry.score).join(',')}`,
-      `candidate: mean=${Number(record.candidate.mean).toFixed(4)} scores=${record.candidate.results.map((entry: any) => entry.score).join(',')}`,
+      ...(record.warnings?.length ? record.warnings.map((warning) => `WARNING: ${warning}`) : []),
+      `baseline: mean=${Number(record.baseline.mean).toFixed(4)} scores=${record.baseline.results.map((entry) => entry.score).join(',')}`,
+      `candidate: mean=${Number(record.candidate.mean).toFixed(4)} scores=${record.candidate.results.map((entry) => entry.score).join(',')}`,
       '',
       `cite it in a proposal: "replay": { "runId": "${record.id}" }`,
     ].join('\n')

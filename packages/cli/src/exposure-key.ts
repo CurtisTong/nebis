@@ -83,8 +83,8 @@ export function exposureWindow(
   let files: string[]
   try {
     files = fs.readdirSync(dir)
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.add('Unreadable recall history.')
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') warnings.add('Unreadable recall history.')
     return rows
   }
   for (const name of files) {
@@ -105,8 +105,8 @@ export function exposureWindow(
         const ts = typeof row?.ts === 'string' ? Date.parse(row.ts) : NaN
         if (!Number.isFinite(ts) || !isValidToolId(row?.tool) ||
             (row.headerBytes !== undefined && (!Number.isSafeInteger(row.headerBytes) || row.headerBytes < 0)) ||
-            ![row.session, row.project].every((v: any) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) || !row.items.length ||
-            !row.items.every((item: any) => typeof item?.knowledgeId === 'string' && versionedId.test(item.knowledgeId) &&
+            ![row.session, row.project].every((v) => typeof v === 'string' && /^[a-f0-9]{24}$/.test(v)) || !Array.isArray(row.items) || !row.items.length ||
+            !row.items.every((item) => typeof item?.knowledgeId === 'string' && versionedId.test(item.knowledgeId) &&
               (item.scope === undefined || (scope === 'project' && ['team', 'builtin', 'user'].includes(item.scope))) && Number.isSafeInteger(item.bytes) &&
               item.bytes > 0 && Number.isSafeInteger(item.estimatedTokens) && item.estimatedTokens > 0)) {
           warnings.add('Skipped invalid recall entries.')

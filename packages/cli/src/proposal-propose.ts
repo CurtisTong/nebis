@@ -6,6 +6,8 @@ import { StoreRecoveryError, acquireStoreLock, assertNoPendingStoreTx, listPropo
 import { oneLine } from './util.js'
 import { die, out, resolveContext } from './cli-core.js'
 import { projectKnowledgeState } from './knowledge-state.js'
+import type { CliFlags } from './types.js'
+import type { RiskClassification } from './risk.js'
 import {
   applyMemoryHistory,
   applyRejectionHistory,
@@ -17,21 +19,22 @@ import {
   verificationStatusOf,
 } from './proposal-validate.js'
 
-export function cmdPropose(flags: any, args: any, cwd: any) {
+export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
   const { scope, config } = resolveContext({ flags, cwd })
   const text = flags.file ? fs.readFileSync(flags.file, 'utf8') : null
   if (!text) die('propose expects --file <path> (a proposal JSON written by the reflecting agent)', 2)
 
-  let proposal: any
+  let proposal: Record<string, unknown>
   try {
     proposal = JSON.parse(text)
-  } catch (err: any) {
-    die(`proposal file is not valid JSON: ${err.message}`, 2)
+  } catch (err) {
+    const failure = err as Error
+    die(`proposal file is not valid JSON: ${failure.message}`, 2)
   }
 
   try {
     assertProposalShape(proposal)
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof ValidationError) die(err.message, 3)
     throw err
   }
@@ -72,11 +75,11 @@ export function cmdPropose(flags: any, args: any, cwd: any) {
   if (proposal.scope === 'skill') {
     try {
       assertProposalSkillName(proposal.target)
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof ValidationError) die(err.message, 3)
       throw err
     }
-    existing = readSkill(scope, proposal.target, { cwd })
+    existing = readSkill(scope, proposal.target as string, { cwd })
     const inherited = existing ? null : inheritedSkill(scope, proposal.target, cwd)
     if (proposal.action === 'amend' && !existing) {
       die(
@@ -97,7 +100,7 @@ export function cmdPropose(flags: any, args: any, cwd: any) {
         die(`${proposal.action} needs memoryId (the id of a merged memory entry)`, 3)
       }
       const target = readMemory(scope, { cwd }).find(
-        (entry: any) => entry && entry.id === proposal.memoryId && entry.status === 'merged',
+        (entry) => entry && entry.id === proposal.memoryId && entry.status === 'merged',
       )
       if (!target) die(`memory entry not found or not merged: ${proposal.memoryId}`, 3)
       proposal.baseHash = memoryHash(target)
@@ -113,7 +116,7 @@ export function cmdPropose(flags: any, args: any, cwd: any) {
   try {
     try {
       assertNoPendingStoreTx(scope, { cwd })
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof StoreRecoveryError) die(err.message, 3)
       throw err
     }
@@ -123,17 +126,17 @@ export function cmdPropose(flags: any, args: any, cwd: any) {
     }
 
     const pending = listProposals(scope, 'pending', { cwd })
-    if (pending.some((row: any) => row.id === proposal.id) ||
-        (proposal.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), proposal.id).length)) {
+    if (pending.some((row) => row.id === proposal.id) ||
+        (proposal.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), proposal.id as string).length)) {
       die(`${proposal.id} already exists in pending proposals or memory history. Choose another id.`, 3)
     }
     checkProposalLimit(config, pending.length, 1)
 
     const usage = proposalUsage(scope, proposal, cwd, config, null)
-    let risk: any
+    let risk: RiskClassification
     try {
       risk = classify(proposal, config, usage, { cwd })
-    } catch (err: any) {
+    } catch (err) {
       if (err instanceof RiskError) die(err.message, 3)
       throw err
     }
@@ -144,14 +147,14 @@ export function cmdPropose(flags: any, args: any, cwd: any) {
       ...(Array.isArray(proposal.aliases) ? proposal.aliases : []),
       ...(Array.isArray(proposal.tags) ? proposal.tags : []),
     ]
-      .filter((v: any) => typeof v === 'string' && v.trim())
+      .filter((v) => typeof v === 'string' && v.trim())
       .join(' ')
     const related =
       proposal.action !== 'retire'
         ? findRelatedAssets(relatedQuery, scope, cwd, {
             limit: 3,
-            excludeMemoryId: proposal.memoryId ?? null,
-            excludeSkill: proposal.scope === 'skill' ? proposal.target : null,
+            excludeMemoryId: (proposal.memoryId ?? null) as string | null,
+            excludeSkill: (proposal.scope === 'skill' ? proposal.target : null) as string | null,
             excludeClaims: [proposal.claim],
             config,
           })

@@ -6,28 +6,80 @@ import path from 'node:path'
 import { die, loadConfig, out, resolveContext, warn } from './cli-core.js'
 import { NO_PROVIDER_MESSAGE, resolveRemoteProvider } from './remote-provider.js'
 import { listProposals } from './store.js'
+import type { CliFlags } from './types.js'
 import { assertProposalId } from './validate.js'
 import { nowIso, oneLine } from './util.js'
 import { isPersonalScopeReason, publishItem, withPublishLock } from './publish-core.js'
-import { readPolicy, teamProblemText } from './publish-gates.js'
-import { exitCodeFor, jobIntegrity, listJobs, planItem, readJob, saveJob } from './publish-plan.js'
+import { readPolicy, teamProblemText, type PublishPolicy } from './publish-gates.js'
+import {
+  exitCodeFor,
+  jobIntegrity,
+  listJobs,
+  planItem,
+  readJob,
+  saveJob,
+  type PlanItem,
+  type ProviderDoctorReport,
+  type PublishJob,
+  type VerifyResult,
+} from './publish-plan.js'
+import type { KnowledgeProposal } from './publish-render.js'
 
 /** States a retry may act on: the failure is believed to be temporary. */
 const RETRYABLE = new Set(['retryable-failure', 'sending'])
 
-function policyLine(policy: any) {
+interface BrokenProposal {
+  file: string
+  bucket?: string | null
+  message: string
+}
+
+interface UnreadableEntry {
+  kind: string
+  file: string
+  message: string
+}
+
+interface SkippedEntry {
+  proposalId: string | null
+  state?: string
+  reason: string
+}
+
+interface ReadyEntry {
+  proposal: KnowledgeProposal
+  item: PlanItem
+  job: PublishJob | null
+}
+
+interface PublishRunResult {
+  proposalId: string
+  state: string
+  reason: string | null
+  slug: string | null
+  refused?: string
+  blocked?: string
+}
+
+interface RetryEntry {
+  proposalId: string
+  state: string
+  reason: string | null
+}
+
+function policyLine(policy: PublishPolicy): string {
   const base = `policy: enabled=${policy.enabled} allowSkills=${policy.allowSkills} denyProjects=[${policy.denyProjects.join(', ')}] prefix=${policy.prefix} (${policy.hash})`
   return policy.teamInvalid ? `${base}\nteam-manifest-invalid(${teamProblemText(policy.teamProblems)})` : base
 }
 
-function itemLine(item: any, job: any = null) {
+function itemLine(item: PlanItem, job: PublishJob | null = null): string {
   const where = job?.remote?.slug ? `  team:${job.remote.slug}` : ''
   const risk = item.risk ? `  risk=${item.risk}` : ''
   const why = item.reasons.length > 0 ? `  ${item.reasons.join(' ')}` : ''
   return `  ${item.proposalId}  ${String(job?.state ?? item.state).padEnd(18)} ${String(item.kind).padEnd(6)} ${item.slug}  hash ${item.bodyHash}${risk}${where}${why}`
 }
 
-function jobLines(job: any) {
+function jobLines(job: PublishJob): string {
   return [
     `${job.proposalId}  ${job.state}  ${job.kind}  ${job.slug}`,
     `  hash: ${job.bodyHash}  idempotency: ${job.idempotencyKey}`,
@@ -36,7 +88,7 @@ function jobLines(job: any) {
     // `publish status` is where a team asks "what did we do that needed a human".
     // The list is short by construction (one entry per named reason).
     ...(Array.isArray(job.overrode) && job.overrode.length > 0
-      ? [`  overrode: ${job.overrode.map((entry: any) => oneLine(entry)).join(', ')}`]
+      ? [`  overrode: ${job.overrode.map((entry) => oneLine(entry)).join(', ')}`]
       : []),
     // A remote slug without a verification time is a page we found and did not
     // accept (a conflict). Saying "verified ?" there would be the false success
@@ -63,13 +115,13 @@ function jobLines(job: any) {
     ...(job.state === 'withdrawal-pending'
       ? ['  withdrawal: the page is still readable in team search until a team admin removes it']
       : []),
-    ...(job.attempts?.length ? [`  attempts: ${job.attempts.length} (last rc=${job.attempts.at(-1).rc ?? 'none'}, verify=${job.attempts.at(-1).verify ?? 'none'})`] : []),
+    ...(job.attempts?.length ? [`  attempts: ${job.attempts.length} (last rc=${job.attempts.at(-1)!.rc ?? 'none'}, verify=${job.attempts.at(-1)!.verify ?? 'none'})`] : []),
   ].join('\n')
 }
 
 /* ----------------------------------------------------------------- commands */
 
-export function cmdProvider(flags: any, args: any, cwd: any) {
+export function cmdProvider(flags: CliFlags, args: string[], cwd: string) {
   const action = args[0] ?? 'list'
   const config = loadConfig(cwd)
   const active = resolveRemoteProvider({ config, env: process.env })
@@ -95,8 +147,8 @@ export function cmdProvider(flags: any, args: any, cwd: any) {
     }
     const command = provider.wrappers?.publish ?? provider.wrappers?.query ?? active.command ?? null
     const capabilities = Object.entries(provider.capabilities ?? {})
-      .filter(([, value]: any) => value === true)
-      .map(([key]: any) => key)
+      .filter(([, value]) => value === true)
+      .map(([key]) => key)
       .join(', ')
     const textLines = [
       `${oneLine(provider.id)}  ${oneLine(provider.label)}`,
@@ -117,15 +169,15 @@ export function cmdProvider(flags: any, args: any, cwd: any) {
     if (id !== active.PROVIDER_ID) {
       die(`unknown provider: ${oneLine(id)} (configured: ${active.PROVIDER_ID})`, 2)
     }
-    const report: any = active.doctor({ probe: flags['no-probe'] !== true, env: process.env } as any)
+    const report: ProviderDoctorReport = active.doctor({ probe: flags['no-probe'] !== true, env: process.env })
     const checks = Array.isArray(report.checks) ? report.checks : []
     const preflight = typeof report.preflight === 'boolean' ? report.preflight : Boolean(report.ok)
-    const width = checks.reduce((max: any, check: any) => Math.max(max, oneLine(String(check.id ?? '')).length), 0)
+    const width = checks.reduce((max, check) => Math.max(max, oneLine(String(check.id ?? '')).length), 0)
     const text = [
       `provider: ${oneLine(report.provider)}  ${report.ok ? 'ok' : 'not ready'}`,
       `contract: ${oneLine(report.contract)}`,
       '',
-      ...checks.map((check: any) => {
+      ...checks.map((check) => {
         const marker = check.status === 'ok' ? 'ok  ' : check.status === 'fail' ? 'FAIL' : check.status === 'warn' ? 'warn' : 'skip'
         return `${marker}  ${oneLine(String(check.id ?? '')).padEnd(width)}  ${oneLine(check.detail)}${check.fix ? `\n        fix: ${oneLine(check.fix)}` : ''}`
       }),
@@ -144,9 +196,9 @@ export function cmdProvider(flags: any, args: any, cwd: any) {
   die(`unknown provider command: ${oneLine(action)} (use list or doctor)`, 2)
 }
 
-export function cmdPublish(flags: any, args: any, cwd: any) {
+export function cmdPublish(flags: CliFlags, args: string[], cwd: string) {
   const { scope, config, teamState } = resolveContext({ flags, cwd })
-  const policy: any = readPolicy(config, teamState)
+  const policy: PublishPolicy = readPolicy(config, teamState)
   const activeProvider = resolveRemoteProvider({ config, env: process.env })
   // The resolved provider is the only source of provider identity in payloads
   // and job records; with none configured it is `null` (and the actions that
@@ -156,7 +208,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
 
   if (action === 'status') {
     const { jobs, unreadable } = listJobs(scope, { cwd })
-    const counts: any = {}
+    const counts: Record<string, number> = {}
     for (const job of jobs) counts[job.state] = (counts[job.state] ?? 0) + 1
     // `status` is local; only `--verify` needs a remote provider to ask.
     if (flags.verify && !activeProvider) die(NO_PROVIDER_MESSAGE, 2)
@@ -166,12 +218,12 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     // back a `verified` that stopped being true. It is a read: nothing about the
     // job changes, so a stale record stays visible next to its current answer.
     const remoteNow = flags.verify
-      ? jobs.map((job: any) => {
+      ? jobs.map((job) => {
           // The recorded write time is still passed as a clue for providers,
           // but it is not evidence that the body is ours: a listing has no body
           // and is reported as unchecked rather than verified.
           const anchor = job.remote?.updatedAt ?? job.remote?.verifiedAt ?? null
-          const now = activeProvider!.verify({
+          const now: VerifyResult = activeProvider!.verify({
             proposalId: job.proposalId,
             bodyHash: job.bodyHash,
             slug: job.slug,
@@ -192,9 +244,9 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
           }
         })
       : []
-    const nowById = new Map(remoteNow.map((entry: any) => [entry.proposalId, entry]))
+    const nowById = new Map(remoteNow.map((entry) => [entry.proposalId, entry]))
     const gone = remoteNow.filter(
-      (entry: any) => (entry.recorded === 'verified' || entry.recorded === 'withdrawal-pending') && (entry.now === 'missing' || entry.now === 'conflict'),
+      (entry) => (entry.recorded === 'verified' || entry.recorded === 'withdrawal-pending') && (entry.now === 'missing' || entry.now === 'conflict'),
     )
 
     const payload = { provider: providerId, storeScope: scope, jobs, counts, unreadable, ...(flags.verify ? { remoteNow } : {}) }
@@ -202,7 +254,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
       jobs.length === 0
         ? 'no publish jobs yet — `nebis publish plan` shows what is eligible'
         : [
-            ...jobs.flatMap((job: any) => {
+            ...jobs.flatMap((job) => {
               const now = nowById.get(job.proposalId)
               if (!now) return [jobLines(job)]
               const label =
@@ -218,10 +270,10 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
               return [jobLines(job), `  remote now: ${label}`]
             }),
             '',
-            `counts: ${Object.entries(counts).map(([state, n]: any) => `${state} ${n}`).join(', ')}`,
-            ...(unreadable.length > 0 ? ['WARNING — unreadable job file(s):', ...unreadable.map((item: any) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`)] : []),
+            `counts: ${Object.entries(counts).map(([state, n]) => `${state} ${n}`).join(', ')}`,
+            ...(unreadable.length > 0 ? ['WARNING — unreadable job file(s):', ...unreadable.map((item) => `  ${oneLine(item.file)}  (${oneLine(item.message)})`)] : []),
             ...(gone.length > 0
-              ? ['', `WARNING — ${gone.length} job(s) recorded as published are not verified now:`, ...gone.map((entry: any) => `  ${entry.proposalId}  recorded ${entry.recorded}, now ${entry.now}`)]
+              ? ['', `WARNING — ${gone.length} job(s) recorded as published are not verified now:`, ...gone.map((entry) => `  ${entry.proposalId}  recorded ${entry.recorded}, now ${entry.now}`)]
               : []),
           ].join('\n')
     out(payload, flags.json, text)
@@ -232,22 +284,25 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
   }
 
   if (action === 'plan') {
-    const broken: any[] = []
-    const onError = (err: any) => broken.push({ file: err.file, bucket: err.bucket ?? null, message: err.message })
+    const broken: BrokenProposal[] = []
+    const onError = (err: unknown) => {
+      const entry = err as BrokenProposal
+      broken.push({ file: entry.file, bucket: entry.bucket ?? null, message: entry.message })
+    }
     const sources = {
       merged: listProposals(scope, 'merged', { cwd, onError }),
       pending: listProposals(scope, 'pending', { cwd, onError }),
     }
     const { jobs, unreadable: brokenJobs } = listJobs(scope, { cwd })
     const unreadable = [
-      ...broken.map((entry: any) => ({ kind: 'proposal', ...entry })),
-      ...brokenJobs.map((entry: any) => ({ kind: 'job', file: entry.file, message: entry.message })),
+      ...broken.map((entry) => ({ kind: 'proposal', ...entry })),
+      ...brokenJobs.map((entry) => ({ kind: 'job', file: entry.file, message: entry.message })),
     ]
-    const byId = new Map(jobs.map((job: any) => [job.proposalId, job]))
-    const items = sources.merged.map((proposal: any) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }))
+    const byId = new Map(jobs.map((job) => [job.proposalId, job]))
+    const items = sources.merged.map((proposal) => planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }))
     const pending = sources.pending
-      .filter((proposal: any) => !byId.has(proposal.id))
-      .map((proposal: any) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope, config, providerId }))
+      .filter((proposal) => !byId.has(proposal.id))
+      .map((proposal) => planItem({ proposal, bucket: 'pending', policy, cwd, storeScope: scope, config, providerId }))
     const payload = {
       provider: providerId,
       storeScope: scope,
@@ -262,10 +317,10 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     const text = [
       policyLine(policy),
       ...(items.length === 0 ? ['  (no merged proposals to publish)'] : []),
-      ...items.map((item: any) => itemLine(item, byId.get(item.proposalId))),
-      ...(pending.length > 0 ? ['', 'not approved yet (approve with `nebis proposal accept` first):', ...pending.map((item: any) => itemLine(item))] : []),
+      ...items.map((item) => itemLine(item, byId.get(item.proposalId))),
+      ...(pending.length > 0 ? ['', 'not approved yet (approve with `nebis proposal accept` first):', ...pending.map((item) => itemLine(item))] : []),
       ...(unreadable.length > 0
-        ? ['', `WARNING — ${unreadable.length} file(s) could not be read and are not planned:`, ...unreadable.map((entry: any) => `  ${oneLine(entry.file)}  (${oneLine(entry.message)})`)]
+        ? ['', `WARNING — ${unreadable.length} file(s) could not be read and are not planned:`, ...unreadable.map((entry) => `  ${oneLine(entry.file)}  (${oneLine(entry.message)})`)]
         : []),
       '',
       'this is a plan: nothing was written. Add --write to `nebis publish <id>` to publish one.',
@@ -287,23 +342,29 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     // Planning is local; `--write` is the part that needs a remote provider.
     if (flags.write && !activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
-    const broken: any[] = []
+    const broken: UnreadableEntry[] = []
     const merged = listProposals(scope, 'merged', {
       cwd,
-      onError: (err: any) => broken.push({ kind: 'proposal', file: err.file, message: err.message }),
+      onError: (err: unknown) => {
+        const entry = err as BrokenProposal
+        broken.push({ kind: 'proposal', file: entry.file, message: entry.message })
+      },
     })
     const { jobs, unreadable: brokenJobs } = listJobs(scope, { cwd })
-    const unreadable = [...broken, ...brokenJobs.map((entry: any) => ({ kind: 'job', file: entry.file, message: entry.message }))]
-    const byId = new Map(jobs.map((job: any) => [job.proposalId, job]))
+    const unreadable: UnreadableEntry[] = [
+      ...broken,
+      ...brokenJobs.map((entry) => ({ kind: 'job', file: entry.file, message: entry.message })),
+    ]
+    const byId = new Map(jobs.map((job) => [job.proposalId, job]))
     // A job file nobody can read is not "no job": publishing on that basis could
     // write a second page for a proposal whose first one is already in the team.
-    const unreadableIds = new Set(brokenJobs.map((entry: any) => path.basename(entry.file, '.json')))
+    const unreadableIds = new Set(brokenJobs.map((entry) => path.basename(entry.file, '.json')))
 
-    const ready: any[] = []
-    const skipped: any[] = []
+    const ready: ReadyEntry[] = []
+    const skipped: SkippedEntry[] = []
     const planned = merged
-      .map((proposal: any) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }) }))
-      .sort((a: any, b: any) => a.item.proposalId.localeCompare(b.item.proposalId))
+      .map((proposal) => ({ proposal, item: planItem({ proposal, bucket: 'merged', policy, cwd, storeScope: scope, config, providerId }) }))
+      .sort((a, b) => a.item.proposalId.localeCompare(b.item.proposalId))
     for (const { proposal, item } of planned) {
       const id = item.proposalId
       const job = byId.get(id) ?? null
@@ -345,11 +406,11 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
 
     const unreadableLines = () =>
       unreadable.length > 0
-        ? ['', `WARNING — ${unreadable.length} file(s) could not be read:`, ...unreadable.map((entry: any) => `  ${oneLine(entry.file)}  (${oneLine(entry.message)})`)]
+        ? ['', `WARNING — ${unreadable.length} file(s) could not be read:`, ...unreadable.map((entry) => `  ${oneLine(entry.file)}  (${oneLine(entry.message)})`)]
         : []
     const skippedLines = () =>
       skipped.length > 0
-        ? ['', 'skipped:', ...skipped.map((entry: any) => `  ${entry.proposalId ?? '(no id)'}  skipped: ${oneLine(entry.reason)}`)]
+        ? ['', 'skipped:', ...skipped.map((entry) => `  ${entry.proposalId ?? '(no id)'}  skipped: ${oneLine(entry.reason)}`)]
         : []
 
     if (!flags.write) {
@@ -358,7 +419,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
         storeScope: scope,
         policy,
         write: false,
-        ready: ready.map(({ item, job }: any) => ({
+        ready: ready.map(({ item, job }) => ({
           proposalId: item.proposalId,
           kind: item.kind,
           slug: item.slug,
@@ -372,7 +433,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
       }
       const text = [
         policyLine(policy),
-        ...(ready.length === 0 ? ['  (nothing is ready to publish)'] : ready.map(({ item, job }: any) => itemLine(item, job))),
+        ...(ready.length === 0 ? ['  (nothing is ready to publish)'] : ready.map(({ item, job }) => itemLine(item, job))),
         ...skippedLines(),
         ...unreadableLines(),
         '',
@@ -386,9 +447,9 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
       return
     }
 
-    const results: any[] = []
+    const results: PublishRunResult[] = []
     for (const [index, { proposal, item }] of ready.entries()) {
-      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider, auto: true })
+      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider!, auto: true })
       if (outcome.busy) {
         skipped.push({
           proposalId: item.proposalId,
@@ -412,23 +473,23 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     }
 
     const payload = { provider: providerId, storeScope: scope, policy, write: true, results, skipped, unreadable }
-    const lines: any[] = []
+    const lines: string[] = []
     if (results.length === 0) lines.push('nothing was published')
     else {
       lines.push(
         ...results.map(
-          (entry: any) =>
+          (entry) =>
             `  ${entry.proposalId}  ${entry.state}${entry.slug ? `  team:${entry.slug}` : ''}${entry.reason ? `  ${oneLine(entry.reason)}` : ''}`,
         ),
       )
     }
     lines.push(...skippedLines(), ...unreadableLines())
     if (results.length > 0) {
-      const counts: any = {}
+      const counts: Record<string, number> = {}
       for (const entry of results) counts[entry.state] = (counts[entry.state] ?? 0) + 1
       lines.push(
         '',
-        `counts: ${Object.entries(counts).map(([state, n]: any) => `${state} ${n}`).join(', ')}`,
+        `counts: ${Object.entries(counts).map(([state, n]) => `${state} ${n}`).join(', ')}`,
         'anything retryable is listed by `nebis publish status`; `nebis publish retry --all` retries it',
       )
     }
@@ -442,7 +503,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
       policy.teamInvalid ||
       unreadable.length > 0 ||
       skipped.some(
-        (entry: any) =>
+        (entry) =>
           entry.state === 'needs-review' ||
           entry.state === 'withdrawal-pending' ||
           entry.state === 'unreadable' ||
@@ -462,19 +523,19 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
     if (targetId) {
       assertIdOrDie(targetId)
-      const job = jobs.find((entry: any) => entry.proposalId === targetId)
+      const job = jobs.find((entry) => entry.proposalId === targetId)
       if (!job) die(`no publish job for ${targetId}; run \`nebis publish plan\``, 2)
       if (!RETRYABLE.has(job.state)) die(`${targetId} is ${job.state}; only retryable-failure and interrupted sending jobs are retried`, 3)
     }
-    const candidates = flags.all ? jobs.filter((job: any) => RETRYABLE.has(job.state)) : jobs.filter((job: any) => job.proposalId === targetId)
+    const candidates = flags.all ? jobs.filter((job) => RETRYABLE.has(job.state)) : jobs.filter((job) => job.proposalId === targetId)
     if (candidates.length === 0) {
       const payload = {
         provider: providerId,
         storeScope: scope,
         retried: [],
         skipped: [
-          ...jobs.map((job: any) => ({ proposalId: job.proposalId, state: job.state, reason: 'not-retryable' })),
-          ...unreadable.map((entry: any) => ({ proposalId: null, state: 'unreadable', reason: oneLine(entry.message) })),
+          ...jobs.map((job) => ({ proposalId: job.proposalId, state: job.state, reason: 'not-retryable' })),
+          ...unreadable.map((entry) => ({ proposalId: null, state: 'unreadable', reason: oneLine(entry.message) })),
         ],
       }
       out(payload, flags.json, jobs.length === 0 ? 'no publish jobs to retry' : 'nothing to retry — every job is verified, waiting on a person, or settled')
@@ -483,9 +544,9 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
       if (unreadable.length > 0) process.exitCode = 3
       return
     }
-    const merged = new Map(listProposals(scope, 'merged', { cwd, onError: () => {} }).map((proposal: any) => [proposal.id, proposal]))
-    const retried: any[] = []
-    const skipped: any[] = unreadable.map((entry: any) => ({ proposalId: null, state: 'unreadable', reason: oneLine(entry.message) }))
+    const merged = new Map(listProposals(scope, 'merged', { cwd, onError: () => {} }).map((proposal) => [proposal.id, proposal]))
+    const retried: RetryEntry[] = []
+    const skipped: SkippedEntry[] = unreadable.map((entry) => ({ proposalId: null, state: 'unreadable', reason: oneLine(entry.message) }))
     for (const job of candidates) {
       const proposal = merged.get(job.proposalId)
       if (!proposal) {
@@ -497,7 +558,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
         skipped.push({ proposalId: job.proposalId, reason: item.reasons.join(' ') })
         continue
       }
-      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider, auto: true })
+      const outcome = publishItem({ scope, cwd, proposal, item, policy, provider: activeProvider!, auto: true })
       if (outcome.busy) {
         skipped.push({ proposalId: job.proposalId, reason: 'publish-in-progress (another Nebis process has this job)' })
         continue
@@ -506,14 +567,14 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
     }
     const payload = { provider: providerId, storeScope: scope, retried, skipped }
     const text = [
-      ...retried.map((entry: any) => `  ${entry.proposalId}  ${entry.state}${entry.reason ? `  ${oneLine(entry.reason)}` : ''}`),
-      ...skipped.map((entry: any) => `  ${entry.proposalId}  skipped: ${oneLine(entry.reason)}`),
+      ...retried.map((entry) => `  ${entry.proposalId}  ${entry.state}${entry.reason ? `  ${oneLine(entry.reason)}` : ''}`),
+      ...skipped.map((entry) => `  ${entry.proposalId}  skipped: ${oneLine(entry.reason)}`),
       retried.length === 0 ? 'nothing was retried' : '',
     ]
-      .filter((line: any) => line !== '')
+      .filter((line) => line !== '')
       .join('\n')
     out(payload, flags.json, text)
-    if (retried.some((entry: any) => exitCodeFor(entry.state) !== 0)) process.exitCode = 1
+    if (retried.some((entry) => exitCodeFor(entry.state) !== 0)) process.exitCode = 1
     else if (retried.length === 0 && skipped.length > 0) process.exitCode = 3
     return
   }
@@ -577,8 +638,8 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
   assertIdOrDie(id)
   const buckets = ['merged', 'pending', 'rejected', 'rolled_back']
   const found = buckets
-    .flatMap((bucket: any) => listProposals(scope, bucket, { cwd }).map((proposal: any) => ({ proposal, bucket })))
-    .find((entry: any) => entry.proposal.id === id)
+    .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal) => ({ proposal, bucket })))
+    .find((entry) => entry.proposal.id === id)
   if (!found) die(`no proposal ${id} in ${scope} scope; run \`nebis proposal list\``, 2)
   const item = planItem({ proposal: found.proposal, bucket: found.bucket, policy, cwd, storeScope: scope, config, providerId })
   const job = readJob(scope, id, { cwd })
@@ -615,7 +676,7 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
   // other policy fences (local paths, private projects, skills switch, body
   // limits, approval state) non-overridable.
   const policyOverrides = flags.force === true ? item.reasons.filter(isPersonalScopeReason) : []
-  const blockingReasons = flags.force === true ? item.reasons.filter((reason: any) => !isPersonalScopeReason(reason)) : item.reasons
+  const blockingReasons = flags.force === true ? item.reasons.filter((reason) => !isPersonalScopeReason(reason)) : item.reasons
   if (blockingReasons.length > 0) die(`${id} refused by the publish policy: ${blockingReasons.join(' ')}`, 3)
   if (!activeProvider) die(NO_PROVIDER_MESSAGE, 2)
 
@@ -671,10 +732,10 @@ export function cmdPublish(flags: any, args: any, cwd: any) {
   if (code !== 0) process.exitCode = code
 }
 
-function assertIdOrDie(id: any) {
+function assertIdOrDie(id: string) {
   try {
     assertProposalId(id)
-  } catch (err: any) {
-    die(err.message, 2)
+  } catch (err) {
+    die((err as Error).message, 2)
   }
 }

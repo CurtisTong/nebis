@@ -1,11 +1,228 @@
+export interface ScopedSkill {
+  scope: string
+  hash: string
+  file: string
+}
+
+export interface TraceEvidenceEntry {
+  session: string | null
+  step: number | null
+  signal: string | null
+  observed: boolean | null
+  producedSignal: boolean | null
+  sources: unknown
+}
+
+export interface TraceMemoryMerge {
+  kind: 'memory'
+  id: string
+  present: boolean
+  status: string | null
+  lifecycle: string | null
+  kindOfClaim: string | null
+  claim: string | null
+  validFrom: string | null
+  validUntil: string | null
+  supersedes: string | null
+}
+
+export interface TraceSkillMerge {
+  kind: 'skill'
+  target: string | null
+  before: unknown
+  after: unknown
+  live: boolean | null
+  liveHash: string | null
+}
+
+export type TraceMerge = TraceMemoryMerge | TraceSkillMerge
+
+export interface TraceReads {
+  count: number
+  last: string | null
+}
+
+export interface TraceHistoryEntry {
+  ts: string | null
+  event: string | null
+  reason: string | null
+  risk: string | null
+}
+
+export interface TraceProposalRecord {
+  id: string | null
+  ts: string | null
+  scope: string | null
+  action: string | null
+  target: string | null
+  claim: string
+  kind: string | null
+  confidence: number | null
+  risk: string | null
+  status: string | null
+  escalate: unknown[]
+  forced: boolean
+  overrode: unknown[]
+  appliedAt: string | null
+  rejectedAt: string | null
+  rolledBackAt: string | null
+  reason: string | null
+  beforeHash: string | null
+  afterHash: string | null
+  memoryId: string | null
+}
+
+export interface TraceRefusal {
+  code: string
+  category: string
+  tone: string
+  advice: string | null
+}
+
+export interface TraceVersion {
+  hash: string
+  at: string | null
+  reason: string | null
+}
+
+export interface TraceSkillProposal {
+  id: string | null
+  bucket: string
+  action: string | null
+  risk: string | null
+  forced: boolean
+  at: string | null
+  refusal: string | null
+}
+
+export interface TraceSkillView {
+  name: string
+  live: { scope: string; hash: string; file: string; bytes: number; description: string | null }
+  shadowed: ScopedSkill[]
+  versions: TraceVersion[]
+  proposals: TraceSkillProposal[]
+  reads: { count: number; last: string | null; inWindow: number }
+}
+
+export interface TraceSessionSignal {
+  type: string | null
+  name: string | null
+  count: number | null
+  refs: string[]
+}
+
+export interface TraceSessionRecord {
+  store: string
+  ts: string | null
+  tool: string | null
+  outcome: string | null
+  source: string | null
+  signals: TraceSessionSignal[]
+}
+
+export interface TraceBatch {
+  id: string
+  created: string | null
+  closedAt: string | null
+  closeReason: string | null
+  produced: number | null
+}
+
+export interface TraceSessionProposal {
+  id: string | null
+  storeScope: string
+  bucket: string
+  scope: string | null
+  action: string | null
+  target: string | null
+  risk: string | null
+  signals: unknown[]
+}
+
+export interface TraceSessionView {
+  id: string
+  records: TraceSessionRecord[]
+  learnable: boolean
+  batches: TraceBatch[]
+  proposals: TraceSessionProposal[]
+}
+
+export type TraceKind = 'proposal' | 'skill' | 'session'
+
+export interface TraceBase {
+  format: string
+  formatVersion: number
+  generatedAt: string
+  kernel: { version: string }
+  ref: string
+  kind: TraceKind
+  storeScope: string
+  locale: string
+}
+
+export interface TraceProposalFoundBody {
+  found: true
+  storeScope: string
+  bucket: string
+  proposal: TraceProposalRecord
+  refusal: TraceRefusal | null
+  refusalAgeDays: number | null
+  evidence: TraceEvidenceEntry[]
+  merge: TraceMerge | null
+  reads: TraceReads
+  history: TraceHistoryEntry[]
+  gaps: string[]
+  warnings: string[]
+}
+
+export interface TraceProposalMissingBody {
+  found: false
+  storeScope: string
+  elsewhere: { scope: string; bucket: string } | null
+  gaps: string[]
+  warnings: string[]
+}
+
+export interface TraceSkillFoundBody {
+  found: true
+  storeScope: string
+  skill: TraceSkillView
+  gaps: string[]
+  warnings: string[]
+}
+
+export interface TraceSkillMissingBody {
+  found: false
+  storeScope: string
+  gaps: string[]
+  warnings: string[]
+}
+
+export interface TraceSessionBody {
+  found: boolean
+  storeScope: string
+  observedIn: string[]
+  session: TraceSessionView
+  gaps: string[]
+  warnings: string[]
+}
+
+export type TraceProposalFound = TraceBase & TraceProposalFoundBody & { kind: 'proposal' }
+export type TraceProposalMissing = TraceBase & TraceProposalMissingBody & { kind: 'proposal' }
+export type TraceSkillFound = TraceBase & TraceSkillFoundBody & { kind: 'skill' }
+export type TraceSkillMissing = TraceBase & TraceSkillMissingBody & { kind: 'skill' }
+export type TraceSessionResult = TraceBase & TraceSessionBody & { kind: 'session' }
+export type TraceDocument = TraceProposalFound | TraceProposalMissing | TraceSkillFound | TraceSkillMissing | TraceSessionResult
+
+
 /** `null` and `undefined` print as an absence, not as the word "null". */
-function shown(value: any, fallback: any = '—') {
+function shown(value: unknown, fallback: string = '—'): string {
   return value === null || value === undefined || value === '' ? fallback : String(value)
 }
 
 /** The chain as a terminal-readable tree. One line per fact, no box drawing. */
-export function formatTrace(trace: any) {
-  const lines: any[] = []
+export function formatTrace(trace: TraceDocument): string {
+  const lines: string[] = []
   const store = `(${trace.storeScope} store)`
   if (trace.kind === 'proposal') {
     if (!trace.found) {
@@ -82,7 +299,7 @@ export function formatTrace(trace: any) {
       `  reads      ${s.reads.count}  last ${shown(String(s.reads.last ?? '').slice(0, 10))}  (${s.reads.inWindow} in the usage window)`,
     )
     if (s.shadowed.length > 0) {
-      lines.push(`  shadowed   ${s.shadowed.map((item: any) => `${item.scope}:${item.hash}`).join(', ')} (never loaded here)`)
+      lines.push(`  shadowed   ${s.shadowed.map((item) => `${item.scope}:${item.hash}`).join(', ')} (never loaded here)`)
     }
     if (s.versions.length > 0) {
       lines.push('  versions')
@@ -115,7 +332,7 @@ export function formatTrace(trace: any) {
   if (s.records.length > 0) {
     lines.push('  turns')
     for (const row of s.records) {
-      const signals = row.signals.map((signal: any) => `${signal.type}:${signal.name}${signal.count ? ` x${signal.count}` : ''}`).join(' ')
+      const signals = row.signals.map((signal) => `${signal.type}:${signal.name}${signal.count ? ` x${signal.count}` : ''}`).join(' ')
       lines.push(
         `    ${row.ts ?? ''}  ${String(row.tool ?? 'unknown').padEnd(16)} ${String(row.outcome ?? '').padEnd(8)} ` +
           `${signals || '(no signal)'}${row.source ? `  [${row.source}]` : ''}`,

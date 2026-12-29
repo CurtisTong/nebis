@@ -6,6 +6,50 @@ import { chineseText } from './locale.js'
 import { listProposals } from './store.js'
 import { oneLine } from './text.js'
 import { PROPOSAL_ID } from './validate.js'
+import type { ReflectionState } from './lifecycle-flow.js'
+import type { CliFlags } from './types.js'
+
+interface TodayOptions {
+  now?: number
+  days?: number
+}
+
+interface KnowledgePriorityItem {
+  action: string
+  id?: unknown
+  command?: string
+  reasonCodes?: unknown
+  recommendedAction?: unknown
+  nextCommand?: unknown
+  [key: string]: unknown
+}
+
+interface KnowledgeReviewView {
+  window?: { days: number; start: string; end: string } | null
+  priority: KnowledgePriorityItem[]
+  retireSuggestions?: unknown[]
+  warnings: string[]
+}
+
+interface TodayReflection {
+  due: boolean
+  batchId: string | null
+  records: number
+  learnableInWindow: number
+  reflectWouldOpen: boolean
+}
+
+interface TodayAction {
+  action: string
+  count?: number
+  command?: string
+  batchId?: string | null
+  reason?: string
+  id?: unknown
+  reasonCodes?: unknown
+  recommendedAction?: unknown
+  nextCommand?: unknown
+}
 
 /**
  * Slim L1 `nebis today` (RFC-0002 D2):
@@ -13,14 +57,14 @@ import { PROPOSAL_ID } from './validate.js'
  * user corrections, and top knowledge review priorities — with zero BI, cost,
  * experiment, or delivery-feedback dependencies.
  */
-export async function buildToday(scope: any, cwd: any, { now = Date.now(), days = 30 }: any = {}) {
-  const warnings = new Set()
+export async function buildToday(scope: string, cwd: string, { now = Date.now(), days = 30 }: TodayOptions = {}) {
+  const warnings = new Set<string>()
   const proposals = listProposals(scope, 'pending', {
     cwd,
     onError: () => warnings.add('Unreadable pending proposals.'),
   })
-    .map((p: any) => p.id)
-    .filter((id: any) => typeof id === 'string' && PROPOSAL_ID.test(id))
+    .map((p) => p.id)
+    .filter((id) => typeof id === 'string' && PROPOSAL_ID.test(id))
     .sort()
 
   let corrections = 0
@@ -30,7 +74,7 @@ export async function buildToday(scope: any, cwd: any, { now = Date.now(), days 
     warnings.add('Unable to verify corrections.')
   }
 
-  let knowledge: any = { priority: [], warnings: [] }
+  let knowledge: KnowledgeReviewView = { priority: [], warnings: [] }
   try {
     knowledge = buildKnowledgeReview(scope, cwd, { now, days })
     for (const warning of knowledge.warnings) warnings.add(warning)
@@ -38,12 +82,12 @@ export async function buildToday(scope: any, cwd: any, { now = Date.now(), days 
     warnings.add('Unable to verify knowledge review.')
   }
 
-  let reflection: any = { due: false, batchId: null, records: 0, learnableInWindow: 0, reflectWouldOpen: false }
+  let reflection: TodayReflection = { due: false, batchId: null, records: 0, learnableInWindow: 0, reflectWouldOpen: false }
   try {
-    const state: any = readReflectionState(scope, {
+    const state: ReflectionState = readReflectionState(scope, {
       cwd,
       onWarning: () => warnings.add('Unable to verify the reflection batch or queue.'),
-    } as any)
+    })
     reflection = {
       due: Boolean(state.batch),
       batchId: state.batch?.id ?? null,
@@ -55,7 +99,7 @@ export async function buildToday(scope: any, cwd: any, { now = Date.now(), days 
     warnings.add('Unable to verify the reflection batch or queue.')
   }
 
-  const actions: any[] = []
+  const actions: TodayAction[] = []
   if (proposals.length) {
     actions.push({
       action: 'review-proposals',
@@ -112,14 +156,14 @@ export async function buildToday(scope: any, cwd: any, { now = Date.now(), days 
   }
 }
 
-export async function cmdToday(flags: any, args: any, cwd: any) {
-  if (args.length || Object.entries(flags).some(([key, v]: any) => v !== false && v !== undefined && !['scope', 'locale', 'json'].includes(key))) {
+export async function cmdToday(flags: CliFlags, args: string[], cwd: string): Promise<void> {
+  if (args.length || Object.entries(flags).some(([key, v]) => v !== false && v !== undefined && !['scope', 'locale', 'json'].includes(key))) {
     die('today [--scope project|user] [--locale en|zh] [--json]', 2)
   }
   const scope = resolvedScope(flags, cwd)
   const result = await buildToday(scope, cwd)
-  const t = (zh: any, en: any) => (chineseText(flags) ? zh : en)
-  const labels = {
+  const t = (zh: string, en: string) => (chineseText(flags) ? zh : en)
+  const labels: Record<string, string> = {
     ...knowledgeActionsZh,
     'review-proposals': '审阅待处理提案',
     'review-corrections': '核对重复纠正',
@@ -135,11 +179,11 @@ export async function cmdToday(flags: any, args: any, cwd: any) {
     lines.push(t('当前没有待处理事项。', 'Nothing waiting for review right now.'))
   }
   for (const item of result.actions) {
-    const label = t((labels as any)[item.action] ?? item.action, item.action.replaceAll('-', ' '))
+    const label = t(labels[item.action] ?? item.action, item.action.replaceAll('-', ' '))
     lines.push(`- ${label} (${item.id ?? item.count}) · ${item.command}`)
   }
   for (const warning of result.warnings) {
     lines.push(`${t('注意', 'Warning')} · ${warning}`)
   }
-  out(result, flags.json, lines.map((line: any) => oneLine(line)).join('\n'))
+  out(result, flags.json, lines.map((line) => oneLine(line)).join('\n'))
 }

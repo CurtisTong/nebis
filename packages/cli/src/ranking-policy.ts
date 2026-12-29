@@ -44,10 +44,19 @@ interface RankingPolicy {
   items: RankingRow[]
 }
 
+/** Raw shape read from disk before `readPolicy` validates every field. */
+interface RankingFileShape {
+  format?: unknown
+  taskType?: unknown
+  created?: unknown
+  dependencies?: unknown
+  items?: unknown[]
+}
+
 // 仅核对项目根目录的依赖清单，不跟随链接，也不把清单正文写进快照。
 export function dependencyFingerprint(cwd: string): string {
   const root = discoverProjectRoot(cwd)
-  const entries: any[] = []
+  const entries: Array<[string, string]> = []
   for (const name of dependencyFiles) {
     const file = path.join(root, name)
     const stat = fs.lstatSync(file, { throwIfNoEntry: false })
@@ -107,7 +116,7 @@ function validItem(row: Partial<RankingRow>, legacy: boolean): boolean {
 
 export function readPolicy(scope: string, cwd: string, taskType?: string): RankingPolicy | null {
   const missing = Symbol()
-  const data = readJson(fileFor(scope, cwd, taskType), missing)
+  const data = readJson<RankingFileShape | typeof missing>(fileFor(scope, cwd, taskType), missing)
   if (data === missing) return null
   const legacy = !taskType && data?.format === 'nebis.ranking.v1'
   const recognized = legacy || data?.format === 'nebis.ranking.v2' ||
@@ -116,7 +125,7 @@ export function readPolicy(scope: string, cwd: string, taskType?: string): Ranki
   if (!recognized || data.taskType !== taskType || typeof data.created !== 'string' ||
       !Number.isFinite(Date.parse(data.created)) || !Array.isArray(data.items) ||
       !data.items.every((row: unknown) => validItem(row as Partial<RankingRow>, legacy)) ||
-      new Set(data.items.map((row: { knowledgeId?: unknown }) => row.knowledgeId)).size !== data.items.length) {
+      new Set(data.items.map((row) => (row as { knowledgeId?: unknown }).knowledgeId)).size !== data.items.length) {
     throw new Error('Unrecognized ranking file.')
   }
   return data as RankingPolicy

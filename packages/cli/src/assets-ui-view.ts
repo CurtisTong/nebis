@@ -35,13 +35,257 @@ import {
 import { loadTeam } from './team.js'
 import { oneLine } from './text.js'
 import { exists } from './util.js'
+import type { AssetEvidence, AssetVersion, BeforeAfter } from './assets-ui-diff.js'
+import type { PolicyEntry } from './govern-policy.js'
+import type { MandatoryBudgetCheck } from './recall-helpers.js'
+import type { ResolvedConfig } from './scope.js'
+import type { BatchRecord, MemoryRecord, QueueRecord, QueueSignal, StoreError, StoredProposal, UsageRecord } from './store.js'
+import type { LoadedTeam } from './team.js'
 
 const GENERATED_SKILLS = new Set([MEMORY_SKILL, INDEX_SKILL])
 
-function parseFrontmatter(text: any): any {
+export type AssetTier = 'T0' | 'T1' | 'T2' | 'T3'
+
+export interface AssetBounds {
+  when?: string
+  notWhen?: string
+  tags?: string[]
+  validUntil?: string
+}
+
+export interface KnowledgeStateView {
+  state: string
+  reason: string
+  internal: Record<string, unknown>
+  verification: ReturnType<typeof projectVerification>
+  [key: string]: unknown
+}
+
+export interface AssetAuditView {
+  storageKind: 'memory' | 'skill'
+  rawKind: string
+  scope: string
+  proposalId: string | null
+  hash: string
+  forced: boolean
+  status: string
+}
+
+export interface AssetView extends AssetBounds {
+  id: string
+  kind: 'rule' | 'playbook'
+  subkind: string
+  title: string
+  summary: string
+  body: string
+  category: string
+  tier: AssetTier
+  tierDetail: string
+  reuses: number
+  reusesTotal: number
+  lastUsedAt: string | null
+  updatedAt: string | null
+  evidenceCount: number
+  evidence: AssetEvidence[]
+  beforeAfter: BeforeAfter | null
+  shareReady: boolean
+  shareReason: string
+  copyPrompt?: string
+  versions?: AssetVersion[]
+  knowledgeState?: KnowledgeStateView
+  audit: AssetAuditView
+}
+
+export interface PendingAssetView extends AssetBounds {
+  id: string
+  sourceType: 'proposal' | 'signal'
+  kind: 'rule' | 'playbook'
+  title: string
+  body: string
+  category: string
+  reason: string
+  tier: AssetTier
+  tool: string | null
+  signalType?: string | null
+  createdAt: string | null
+  evidence: AssetEvidence[]
+  beforeAfter: BeforeAfter | null
+  batchId: string | null
+  commandHint: string
+  knowledgeState?: KnowledgeStateView
+  draftProposal: StoredProposal
+}
+
+export interface TeamAssetView {
+  id: string
+  kind: 'playbook'
+  title: string
+  summary: string
+  body: string
+  category: string
+  tier: string
+  tierDetail: string
+  status: string
+  copyPrompt?: string
+  knowledgeState?: KnowledgeStateView
+}
+
+export interface AssetTeamView {
+  configured: boolean
+  usable: boolean
+  assets: TeamAssetView[]
+}
+
+export interface DecaySuggestionView {
+  knowledgeId: string
+  kind: 'memory' | 'skill'
+  status: string
+  reasonCodes: string[]
+  scopeWarnings: string[]
+  recommendedAction: string | null
+  nextCommand: string | null
+}
+
+export interface GovernanceHistoryView {
+  memory: unknown[]
+  policies: unknown[]
+}
+
+type PenaltyInfo = ReturnType<typeof effectivenessPenalties> extends Map<string, infer V> ? V : never
+export type IneffectiveSkillView = { name: string } & PenaltyInfo
+
+export interface PendingTransactionView {
+  status: string
+  txId: string | null
+  proposalId: string | null
+  detail?: string
+}
+
+export interface GovernanceView {
+  team: {
+    configured: boolean
+    usable: boolean
+    chain: string[]
+    policyHash?: string | null
+    mandatoryCount: number
+    mandatoryBudget?: MandatoryBudgetCheck
+    revokedCount: number
+    requireDigest: boolean
+    requireSignature: boolean
+    requireIsolation: boolean
+  }
+  channels: {
+    capture: { captured: number; dropped: number; total: number; successRate: number | null }
+    recall: { sessionsWithCapture: number; sessionsWithRecall: number; usageEvents: number; injectionRate: number | null }
+  }
+  pendingTransaction?: PendingTransactionView | null
+  ineffectiveSkills: IneffectiveSkillView[]
+}
+
+export type HealthView = ReturnType<typeof healthSummary>
+export type ConflictsView = ReturnType<typeof conflictsSummary>
+export type AuditRowView = ReturnType<typeof buildAuditReport>['rows'][number]
+
+export interface BatchMetaView {
+  id: string
+  records: number
+  learnable: number
+  attempts: number
+  ageHours: number | null
+}
+
+export interface AssetViewPayload {
+  scope: string
+  locale: string
+  source: 'store' | 'example'
+  generatedAt: string
+  days: number
+  projectName: string
+  summary: {
+    totalAssets: number
+    rules: number
+    playbooks: number
+    reusesInWindow: number
+    reusesTotal: number
+    pendingCount: number
+    teamCount: number
+    verifiedCount: number
+    generatedSkipped: number
+  }
+  assets: AssetView[]
+  pending: PendingAssetView[]
+  team: AssetTeamView
+  health: HealthView
+  conflicts: ConflictsView
+  governance: GovernanceView
+  auditEntries: AuditRowView[]
+  decaySuggestions: DecaySuggestionView[]
+  governanceHistory: GovernanceHistoryView
+  audit: {
+    version: string
+    storePath: string
+    storeExists: boolean
+    batch: BatchMetaView | null
+    usageRows: number
+    memorySkillReads: number
+    queueTokensIn: number
+    queueTokensOut: number
+    queueRecords: number
+    mergedProposals: number
+  }
+  warnings: string[]
+  note: string
+}
+
+interface BoundsSource {
+  when?: unknown
+  notWhen?: unknown
+  tags?: unknown
+  validUntil?: unknown
+}
+
+interface UsageStat {
+  total: number
+  recent: number
+  lastUsedAt: string | null
+}
+
+interface UsageCounts {
+  skills: Map<string, UsageStat>
+  memories: Map<string, UsageStat>
+  reusesInWindow: number
+  reusesTotal: number
+  memorySkillReads: number
+}
+
+interface TierInfo {
+  tier: AssetTier
+  tierDetail: string
+}
+
+interface ReviewVersionLike {
+  knowledgeId: string
+  decay?: {
+    status: string
+    reasonCodes: string[]
+    scopeWarnings: string[]
+    recommendedAction: string | null
+    nextCommand: string | null
+  } | null
+}
+
+export interface BuildAssetViewOptions {
+  days?: number
+  now?: number
+  locale?: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+}
+
+function parseFrontmatter(text: unknown): { meta: Record<string, string>; body: string } {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n?([\s\S]*)$/.exec(String(text ?? ''))
   if (!match) return { meta: {}, body: String(text ?? '').trim() }
-  const meta: any = {}
+  const meta: Record<string, string> = {}
   for (const line of match[1].split(/\r?\n/)) {
     const kv = /^([a-zA-Z0-9_-]+)\s*:\s*(.+)$/.exec(line.trim())
     if (!kv) continue
@@ -59,10 +303,10 @@ function parseFrontmatter(text: any): any {
  * A token that only slightly overflows is kept whole; a longer one is dropped
  * from its start, so a title never reads `WEB_PROVIDER_ERR…` or `descripti…`.
  */
-function clipLabel(text: any, max: any = 56) {
+function clipLabel(text: unknown, max: number = 56): string {
   const clean = oneLine(String(text ?? ''))
   if (clean.length <= max) return clean
-  const isWord = (ch: any) => /[A-Za-z0-9_\-./]/.test(ch ?? '')
+  const isWord = (ch: string | undefined) => /[A-Za-z0-9_\-./]/.test(ch ?? '')
   let end = max
   if (isWord(clean[end - 1]) && isWord(clean[end])) {
     let right = end
@@ -78,7 +322,7 @@ function clipLabel(text: any, max: any = 56) {
   return `${cut || clean.slice(0, max - 1)}…`
 }
 
-function firstSentence(text: any, max: any = 56) {
+function firstSentence(text: unknown, max: number = 56): string {
   const clean = oneLine(String(text ?? ''))
   if (!clean) return ''
   const colon = clean.split('：')[0].trim()
@@ -92,14 +336,14 @@ function firstSentence(text: any, max: any = 56) {
  * A summary that only repeats the title (bar trailing punctuation) adds a line
  * of noise to every card: callers render it only when it says something more.
  */
-function distinctSummary(title: any, summary: any) {
+function distinctSummary(title: unknown, summary: unknown): string {
   const clean = String(summary ?? '').trim()
   if (!clean) return ''
-  const strip = (value: any) => String(value ?? '').replace(/[\s。．.!！?？…]+$/u, '').trim()
+  const strip = (value: unknown) => String(value ?? '').replace(/[\s。．.!！?？…]+$/u, '').trim()
   return strip(clean) === strip(title) ? '' : clean
 }
 
-function inferCategory(text: any, meta: any = {}) {
+function inferCategory(text: unknown, meta: Record<string, unknown> = {}): string {
   const explicit = String(meta.category ?? '').toLowerCase()
   if (['dev', 'doc', 'review', 'comms', 'general'].includes(explicit)) return explicit
   const hay = String(text ?? '').toLowerCase()
@@ -110,7 +354,13 @@ function inferCategory(text: any, meta: any = {}) {
   return 'general'
 }
 
-export function buildCopyPrompt(title: any, body: any, kind: any, locale: any, { when = '', notWhen = '' }: any = {}) {
+export function buildCopyPrompt(
+  title: unknown,
+  body: unknown,
+  kind: string,
+  locale: string,
+  { when = '', notWhen = '' }: { when?: string; notWhen?: string } = {},
+): string {
   const zh = locale === 'zh'
   const cleanTitle = oneLine(title)
   const cleanBody = String(body ?? '').trim()
@@ -118,7 +368,7 @@ export function buildCopyPrompt(title: any, body: any, kind: any, locale: any, {
     when ? (zh ? `适用场景：${oneLine(when)}` : `Applies when: ${oneLine(when)}`) : '',
     notWhen ? (zh ? `不适用：${oneLine(notWhen)}` : `Does not apply when: ${oneLine(notWhen)}`) : '',
   ].filter(Boolean)
-  const suffix = bounds.length > 0 ? `\n${bounds.map((line: any) => `- ${line}`).join('\n')}` : ''
+  const suffix = bounds.length > 0 ? `\n${bounds.map((line) => `- ${line}`).join('\n')}` : ''
   if (zh) {
     return kind === 'playbook'
       ? `请按以下模板/流程执行本次任务（${cleanTitle}）：\n\n${cleanBody}`
@@ -129,9 +379,9 @@ export function buildCopyPrompt(title: any, body: any, kind: any, locale: any, {
     : `Apply this rule during the current task:\n- ${cleanBody}${suffix}`
 }
 
-function countUsage(rows: any, sinceMs: any) {
-  const skills = new Map()
-  const memories = new Map()
+function countUsage(rows: UsageRecord[], sinceMs: number): UsageCounts {
+  const skills = new Map<string, UsageStat>()
+  const memories = new Map<string, UsageStat>()
   let reusesInWindow = 0
   let reusesTotal = 0
   let memorySkillReads = 0
@@ -148,7 +398,7 @@ function countUsage(rows: any, sinceMs: any) {
         if (inWindow && row.name === MEMORY_SKILL) memorySkillReads += 1
         continue
       }
-      const cur = skills.get(row.name) ?? { total: 0, recent: 0, lastUsedAt: null }
+      const cur: UsageStat = skills.get(row.name) ?? { total: 0, recent: 0, lastUsedAt: null }
       cur.total += 1
       if (inWindow) cur.recent += 1
       if (row.ts && (!cur.lastUsedAt || row.ts > cur.lastUsedAt)) cur.lastUsedAt = row.ts
@@ -156,7 +406,7 @@ function countUsage(rows: any, sinceMs: any) {
       reusesTotal += 1
       if (inWindow) reusesInWindow += 1
     } else if (row.kind === 'memory' && typeof row.name === 'string') {
-      const cur = memories.get(row.name) ?? { total: 0, recent: 0, lastUsedAt: null }
+      const cur: UsageStat = memories.get(row.name) ?? { total: 0, recent: 0, lastUsedAt: null }
       cur.total += 1
       if (inWindow) cur.recent += 1
       if (row.ts && (!cur.lastUsedAt || row.ts > cur.lastUsedAt)) cur.lastUsedAt = row.ts
@@ -168,10 +418,10 @@ function countUsage(rows: any, sinceMs: any) {
   return { skills, memories, reusesInWindow, reusesTotal, memorySkillReads }
 }
 
-function tierForMemory(entry: any, mergedProposal: any, locale: any) {
+function tierForMemory(entry: MemoryRecord, mergedProposal: StoredProposal | null | undefined, locale: string): TierInfo {
   const zh = locale === 'zh'
   const ev = safeEvidence(entry.evidence)
-  const sessions = new Set(ev.map((e: any) => e.session).filter(Boolean)).size
+  const sessions = new Set(ev.map((e) => e.session).filter(Boolean)).size
   if (sessions > 0) {
     return {
       tier: 'T1',
@@ -179,7 +429,7 @@ function tierForMemory(entry: any, mergedProposal: any, locale: any) {
     }
   }
   if (mergedProposal?.evidence?.length) {
-    const n = new Set(mergedProposal.evidence.map((e: any) => e.session).filter(Boolean)).size || 1
+    const n = new Set(mergedProposal.evidence.map((e) => e.session).filter(Boolean)).size || 1
     return {
       tier: 'T1',
       tierDetail: zh ? `${n} 次对话提及` : `seen in ${n} session(s)`,
@@ -191,7 +441,7 @@ function tierForMemory(entry: any, mergedProposal: any, locale: any) {
   }
 }
 
-function tierForSkill(mergedProposal: any, locale: any) {
+function tierForSkill(mergedProposal: StoredProposal | null | undefined, locale: string): TierInfo {
   const zh = locale === 'zh'
   const replay = mergedProposal?.replay
   if (replay && (replay.passed === true || replay.runId || replay.id)) {
@@ -201,7 +451,8 @@ function tierForSkill(mergedProposal: any, locale: any) {
       tierDetail: zh ? (runs ? `实测通过 · ${runs} 轮` : '实测通过') : (runs ? `replay passed · ${runs} runs` : 'replay passed'),
     }
   }
-  if (mergedProposal?.beforeAfter?.before && mergedProposal?.beforeAfter?.after) {
+  const beforeAfter = mergedProposal?.beforeAfter as { before?: unknown; after?: unknown } | null | undefined
+  if (beforeAfter?.before && beforeAfter?.after) {
     return {
       tier: 'T2',
       tierDetail: zh ? '案例已验' : 'before/after reviewed',
@@ -209,7 +460,7 @@ function tierForSkill(mergedProposal: any, locale: any) {
   }
   const ev = safeEvidence(mergedProposal?.evidence)
   if (ev.length > 0) {
-    const n = new Set(ev.map((e: any) => e.session).filter(Boolean)).size || ev.length
+    const n = new Set(ev.map((e) => e.session).filter(Boolean)).size || ev.length
     return {
       tier: 'T1',
       tierDetail: zh ? `${n} 次对话来源` : `${n} session(s) cited`,
@@ -221,10 +472,10 @@ function tierForSkill(mergedProposal: any, locale: any) {
   }
 }
 
-function memoryBounds(entry: any) {
+function memoryBounds(entry: BoundsSource | null | undefined): AssetBounds {
   const when = typeof entry?.when === 'string' && entry.when.trim() ? oneLine(entry.when).trim() : null
   const notWhen = typeof entry?.notWhen === 'string' && entry.notWhen.trim() ? oneLine(entry.notWhen).trim() : null
-  const tags = Array.isArray(entry?.tags) ? entry.tags.filter((tag: any) => typeof tag === 'string' && tag.trim()) : []
+  const tags = Array.isArray(entry?.tags) ? entry.tags.filter((tag): tag is string => typeof tag === 'string' && Boolean(tag.trim())) : []
   const validUntil = typeof entry?.validUntil === 'string' && entry.validUntil.trim() ? entry.validUntil.trim() : null
   return {
     ...(when ? { when } : {}),
@@ -234,18 +485,18 @@ function memoryBounds(entry: any) {
   }
 }
 
-export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now(), locale = 'zh', home, env }: any = {}) {
+export function buildAssetView(scope: string, cwd: string, { days = 30, now = Date.now(), locale = 'zh', home, env }: BuildAssetViewOptions = {}): AssetViewPayload {
   const zh = locale === 'zh'
   const opts = { cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}) }
   const paths = layout(scope, opts)
   const storeExists = exists(paths.root)
   const today = new Date(now).toISOString().slice(0, 10)
-  const policyMap = (() => {
+  const policyMap: Map<string, PolicyEntry> = (() => {
     try { return manualPolicies(scope, cwd) }
-    catch { return new Map() }
+    catch { return new Map<string, PolicyEntry>() }
   })()
-  const warnings: any[] = []
-  const onError = (err: any) => warnings.push(oneLine(`${err.file ? path.basename(err.file) : 'store'}: ${err.message}`))
+  const warnings: string[] = []
+  const onError = (err: StoreError) => warnings.push(oneLine(`${err.file ? path.basename(err.file) : 'store'}: ${err.message}`))
 
   const rawMemory = storeExists ? readMemory(scope, { ...opts, onError }) : []
   const memories = activeMemory(rawMemory)
@@ -254,12 +505,12 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
   const pendingProposals = storeExists ? listProposals(scope, 'pending', { ...opts, onError }) : []
   const mergedProposals = storeExists ? listProposals(scope, 'merged', { ...opts, onError }) : []
 
-  let openBatch = null
+  let openBatch: BatchRecord | null = null
   if (storeExists && exists(paths.batch)) {
     try {
       openBatch = readBatch(scope, opts)
-    } catch (err: any) {
-      warnings.push(oneLine(`batch.json: ${err.message}`))
+    } catch (err) {
+      warnings.push(oneLine(`batch.json: ${(err as Error).message}`))
     }
   }
 
@@ -278,8 +529,8 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
   }
 
   const usage = countUsage(usageRows, sinceMs)
-  const mergedById = new Map(mergedProposals.map((p: any) => [p.id, p]))
-  const latestMergedBySkill = new Map()
+  const mergedById = new Map<string, StoredProposal>(mergedProposals.map((p): [string, StoredProposal] => [p.id, p]))
+  const latestMergedBySkill = new Map<string, StoredProposal>()
   for (const p of mergedProposals) {
     if (p.scope !== 'skill' || !p.target) continue
     const prev = latestMergedBySkill.get(p.target)
@@ -288,12 +539,12 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     }
   }
 
-  const assets: any[] = []
+  const assets: AssetView[] = []
 
   for (const entry of memories) {
     const proposal = entry.proposal ? mergedById.get(entry.proposal) : null
     const { tier, tierDetail } = tierForMemory(entry, proposal, locale)
-    const stat = usage.memories.get(entry.id) ?? { total: 0, recent: 0, lastUsedAt: null }
+    const stat: UsageStat = usage.memories.get(entry.id) ?? { total: 0, recent: 0, lastUsedAt: null }
     const claim = String(entry.claim ?? '').trim()
     const title = firstSentence(claim, 52) || entry.id
     const summary = claim.length > 140 ? clipLabel(claim, 140) : claim
@@ -315,7 +566,7 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
       reuses: stat.recent,
       reusesTotal: stat.total,
       lastUsedAt: stat.lastUsedAt,
-      updatedAt: entry.updatedAt ?? entry.ts ?? null,
+      updatedAt: (entry.updatedAt ?? entry.ts ?? null) as string | null,
       evidenceCount: ev.length,
       evidence: ev,
       beforeAfter: normalizeBeforeAfter(entry.beforeAfter ?? proposal?.beforeAfter),
@@ -356,7 +607,7 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     const { meta, body } = parseFrontmatter(skill.text)
     const proposal = latestMergedBySkill.get(name) ?? null
     const { tier, tierDetail } = tierForSkill(proposal, locale)
-    const stat = usage.skills.get(name) ?? { total: 0, recent: 0, lastUsedAt: null }
+    const stat: UsageStat = usage.skills.get(name) ?? { total: 0, recent: 0, lastUsedAt: null }
     const title = meta.title || (meta.description ? `${name} · ${firstSentence(meta.description, 40)}` : name)
     const summary = distinctSummary(title, meta.description || firstSentence(body, 140) || name)
     const category = inferCategory(`${name} ${summary} ${body}`, meta)
@@ -403,22 +654,22 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     })
   }
 
-  assets.sort((a: any, b: any) => {
+  assets.sort((a, b) => {
     if (b.reusesTotal !== a.reusesTotal) return b.reusesTotal - a.reusesTotal
     return String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
   })
 
-  const pending: any[] = []
+  const pending: PendingAssetView[] = []
   for (const p of pendingProposals) {
     const isSkill = p.scope === 'skill'
     const rawBody = isSkill ? (p.patch?.after ?? '') : (p.claim ?? '')
-    const parsed = isSkill ? parseFrontmatter(rawBody) : { meta: {}, body: String(rawBody) }
+    const parsed: { meta: Record<string, string>; body: string } = isSkill ? parseFrontmatter(rawBody) : { meta: {}, body: String(rawBody) }
     const title = isSkill
       ? (p.target ? `${p.target} · ${firstSentence(parsed.meta.description || parsed.body, 36)}` : firstSentence(parsed.body, 48))
       : firstSentence(rawBody, 52)
     const ev = safeEvidence(p.evidence)
-    const sessions = new Set(ev.map((e: any) => e.session).filter(Boolean)).size
-    const tier = isSkill ? (p.replay ? 'T3' : p.beforeAfter ? 'T2' : 'T0') : (sessions > 0 ? 'T1' : 'T0')
+    const sessions = new Set(ev.map((e) => e.session).filter(Boolean)).size
+    const tier: AssetTier = isSkill ? (p.replay ? 'T3' : p.beforeAfter ? 'T2' : 'T0') : (sessions > 0 ? 'T1' : 'T0')
     const bounds = isSkill ? {} : memoryBounds(p)
     pending.push({
       id: p.id,
@@ -432,12 +683,12 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
         ? (zh ? `来自待审提案，关联 ${sessions} 次真实对话证据` : `Pending proposal backed by ${sessions} session(s)`)
         : (zh ? '来自待审提案（暂无会话证据）' : 'Pending proposal (no session evidence cited)'),
       tier,
-      tool: p.tool ?? null,
+      tool: (p.tool ?? null) as string | null,
       signalType: ev[0]?.signal ?? null,
       createdAt: p.ts ?? null,
       evidence: ev,
       beforeAfter: normalizeBeforeAfter(p.beforeAfter ?? (p.patch?.before && p.patch?.after ? { before: p.patch.before, after: p.patch.after } : null)),
-      batchId: p.batch ?? null,
+      batchId: (p.batch ?? null) as string | null,
       commandHint: `nebis proposal show ${p.id} && nebis proposal accept ${p.id}`,
       knowledgeState: {
         ...projectProposalState(p, { bucket: 'pending' }),
@@ -447,19 +698,22 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     })
   }
 
-  let batchMeta: any = null
+  let batchMeta: BatchMetaView | null = null
   if (openBatch && Array.isArray(openBatch.records)) {
-    const learnable = openBatch.records.filter((r: any) => isLearnable(r))
-    const age = batchAge(openBatch, now)
-    batchMeta = {
-      id: openBatch.id ?? 'open-batch',
-      records: openBatch.records.length,
+    const batch = openBatch
+    const records = batch.records as QueueRecord[]
+    const learnable = records.filter((r) => isLearnable(r))
+    const age = batchAge(batch, now)
+    const meta: BatchMetaView = {
+      id: batch.id ?? 'open-batch',
+      records: records.length,
       learnable: learnable.length,
-      attempts: openBatch.attempts ?? 0,
+      attempts: batch.attempts ?? 0,
       ageHours: typeof age?.hours === 'number' ? age.hours : null,
     }
-    learnable.forEach((rec: any, idx: any) => {
-      const sigs = (rec.signals ?? []).filter((s: any) => s.type === 'S1' || s.type === 'S2')
+    batchMeta = meta
+    learnable.forEach((rec, idx) => {
+      const sigs = (rec.signals ?? []).filter((s): s is QueueSignal & { type: 'S1' | 'S2' } => s.type === 'S1' || s.type === 'S2')
       for (let sIdx = 0; sIdx < sigs.length; sIdx += 1) {
         const sig = sigs[sIdx]
         const refs = Array.isArray(sig.refs) ? sig.refs.filter(Boolean) : []
@@ -475,7 +729,7 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
         const body = excerpt || (zh ? `来源：${toolLabel}（${sig.name || sig.type}）。请结合当时对话补充可复用的做法。` : `Source: ${toolLabel} (${sig.name || sig.type}). Summarize the reusable takeaway from this session.`)
         const draftId = `p-draft-${idx + 1}-${sIdx + 1}`
         pending.push({
-          id: `${batchMeta.id}:${idx}:${sIdx}`,
+          id: `${meta.id}:${idx}:${sIdx}`,
           sourceType: 'signal',
           kind: 'rule',
           title,
@@ -487,10 +741,10 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
           tier: rec.source === 'agent' ? 'T0' : 'T1',
           tool: rec.tool ?? null,
           signalType: sig.type,
-          createdAt: rec.ts ?? openBatch.created ?? null,
+          createdAt: rec.ts ?? batch.created ?? null,
           evidence: [{ session: rec.session ?? '', signal: sig.type, step: 1 }],
           beforeAfter: null,
-          batchId: batchMeta.id,
+          batchId: meta.id,
           commandHint: 'nebis reflect --compact',
           knowledgeState: {
             ...projectCapturedState(),
@@ -511,14 +765,14 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     })
   }
 
-  let team: any = { configured: false, usable: false, assets: [] }
+  let team: AssetTeamView = { configured: false, usable: false, assets: [] }
   try {
     const config = loadConfig(cwd)
     const loaded = loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config })
     team = {
       configured: Boolean(loaded.configured),
       usable: Boolean(loaded.usable),
-      assets: (loaded.skills ?? []).map((skill: any) => {
+      assets: (loaded.skills ?? []).map((skill) => {
         const { meta, body } = parseFrontmatter(skill.text ?? '')
         const title = meta.title || (meta.description ? `${skill.name} · ${firstSentence(meta.description, 40)}` : skill.name)
         return {
@@ -539,66 +793,66 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
         }
       }),
     }
-  } catch (err: any) {
-    warnings.push(oneLine(`team: ${err.message}`))
+  } catch (err) {
+    warnings.push(oneLine(`team: ${(err as Error).message}`))
   }
 
-  const rules = assets.filter((a: any) => a.kind === 'rule').length
-  const playbooks = assets.filter((a: any) => a.kind === 'playbook').length
-  const verifiedCount = assets.filter((a: any) => a.tier !== 'T0').length
+  const rules = assets.filter((a) => a.kind === 'rule').length
+  const playbooks = assets.filter((a) => a.kind === 'playbook').length
+  const verifiedCount = assets.filter((a) => a.tier !== 'T0').length
 
-  let health: any = {
+  let health: HealthView = {
     scope, window: { days, start: new Date(now - days * 86_400_000).toISOString(), end: new Date(now).toISOString() },
     days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '',
   }
-  let conflicts: any = { scope, total: 0, count: 0, items: [], warnings: [], note: '' }
+  let conflicts: ConflictsView = { scope, total: 0, count: 0, items: [], warnings: [], note: '' }
   try {
     health = healthSummary(scope, cwd, { days, now, home })
-  } catch (err: any) {
-    warnings.push(oneLine(`health: ${err.message}`))
+  } catch (err) {
+    warnings.push(oneLine(`health: ${(err as Error).message}`))
   }
   try {
     conflicts = conflictsSummary(scope, cwd, { home, env })
-  } catch (err: any) {
-    warnings.push(oneLine(`conflicts: ${err.message}`))
+  } catch (err) {
+    warnings.push(oneLine(`conflicts: ${(err as Error).message}`))
   }
 
-  let auditEntries: any[] = []
+  let auditEntries: AuditRowView[] = []
   try {
     auditEntries = buildAuditReport(scope, cwd, { now, ...(home !== undefined ? { home } : {}) }).rows
-  } catch (err: any) {
-    warnings.push(oneLine(`audit: ${err.message}`))
+  } catch (err) {
+    warnings.push(oneLine(`audit: ${(err as Error).message}`))
   }
-  let decaySuggestions: any[] = []
-  let governanceHistory: any = { memory: [], policies: [] }
+  let decaySuggestions: DecaySuggestionView[] = []
+  let governanceHistory: GovernanceHistoryView = { memory: [], policies: [] }
   try {
     const review = buildKnowledgeReview(scope, cwd, { days, now })
     const order = ['expired', 'post-read-failing', 'conflicting', 'scope-mismatch', 'unused-stale', 'expiring-soon']
     decaySuggestions = review.versions
-      .filter((item: any) => item.decay?.reasonCodes?.length)
-      .map((item: any) => ({
+      .filter((item: ReviewVersionLike) => item.decay?.reasonCodes?.length)
+      .map((item: ReviewVersionLike): DecaySuggestionView => ({
         knowledgeId: item.knowledgeId,
         kind: item.knowledgeId.startsWith('memory:') ? 'memory' : 'skill',
-        status: item.decay.status,
-        reasonCodes: item.decay.reasonCodes,
-        scopeWarnings: item.decay.scopeWarnings,
-        recommendedAction: item.decay.recommendedAction,
-        nextCommand: item.decay.nextCommand,
+        status: item.decay!.status,
+        reasonCodes: item.decay!.reasonCodes,
+        scopeWarnings: item.decay!.scopeWarnings,
+        recommendedAction: item.decay!.recommendedAction,
+        nextCommand: item.decay!.nextCommand,
       }))
-      .sort((a: any, b: any) => order.indexOf(a.reasonCodes[0]) - order.indexOf(b.reasonCodes[0]) || a.knowledgeId.localeCompare(b.knowledgeId))
+      .sort((a: DecaySuggestionView, b: DecaySuggestionView) => order.indexOf(a.reasonCodes[0]) - order.indexOf(b.reasonCodes[0]) || a.knowledgeId.localeCompare(b.knowledgeId))
     governanceHistory = {
       memory: review.governance?.history ?? [],
       policies: review.governance?.policies ?? [],
     }
-  } catch (err: any) {
-    warnings.push(oneLine(`decay: ${err.message}`))
+  } catch (err) {
+    warnings.push(oneLine(`decay: ${(err as Error).message}`))
   }
 
-  let loadedTeam: any = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null, skills: [] }
-  let uiConfig: any = {}
+  let loadedTeam: Partial<LoadedTeam> = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null, skills: [] }
+  let uiConfig: Partial<ResolvedConfig> = {}
   try {
     uiConfig = loadConfig(cwd, home, env)
-    loadedTeam = uiConfig?.__teamState?.team ?? loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config: uiConfig })
+    loadedTeam = ((uiConfig.__teamState as { team?: unknown } | undefined)?.team as LoadedTeam | null | undefined) ?? loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config: uiConfig })
   } catch {
     /* already reported via team block */
   }
@@ -607,17 +861,20 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
     try { return droppedTurns(scope, storeOpts) } catch { return [] }
   })()
   const captureTotal = queueRows.length + dropRows.length
-  const capturedSessions = new Set(queueRows.map((r: any) => r?.session).filter((s: any) => typeof s === 'string' && s !== ''))
+  const capturedSessions = new Set(queueRows.map((r) => r?.session).filter((s) => typeof s === 'string' && s !== ''))
   const recalledSessions = new Set([
-    ...usageRows.map((u: any) => u?.session),
+    ...usageRows.map((u) => u?.session),
     ...queueRows
-      .filter((r: any) => Array.isArray(r?.artifacts?.skills_used) && r.artifacts.skills_used.length > 0)
-      .map((r: any) => r?.session),
-  ].filter((s: any) => typeof s === 'string' && s !== ''))
+      .filter((r) => {
+        const artifacts = r?.artifacts as { skills_used?: unknown } | null | undefined
+        return Array.isArray(artifacts?.skills_used) && artifacts.skills_used.length > 0
+      })
+      .map((r) => r?.session),
+  ].filter((s) => typeof s === 'string' && s !== ''))
   const penalties = effectivenessPenalties(scope, cwd, { days, now, home })
   const activeMandatoryItems = (loadedTeam.skills ?? [])
-    .filter((skill: any) => skill.mandatory === true && skill.status !== 'deprecated')
-    .map((skill: any) => {
+    .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+    .map((skill) => {
       const line = JSON.stringify({
         scope: 'team',
         kind: tierOf(skill.text ?? '') ?? 'skill',
@@ -638,16 +895,16 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
       return tx
         ? { status: tx.phase, txId: tx.txId, proposalId: tx.proposalId ?? null }
         : null
-    } catch (err: any) {
+    } catch (err) {
       return {
         status: 'corrupted',
         txId: null,
         proposalId: null,
-        detail: err instanceof StoreRecoveryError ? err.message : String(err?.message ?? err),
+        detail: err instanceof StoreRecoveryError ? err.message : String((err as { message?: unknown } | null)?.message ?? err),
       }
     }
   })()
-  const governance: any = {
+  const governance: GovernanceView = {
     team: {
       configured: Boolean(loadedTeam.configured),
       usable: Boolean(loadedTeam.usable),
@@ -678,7 +935,7 @@ export function buildAssetView(scope: any, cwd: any, { days = 30, now = Date.now
       },
     },
     pendingTransaction,
-    ineffectiveSkills: [...penalties.entries()].map(([name, info]: any) => ({ name, ...info })),
+    ineffectiveSkills: [...penalties.entries()].map(([name, info]) => ({ name, ...info })),
   }
 
   return {

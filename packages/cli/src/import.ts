@@ -41,10 +41,93 @@ import { oneLine } from './text.js'
 import { exists, nowIso, sha256, today } from './util.js'
 import { formatSecretFindings, scanFields } from './secrets.js'
 import { SKILL_NAME, ValidationError, assertProposalShape, hasValidBeforeAfter } from './validate.js'
+import type { NormalizedRecord } from './record.js'
+import type { RiskClassification } from './risk.js'
+import type { CliFlags } from './types.js'
+
+type ReadStdin = (opts?: { idleMs?: number; maxMs?: number; maxBytes?: number | null }) => Promise<string>
+
+interface ImportDefaults {
+  tool: string
+  kind: string
+}
+
+interface ImportBeforeAfter {
+  before: string
+  after: string
+}
+
+interface RawImportEntry {
+  scope?: unknown
+  kind?: unknown
+  type?: unknown
+  body?: unknown
+  patch?: { after?: unknown } | null
+  claim?: unknown
+  text?: unknown
+  content?: unknown
+  title?: unknown
+  tool?: unknown
+  target?: unknown
+  session?: unknown
+  confidence?: unknown
+  verification?: unknown
+  when?: unknown
+  notWhen?: unknown
+  tags?: unknown
+  aliases?: unknown
+  validFrom?: unknown
+  validUntil?: unknown
+  beforeAfter?: unknown
+  [key: string]: unknown
+}
+
+interface NormalizedImportItem {
+  scope: string
+  kind: string
+  title: string
+  claim: string
+  body: string
+  target: string
+  tool: string
+  session: string | null
+  confidence: string
+  beforeAfter: ImportBeforeAfter | null
+  verification?: string
+  patchAfter: string | null
+  when?: string
+  notWhen?: string
+  tags?: string[]
+  aliases?: string[]
+  validFrom?: string
+  validUntil?: string
+}
+
+interface DraftProposal {
+  ts: string
+  id: string
+  scope: string
+  action: string
+  target: string
+  confidence: string
+  kind: string
+  claim: string
+  evidence: Array<{ session: string; step: number; signal: string; observationId?: string }>
+  beforeAfter?: ImportBeforeAfter
+  patch?: { before: null; after: string }
+  verification?: string
+  when?: string
+  notWhen?: string
+  tags?: string[]
+  aliases?: string[]
+  validFrom?: string
+  validUntil?: string
+  [key: string]: unknown
+}
 
 const SAFE_KIND = /^[a-z][a-z0-9-]{0,31}$/
 
-function slugifySkillName(text: any, fallback: any = 'imported-playbook') {
+function slugifySkillName(text: unknown, fallback: string = 'imported-playbook'): string {
   const ascii = String(text ?? '')
     .toLowerCase()
     .replace(/[^a-z0-9]+/g, '-')
@@ -54,75 +137,77 @@ function slugifySkillName(text: any, fallback: any = 'imported-playbook') {
   return `${fallback}-${sha256(String(text ?? '')).slice(0, 6)}`
 }
 
-function truncateClaim(text: any) {
+function truncateClaim(text: unknown): string {
   const clean = oneLine(String(text ?? '')).trim()
   if (clean.length <= MAX_CLAIM_CHARS) return clean
   return `${clean.slice(0, MAX_CLAIM_CHARS - 1)}…`
 }
 
-function cleanBeforeAfter(raw: any) {
+function cleanBeforeAfter(raw: unknown): ImportBeforeAfter | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const before = typeof raw.before === 'string' ? raw.before.trim() : ''
-  const after = typeof raw.after === 'string' ? raw.after.trim() : ''
+  const record = raw as Record<string, unknown>
+  const before = typeof record.before === 'string' ? record.before.trim() : ''
+  const after = typeof record.after === 'string' ? record.after.trim() : ''
   if (!before || !after || before === after) return null
   return { before, after }
 }
 
-function normalizeEntry(raw: any, defaults: any) {
+function normalizeEntry(raw: unknown, defaults: ImportDefaults): NormalizedImportItem | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
-  const isSkill = raw.scope === 'skill' || raw.kind === 'playbook' || raw.type === 'playbook'
+  const entry = raw as RawImportEntry
+  const isSkill = entry.scope === 'skill' || entry.kind === 'playbook' || entry.type === 'playbook'
   const rawBody =
-    (typeof raw.body === 'string' && raw.body.trim()) ||
-    (typeof raw.patch?.after === 'string' && raw.patch.after.trim()) ||
-    (typeof raw.claim === 'string' && raw.claim.trim()) ||
-    (typeof raw.text === 'string' && raw.text.trim()) ||
-    (typeof raw.content === 'string' && raw.content.trim()) ||
+    (typeof entry.body === 'string' && entry.body.trim()) ||
+    (typeof entry.patch?.after === 'string' && entry.patch.after.trim()) ||
+    (typeof entry.claim === 'string' && entry.claim.trim()) ||
+    (typeof entry.text === 'string' && entry.text.trim()) ||
+    (typeof entry.content === 'string' && entry.content.trim()) ||
     ''
-  const rawTitle = (typeof raw.title === 'string' && raw.title.trim()) || ''
+  const rawTitle = (typeof entry.title === 'string' && entry.title.trim()) || ''
   const claimSource =
-    (typeof raw.claim === 'string' && raw.claim.trim()) ||
+    (typeof entry.claim === 'string' && entry.claim.trim()) ||
     rawTitle ||
     rawBody
   if (!claimSource) return null
 
-  const rawTool = typeof raw.tool === 'string' && TOOL_ID_PATTERN.test(raw.tool.trim())
-    ? raw.tool.trim().toLowerCase()
+  const rawTool = typeof entry.tool === 'string' && TOOL_ID_PATTERN.test(entry.tool.trim())
+    ? entry.tool.trim().toLowerCase()
     : defaults.tool
-  const rawKind = typeof raw.kind === 'string' && SAFE_KIND.test(raw.kind.trim())
-    ? raw.kind.trim()
+  const rawKind = typeof entry.kind === 'string' && SAFE_KIND.test(entry.kind.trim())
+    ? entry.kind.trim()
     : defaults.kind
-  const beforeAfter = cleanBeforeAfter(raw.beforeAfter)
+  const beforeAfter = cleanBeforeAfter(entry.beforeAfter)
   const target = isSkill
-    ? (typeof raw.target === 'string' && SKILL_NAME.test(raw.target.trim())
-        ? raw.target.trim()
+    ? (typeof entry.target === 'string' && SKILL_NAME.test(entry.target.trim())
+        ? entry.target.trim()
         : slugifySkillName(rawTitle || claimSource))
     : 'memory.jsonl'
-  const session = typeof raw.session === 'string' && raw.session.trim()
-    ? oneLine(raw.session.trim()).slice(0, MAX_SESSION_ID_LENGTH)
+  const session = typeof entry.session === 'string' && entry.session.trim()
+    ? oneLine(entry.session.trim()).slice(0, MAX_SESSION_ID_LENGTH)
     : null
-  const confidence = ['low', 'medium', 'high'].includes(raw.confidence) ? raw.confidence : 'medium'
-  const cleanBoundary = (value: any) => {
+  const confidence = typeof entry.confidence === 'string' && ['low', 'medium', 'high'].includes(entry.confidence) ? entry.confidence : 'medium'
+  const cleanBoundary = (value: unknown) => {
     if (typeof value !== 'string') return undefined
     const cleaned = oneLine(value).trim()
     return cleaned ? cleaned.slice(0, 200) : undefined
   }
-  const cleanTags = (value: any) => {
+  const cleanTags = (value: unknown) => {
     const list = Array.isArray(value)
       ? value
       : typeof value === 'string'
         ? value.split(',')
         : []
-    const cleaned = [...new Set(list.map((tag: any) => String(tag ?? '').trim().toLowerCase()).filter(Boolean))]
+    const cleaned = [...new Set(list.map((tag: unknown) => String(tag ?? '').trim().toLowerCase()).filter(Boolean))]
     return cleaned.length > 0 ? cleaned : undefined
   }
-  const cleanAliases = (value: any) => {
+  const cleanAliases = (value: unknown) => {
     const list = Array.isArray(value)
       ? value
       : typeof value === 'string'
         ? value.split(/[,，]/)
         : []
-    const seen = new Set()
-    const cleaned: any[] = []
+    const seen = new Set<string>()
+    const cleaned: string[] = []
     for (const rawAlias of list) {
       const alias = oneLine(String(rawAlias ?? '')).trim()
       const key = alias.normalize('NFKC').toLowerCase()
@@ -132,7 +217,7 @@ function normalizeEntry(raw: any, defaults: any) {
     }
     return cleaned.length > 0 ? cleaned : undefined
   }
-  const cleanDate = (value: any) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
+  const cleanDate = (value: unknown) => (typeof value === 'string' && value.trim() ? value.trim() : undefined)
 
   return {
     scope: isSkill ? 'skill' : 'memory',
@@ -145,28 +230,28 @@ function normalizeEntry(raw: any, defaults: any) {
     session,
     confidence,
     beforeAfter,
-    verification: raw.verification === 'before-after' || (isSkill && beforeAfter) ? 'before-after' : undefined,
-    patchAfter: typeof raw.patch?.after === 'string' ? raw.patch.after : null,
+    verification: entry.verification === 'before-after' || (isSkill && beforeAfter) ? 'before-after' : undefined,
+    patchAfter: typeof entry.patch?.after === 'string' ? entry.patch.after : null,
     ...(!isSkill ? {
-      ...(cleanBoundary(raw.when) ? { when: cleanBoundary(raw.when) } : {}),
-      ...(cleanBoundary(raw.notWhen) ? { notWhen: cleanBoundary(raw.notWhen) } : {}),
-      ...(cleanTags(raw.tags) ? { tags: cleanTags(raw.tags) } : {}),
-      ...(cleanAliases(raw.aliases) ? { aliases: cleanAliases(raw.aliases) } : {}),
-      ...(cleanDate(raw.validFrom) ? { validFrom: cleanDate(raw.validFrom) } : {}),
-      ...(cleanDate(raw.validUntil) ? { validUntil: cleanDate(raw.validUntil) } : {}),
+      ...(cleanBoundary(entry.when) ? { when: cleanBoundary(entry.when) } : {}),
+      ...(cleanBoundary(entry.notWhen) ? { notWhen: cleanBoundary(entry.notWhen) } : {}),
+      ...(cleanTags(entry.tags) ? { tags: cleanTags(entry.tags) } : {}),
+      ...(cleanAliases(entry.aliases) ? { aliases: cleanAliases(entry.aliases) } : {}),
+      ...(cleanDate(entry.validFrom) ? { validFrom: cleanDate(entry.validFrom) } : {}),
+      ...(cleanDate(entry.validUntil) ? { validUntil: cleanDate(entry.validUntil) } : {}),
     } : {}),
   }
 }
 
-function extractChatMarkdown(text: any, defaults: any) {
-  const lines = String(text ?? '').replace(/\r\n/g, '\n').split('\n')
+function extractChatMarkdown(text: string, defaults: ImportDefaults): NormalizedImportItem[] {
+  const lines = text.replace(/\r\n/g, '\n').split('\n')
   const roleRe = /^\s*(?:\*\*)?(user|me|human|用户|我)(?:\*\*)?\s*[:：]\s*(.*)$/i
   const otherRoleRe = /^\s*(?:\*\*)?(assistant|ai|bot|system|助手|模型)(?:\*\*)?\s*[:：]/i
-  const hasRoles = lines.some((l: any) => roleRe.test(l))
+  const hasRoles = lines.some((l) => roleRe.test(l))
 
-  const chunks: any[] = []
+  const chunks: string[] = []
   if (hasRoles) {
-    let cur = null
+    let cur: string | null = null
     for (const line of lines) {
       const m = roleRe.exec(line)
       if (m) {
@@ -191,16 +276,16 @@ function extractChatMarkdown(text: any, defaults: any) {
     }
   }
 
-  return chunks.map((chunk: any) => normalizeEntry({ text: chunk }, defaults)).filter(Boolean)
+  return chunks.map((chunk) => normalizeEntry({ text: chunk }, defaults)).filter((item): item is NormalizedImportItem => item !== null)
 }
 
 /** Parse JSON, JSONL, or plain text/Markdown into normalized import items. */
-export function parseImportInput(rawText: any, { tool = 'import', kind = 'rule' }: any = {}) {
+export function parseImportInput(rawText: unknown, { tool = 'import', kind = 'rule' }: { tool?: string; kind?: string } = {}): { format: string; items: NormalizedImportItem[]; total: number; truncated: boolean; warnings: string[] } {
   const text = String(rawText ?? '').trim()
   if (!text) return { format: 'empty', items: [], total: 0, truncated: false, warnings: [] }
   const defaults = { tool, kind }
-  const warnings: any[] = []
-  const capped = (items: any) => {
+  const warnings: string[] = []
+  const capped = (items: NormalizedImportItem[]) => {
     const total = items.length
     const truncated = total > MAX_IMPORT_ITEMS
     if (truncated) warnings.push(`truncated to ${MAX_IMPORT_ITEMS} items`)
@@ -212,7 +297,7 @@ export function parseImportInput(rawText: any, { tool = 'import', kind = 'rule' 
     try {
       const parsed = JSON.parse(text)
       const list = Array.isArray(parsed) ? parsed : [parsed]
-      const items = list.map((row: any) => normalizeEntry(row, defaults)).filter(Boolean)
+      const items = list.map((row: unknown) => normalizeEntry(row, defaults)).filter((item): item is NormalizedImportItem => item !== null)
       const { items: kept, total, truncated } = capped(items)
       return { format: 'json', items: kept, total, truncated, warnings }
     } catch {
@@ -221,9 +306,9 @@ export function parseImportInput(rawText: any, { tool = 'import', kind = 'rule' 
   }
 
   // 2. JSONL
-  const lines = text.split(/\r?\n/).map((l: any) => l.trim()).filter(Boolean)
-  if (lines.length > 0 && lines.every((l: any) => l.startsWith('{') && l.endsWith('}'))) {
-    const parsed: any[] = []
+  const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  if (lines.length > 0 && lines.every((l) => l.startsWith('{') && l.endsWith('}'))) {
+    const parsed: unknown[] = []
     let allOk = true
     for (const line of lines) {
       try {
@@ -234,7 +319,7 @@ export function parseImportInput(rawText: any, { tool = 'import', kind = 'rule' 
       }
     }
     if (allOk) {
-      const items = parsed.map((row: any) => normalizeEntry(row, defaults)).filter(Boolean)
+      const items = parsed.map((row) => normalizeEntry(row, defaults)).filter((item): item is NormalizedImportItem => item !== null)
       const { items: kept, total, truncated } = capped(items)
       return { format: 'jsonl', items: kept, total, truncated, warnings }
     }
@@ -246,8 +331,8 @@ export function parseImportInput(rawText: any, { tool = 'import', kind = 'rule' 
   return { format: 'text', items: kept, total, truncated, warnings }
 }
 
-function nextProposalIds(scope: any, cwd: any, count: any, dateStamp: any) {
-  const used = new Set()
+function nextProposalIds(scope: string, cwd: string, count: number, dateStamp: string): string[] {
+  const used = new Set<string>()
   const storeExists = exists(layout(scope, { cwd }).root)
   if (storeExists) {
     for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
@@ -256,7 +341,7 @@ function nextProposalIds(scope: any, cwd: any, count: any, dateStamp: any) {
       }
     }
   }
-  const ids: any[] = []
+  const ids: string[] = []
   let seq = 1
   while (ids.length < count && seq <= 999) {
     const candidate = `p-${dateStamp}-${String(seq).padStart(3, '0')}`
@@ -270,13 +355,13 @@ function nextProposalIds(scope: any, cwd: any, count: any, dateStamp: any) {
   return ids
 }
 
-function ensureFrontmatter(target: any, title: any, body: any) {
+function ensureFrontmatter(target: string, title: string, body: string): string {
   if (/^---\r?\n[\s\S]*?\r?\n---/.test(body)) return body
   const desc = oneLine(title || target).replace(/"/g, '\\"').slice(0, 200)
   return `---\nname: ${target}\ndescription: "${desc}"\n---\n\n${body.trim()}\n`
 }
 
-function buildRecord(item: any, session: any, cwd: any, ts: any, source: any = 'human') {
+function buildRecord(item: NormalizedImportItem, session: string, cwd: string, ts: string, source: string = 'human'): NormalizedRecord {
   const ref = oneLine(item.claim || item.body).slice(0, MAX_REF_CHARS)
   return normalize(
     {
@@ -300,10 +385,10 @@ function buildRecord(item: any, session: any, cwd: any, ts: any, source: any = '
   )
 }
 
-function buildDraftProposal(item: any, id: any, session: any, ts: any, observationId: any = null) {
-  const evidenceEntry: any = { session, step: 1, signal: 'S2' }
+function buildDraftProposal(item: NormalizedImportItem, id: string, session: string, ts: string, observationId: string | null = null): DraftProposal {
+  const evidenceEntry: { session: string; step: number; signal: string; observationId?: string } = { session, step: 1, signal: 'S2' }
   if (typeof observationId === 'string' && observationId !== '') evidenceEntry.observationId = observationId
-  const base: any = {
+  const base: DraftProposal = {
     ts,
     id,
     scope: item.scope,
@@ -316,8 +401,8 @@ function buildDraftProposal(item: any, id: any, session: any, ts: any, observati
   }
   if (item.beforeAfter) base.beforeAfter = item.beforeAfter
   if (item.scope === 'memory') {
-    for (const field of ['when', 'notWhen', 'tags', 'aliases', 'validFrom', 'validUntil']) {
-      if (item[field] !== undefined) base[field] = item[field]
+    for (const field of ['when', 'notWhen', 'tags', 'aliases', 'validFrom', 'validUntil'] as const) {
+      if (item[field] !== undefined) (base as Record<string, unknown>)[field] = item[field]
     }
   }
   if (item.scope === 'skill') {
@@ -332,7 +417,7 @@ function buildDraftProposal(item: any, id: any, session: any, ts: any, observati
   return base
 }
 
-export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any) {
+export async function cmdImport(flags: CliFlags, args: string[], cwd: string, readStdin: ReadStdin) {
   if (args.length || flags.rollback || flags.apply || flags.uninstall || flags.html) {
     die('import accepts [--file <path>] [--tool <id>] [--kind <slug>] [--source human|agent] [--draft] [--write] [--scope project|user] [--json]', 2)
   }
@@ -345,11 +430,11 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
 
   let raw = ''
   if (flags.file) {
-    let stat: any
+    let stat: fs.Stats
     try {
       stat = fs.statSync(flags.file)
-    } catch (err: any) {
-      die(`cannot read --file ${flags.file}: ${err.code ?? err.message}`, 2)
+    } catch (err) {
+      die(`cannot read --file ${flags.file}: ${(err as NodeJS.ErrnoException).code ?? (err as Error).message}`, 2)
     }
     if (stat.size > MAX_IMPORT_BYTES) die(`import file exceeds ${MAX_IMPORT_BYTES} bytes`, 2)
     raw = fs.readFileSync(flags.file, 'utf8')
@@ -370,22 +455,22 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
     die(zh ? '未解析到可导入的内容。请通过 --file 或标准输入提供文本/JSON。' : 'no importable items found; pass text or JSON via --file or stdin', 2)
   }
 
-  const plan = items.map((item: any, idx: any) => {
+  const plan = items.map((item, idx) => {
     const hash = sha256(`${ts}:${idx}:${item.tool}:${item.claim}:${item.body}`).slice(0, 8)
     const session = item.session ?? `import-${dayStamp}-${hash}`
     return { item, session }
   })
 
-  let previewIds: any[] = []
+  let previewIds: string[] = []
   if (draft) {
     try {
       previewIds = nextProposalIds(scope, cwd, plan.length, dayStamp)
-    } catch (err: any) {
-      die(err.message, 3)
+    } catch (err) {
+      die((err as Error).message, 3)
     }
   }
 
-  const prepared = plan.map(({ item, session }: any, idx: any) => {
+  const prepared = plan.map(({ item, session }, idx) => {
     const secrets = scanFields([
       ['title', item.title],
       ['claim', item.claim],
@@ -410,7 +495,7 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
       proposal = buildDraftProposal(item, previewIds[idx], session, ts, record.id)
       try {
         assertProposalShape(proposal)
-      } catch (err: any) {
+      } catch (err) {
         if (err instanceof ValidationError) die(`item ${idx + 1}: ${err.message}`, 3)
         throw err
       }
@@ -433,14 +518,14 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
     }
   })
 
-  let written: any = null
+  let written: { queue: number; proposals: string[] } | null = null
   if (write) {
     if (!exists(layout(scope, { cwd }).root)) initScope(scope, { cwd })
     const release = acquireStoreLock(scope, { cwd })
     try {
       try {
         assertNoPendingStoreTx(scope, { cwd })
-      } catch (err: any) {
+      } catch (err) {
         if (err instanceof StoreRecoveryError) die(err.message, 3)
         throw err
       }
@@ -449,23 +534,23 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
         checkProposalLimit(config, pendingNow.length, prepared.length)
       }
       const finalIds = draft ? nextProposalIds(scope, cwd, prepared.length, dayStamp) : []
-      const writtenQueue: any[] = []
-      const writtenProposals: any[] = []
+      const writtenQueue: string[] = []
+      const writtenProposals: string[] = []
       for (let i = 0; i < prepared.length; i += 1) {
         const entry = prepared[i]
         appendQueue(scope, entry.record, { cwd })
         writtenQueue.push(entry.session)
         if (draft && entry.proposal) {
           entry.proposal.id = finalIds[i]
-          let risk: any
+          let risk: RiskClassification
           try {
             risk = classify(entry.proposal, config, {}, { cwd })
-          } catch (err: any) {
+          } catch (err) {
             if (err instanceof RiskError) die(err.message, 3)
             throw err
           }
           const saved = writeProposal(scope, { ...entry.proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
-          entry.proposal = saved
+          entry.proposal = saved as unknown as DraftProposal
           writtenProposals.push(saved.id)
         }
       }
@@ -485,7 +570,7 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
     count: prepared.length,
     total,
     truncated,
-    items: prepared.map((e: any) => ({
+    items: prepared.map((e) => ({
       index: e.index,
       scope: e.scope,
       kind: e.kind,
@@ -511,18 +596,18 @@ export async function cmdImport(flags: any, args: any, cwd: any, readStdin: any)
         write
           ? `已导入 ${prepared.length} 条记录到 ${scope === 'project' ? '项目库' : '个人库'}（格式：${format}，来源工具：${tool}）`
           : `预览导入 ${prepared.length} 条记录（格式：${format}，来源工具：${tool}，未写入）`,
-        ...prepared.map((e: any) => `  ${e.index}. [${e.scope === 'skill' ? '模板' : '经验'}] ${oneLine(e.title)}${e.proposal ? ` → 提案 ${e.proposal.id}` : ''}`),
+        ...prepared.map((e) => `  ${e.index}. [${e.scope === 'skill' ? '模板' : '经验'}] ${oneLine(e.title)}${e.proposal ? ` → 提案 ${e.proposal.id}` : ''}`),
         write
-          ? (draft ? `已写入 ${written.queue} 条队列记录与 ${written.proposals.length} 份待审提案（用 nebis proposal list 查看）。` : `已写入 ${written.queue} 条队列记录。`)
+          ? (draft ? `已写入 ${written!.queue} 条队列记录与 ${written!.proposals.length} 份待审提案（用 nebis proposal list 查看）。` : `已写入 ${written!.queue} 条队列记录。`)
           : '确认无误后加 `--write` 落盘（可同时加 `--draft` 直接生成待审提案）。',
       ]
     : [
         write
           ? `Imported ${prepared.length} item(s) into ${scope} (${format}, tool=${tool})`
           : `Preview: ${prepared.length} item(s) (${format}, tool=${tool}, dry-run)`,
-        ...prepared.map((e: any) => `  ${e.index}. [${e.scope}] ${oneLine(e.title)}${e.proposal ? ` -> ${e.proposal.id}` : ''}`),
+        ...prepared.map((e) => `  ${e.index}. [${e.scope}] ${oneLine(e.title)}${e.proposal ? ` -> ${e.proposal.id}` : ''}`),
         write
-          ? (draft ? `Wrote ${written.queue} queue record(s) and ${written.proposals.length} pending proposal(s).` : `Wrote ${written.queue} queue record(s).`)
+          ? (draft ? `Wrote ${written!.queue} queue record(s) and ${written!.proposals.length} pending proposal(s).` : `Wrote ${written!.queue} queue record(s).`)
           : 'Re-run with --write to persist (add --draft to also create pending proposals).',
       ]
   return out(payload, false, lines.join('\n'))

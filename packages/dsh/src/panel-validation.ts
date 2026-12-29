@@ -109,7 +109,7 @@ export function sameOrigin(request: { headers?: { get?: (name: string) => string
   }
 }
 
-export type RequestBody = Record<string, any>
+export type RequestBody = Record<string, unknown>
 
 export async function readBody(request: { json?: () => Promise<unknown> } | null | undefined): Promise<RequestBody | null> {
   if (typeof request?.json !== 'function') return {}

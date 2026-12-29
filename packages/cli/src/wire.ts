@@ -7,17 +7,39 @@ import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
 import { BUILTIN_ADAPTERS } from './adapters.js'
+import type { Adapter } from './adapters-catalog.js'
 import { KERNEL_ROOT } from './cli-core.js'
 import { oneLine } from './text.js'
 import { resolveOnPath, sha256 } from './util.js'
 import { MARK_RE, MARK, adapterWire, setupEvents, valueAt, hooksOf, requiresTrust, directCommand, reviewUpgrade, owns, quoteCommand, hookCommand, commandLooksInert, commandProgram, clone, repointCommand, zcodeCommand, taskEvents, mergeClaude, mergeZcode, CODEX_SESSION_END_TIMEOUT, mergeCodex, mergeCursor, unwireClaude, unwireZcode, createdTag, fileKey, receiptPath, zcodeOrigin, nebisBackups, originBackup, zcodeRemovalText, unwireCodex, unwireCursor, PLUGIN_MARKER, PLUGIN_INSTALL, STRATEGIES, wiringShapeError, strategyOf, removalText, wiringPathError, planPluginWiring } from './wire-hosts.js'
+import type { WirePlan, WireStrategy, HostConfig, HookEvents, HookGroup } from './wire-hosts.js'
 import { isNebisMcpEntry, mcpServerName, planMcpWiring, planMcpUnwiring, plainObject } from './wire-mcp.js'
 
 export * from './wire-hosts.js'
 export * from './wire-mcp.js'
 
+export interface PlanWiringOptions {
+  cwd?: string
+  home?: string | undefined
+  command?: string
+  autoRecall?: boolean
+  scope?: string
+  env?: NodeJS.ProcessEnv
+  verifyPath?: boolean
+  kernelRoot?: string | null
+  explicit?: boolean
+}
+
+export interface AppliedPlan extends WirePlan {
+  applied: boolean
+  error?: string
+  backup?: string | null
+  prunedBackups?: number
+  dryRun?: boolean
+}
+
 export function planWiring(
-  adapter: any,
+  adapter: Adapter,
   {
     cwd = process.cwd(),
     home = process.env.HOME,
@@ -28,10 +50,10 @@ export function planWiring(
     verifyPath = true,
     kernelRoot = null,
     explicit = true,
-  }: any = {},
-) {
+  }: PlanWiringOptions = {},
+): WirePlan {
   const strategy = strategyOf(adapter)
-  const plugin = (PLUGIN_INSTALL as any)[adapter.id]
+  const plugin = PLUGIN_INSTALL[adapter.id]
   if (autoRecall && !Object.hasOwn(setupEvents, adapter.id)) {
     return { id: adapter.id, label: adapter.label, action: 'error', reason: 'No automatic recall wiring for this host. Check nebis adapters for plugin options.' }
   }
@@ -53,8 +75,10 @@ export function planWiring(
     }
   }
 
-  const scopeRoot = scope === 'user' ? home : cwd
-  const file = adapter.wire?.[scope]?.(scopeRoot) ?? null
+  const scopeRoot = (scope === 'user' ? home : cwd) as string
+  const wire = adapter.wire
+  const resolver = wire ? (wire as Record<string, ((root: string) => string) | undefined>)[scope] : undefined
+  const file = resolver?.(scopeRoot) ?? null
   if (!file) {
     return { id: adapter.id, label: adapter.label, action: 'unsupported', reason: `no ${scope}-scope config path` }
   }
@@ -62,20 +86,20 @@ export function planWiring(
   const reason = wiringPathError(file, scopeRoot)
   if (reason) return { id: adapter.id, label: adapter.label, file, action: 'error', reason }
   const exists = fs.existsSync(file)
-  let before = null
-  let parsed: any = {}
+  let before: string | null = null
+  let parsed: unknown = {}
   if (exists) {
     before = fs.readFileSync(file, 'utf8')
     if (before.trim() !== '') {
       try {
         parsed = JSON.parse(before)
-      } catch (err: any) {
+      } catch (err) {
         return {
           id: adapter.id,
           label: adapter.label,
           file,
           action: 'error',
-          reason: `existing file is not valid JSON (${err.message}); refusing to touch it`,
+          reason: `existing file is not valid JSON (${(err as Error).message}); refusing to touch it`,
         }
       }
     }
@@ -94,16 +118,16 @@ export function planWiring(
     : null
   const resolved = command || pinned ? null : resolveOnPath('nebis', env)
   let cmd = hookCommand(adapter.id, command || pinned, resolved)
-  const policy: any = adapterWire(adapter.id)
+  const policy = adapterWire(adapter.id)
   if (autoRecall && (!MARK_RE.test(cmd) || !cmd.endsWith(`hook --tool ${adapter.id}`) ||
       (policy.strictTaskHooks && !directCommand(cmd, adapter.id)))) {
     return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `task hooks require nebis hook --tool ${adapter.id}` }
   }
   if (autoRecall && scope === 'project') cmd += ' --scope project'
-  let accepts: any
+  let accepts: ((value: unknown) => boolean) | undefined
   if (policy.legacyCommandAccept && !pinned) {
     const custom = exists && zcodeOrigin(file, fs.lstatSync(file)).custom
-    accepts = (value: any) => value === cmd || zcodeCommand(value, scope, custom)
+    accepts = (value) => value === cmd || zcodeCommand(value, scope, custom)
   }
   const { cfg, changed: wired } = strategy.merge(parsed, cmd, { explicit: Boolean(command || pinned), accepts })
   const taskHooks = autoRecall && taskEvents(hooksOf(cfg, adapter.id),
@@ -162,7 +186,7 @@ export function planWiring(
     // were computed independently and the second overwrote the first, so only one
     // of the two problems was ever visible.
     note: (() => {
-      const problems: any[] = []
+      const problems: string[] = []
       if (autoRecall && policy.recallNote) problems.push(policy.recallNote)
       if (commandLooksInert(command)) {
         problems.push(
@@ -203,7 +227,7 @@ export function planWiring(
  * Claude Code was based on an unverified schema, when the same adapter's wiring
  * is verified.
  */
-function provenance(strategy: any) {
+function provenance(strategy: WireStrategy | null | undefined) {
   return {
     verified: strategy?.verified ?? null,
     documented: strategy?.documented ?? null,
@@ -213,22 +237,29 @@ function provenance(strategy: any) {
 }
 
 export function planUnwiring(
-  adapter: any,
-  { cwd = process.cwd(), home = process.env.HOME, scope = 'user', explicit = true }: any = {},
-) {
+  adapter: Adapter,
+  { cwd = process.cwd(), home = process.env.HOME, scope = 'user', explicit = true }: {
+    cwd?: string
+    home?: string | undefined
+    scope?: string
+    explicit?: boolean
+  } = {},
+): WirePlan {
   const strategy = strategyOf(adapter)
-  const plugin = (PLUGIN_INSTALL as any)[adapter.id]
+  const plugin = PLUGIN_INSTALL[adapter.id]
   if (adapter.mechanism === 'mcp' || adapter.mcpConfig) {
     return planMcpUnwiring(adapter, { cwd, home, scope, explicit })
   }
-  const scopeRoot = scope === 'user' ? home : cwd
-  const file = plugin ? plugin[scope](scopeRoot) : adapter.wire?.[scope]?.(scopeRoot) ?? null
+  const scopeRoot = (scope === 'user' ? home : cwd) as string
+  const wire = adapter.wire
+  const resolver = wire ? (wire as Record<string, ((root: string) => string) | undefined>)[scope] : undefined
+  const file = plugin ? (plugin as unknown as Record<string, (root: string) => string>)[scope](scopeRoot) : resolver?.(scopeRoot) ?? null
   const reason = file && wiringPathError(file, scopeRoot)
   if (reason) return { id: adapter.id, label: adapter.label, file, action: 'error', reason, ...provenance(strategy) }
   if (!strategy && plugin) {
-    let before = null
+    let before: string | null = null
     try {
-      before = fs.readFileSync(file, 'utf8')
+      before = fs.readFileSync(file as string, 'utf8')
     } catch {
       before = null
     }
@@ -272,11 +303,11 @@ export function planUnwiring(
   }
 
   const before = fs.readFileSync(file, 'utf8')
-  let parsed: any
+  let parsed: unknown
   try {
     parsed = JSON.parse(before)
-  } catch (err: any) {
-    return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `not valid JSON (${err.message})` }
+  } catch (err) {
+    return { id: adapter.id, label: adapter.label, file, action: 'error', reason: `not valid JSON (${(err as Error).message})` }
   }
   const shapeError = wiringShapeError(parsed, adapter)
   if (shapeError) {
@@ -285,7 +316,7 @@ export function planUnwiring(
   const { cfg, changed } = strategy.unwire(parsed, adapterWire(adapter.id).unwireArgs ? { scope, file } : undefined)
   const after = changed
     ? removalText(adapter, file, cfg,
-        (setupEvents[adapter.id] ?? []).filter((name: any) => hooksOf(parsed, adapter.id)?.[name]?.length))
+        (setupEvents[adapter.id] ?? []).filter((name) => hooksOf(parsed, adapter.id)?.[name]?.length))
     : JSON.stringify(cfg, null, 2) + '\n'
   return {
     id: adapter.id,
@@ -322,22 +353,22 @@ function randomSuffix() {
 }
 
 // 混合快照可能是用户修改的唯一副本，只清理纯受管事件的备份。
-function onlyZcodeHooks(text: any, scope: any) {
-  const entries = Object.entries(JSON.parse(text)?.hooks?.events ?? {})
-  return entries.length > 0 && entries.every(([name, groups]: any) => setupEvents.zcode.includes(name) &&
-    Array.isArray(groups) && groups.length > 0 && groups.every((group: any) =>
+function onlyZcodeHooks(text: string, scope: string | undefined) {
+  const entries = Object.entries(JSON.parse(text)?.hooks?.events ?? {}) as Array<[string, HookGroup[]]>
+  return entries.length > 0 && entries.every(([name, groups]) => setupEvents.zcode.includes(name) &&
+    Array.isArray(groups) && groups.length > 0 && groups.every((group) =>
       (name === 'PostToolUse' ? group.matcher === '^Read$' : [undefined, ''].includes(group.matcher)) &&
-      group.hooks.length > 0 && group.hooks.every((handler: any) => handler.type === 'command' && directCommand(handler.command, 'zcode', scope))))
+      group.hooks!.length > 0 && group.hooks!.every((handler) => handler.type === 'command' && directCommand(handler.command, 'zcode', scope))))
 }
 
-function backupHasNebisMcp(text: any, plan: any) {
+function backupHasNebisMcp(text: string, plan: { serversPath?: string[]; server?: string }) {
   try {
     const parsed = JSON.parse(text)
     if (!plainObject(parsed)) return false
     const serversPath = Array.isArray(plan.serversPath) && plan.serversPath.length > 0
       ? plan.serversPath
       : ['mcpServers']
-    let container = parsed
+    let container: unknown = parsed
     for (const segment of serversPath) {
       if (!plainObject(container) || !(segment in container)) return false
       container = container[segment]
@@ -350,10 +381,10 @@ function backupHasNebisMcp(text: any, plan: any) {
   }
 }
 
-function pruneNebisBackups({ file, id, scope, mechanism, serversPath, server }: any) {
+function pruneNebisBackups({ file, id, scope, mechanism, serversPath, server }: { file: string; id: string; scope?: string; mechanism?: string; serversPath?: string[]; server?: string }) {
   let removed = 0
   for (const backup of nebisBackups(file)) {
-    let text: any
+    let text: string
     try {
       text = fs.readFileSync(backup, 'utf8')
       const managed = mechanism === 'mcp'
@@ -374,7 +405,7 @@ function pruneNebisBackups({ file, id, scope, mechanism, serversPath, server }: 
 }
 
 // Node 的 stat 不含扩展 ACL。只在写入时调用固定系统程序，不经 shell 或 PATH。
-function hasExtendedPermissions(file: any, stat: any) {
+function hasExtendedPermissions(file: string, stat: fs.Stats) {
   if (stat.mode & 0o7000) return true
   if (!['darwin', 'linux'].includes(process.platform)) return false
   const flags = process.platform === 'darwin' ? '-lde' : '-ld'
@@ -382,13 +413,13 @@ function hasExtendedPermissions(file: any, stat: any) {
   return status !== 0 || stdout[10] === '+' || /\n\s*\d+:/.test(stdout)
 }
 
-function sameFile(a: any, b: any) {
+function sameFile(a: fs.Stats | undefined, b: fs.Stats | undefined) {
   return a && b && a.dev === b.dev && a.ino === b.ino
 }
 
-function writePrivate(file: any, text: any) {
+function writePrivate(file: string, text: string) {
   const fd = fs.openSync(file, 'wx', 0o600)
-  let original: any
+  let original: fs.Stats | undefined
   try {
     try {
       original = fs.fstatSync(fd)
@@ -397,64 +428,64 @@ function writePrivate(file: any, text: any) {
     } finally {
       fs.closeSync(fd)
     }
-  } catch (err: any) {
+  } catch (err) {
     if (sameFile(original, fs.lstatSync(file, { throwIfNoEntry: false }))) fs.unlinkSync(file)
     throw err
   }
 }
 
-function saveBackup(file: any, before: any, now: any, key: any) {
+function saveBackup(file: string, before: string, now: number, key: string): string | null {
   for (let attempt = 0; attempt < 20; attempt++) {
     const suffix = (attempt ? randomSuffix() : '') + key
     const candidate = `${file}.nebis-${now}${suffix ? `-${suffix}` : ''}.bak`
     try {
       writePrivate(candidate, before)
       return candidate
-    } catch (err: any) {
-      if (err.code !== 'EEXIST') throw err
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).code !== 'EEXIST') throw err
     }
   }
   return null
 }
 
-function checkWiringTarget(plan: any, initial: any = undefined) {
-  const reason = wiringPathError(plan.file, plan.scopeRoot)
+function checkWiringTarget(plan: WirePlan, initial: fs.Stats | undefined = undefined): string | null {
+  const reason = wiringPathError(plan.file as string, plan.scopeRoot as string)
   if (reason) return reason
-  const stat = fs.lstatSync(plan.file, { throwIfNoEntry: false })
-  const changed = initial && ['dev', 'ino', 'mode', 'uid', 'gid', 'ctimeMs'].some((key: any) => (stat as any)?.[key] !== initial[key])
-  if (changed || (plan.action === 'create' ? stat : !stat || (plan.scopeRoot && fs.readFileSync(plan.file, 'utf8') !== plan.before))) {
+  const stat = fs.lstatSync(plan.file as string, { throwIfNoEntry: false })
+  const changed = initial && (['dev', 'ino', 'mode', 'uid', 'gid', 'ctimeMs'] as const).some((key) => stat?.[key] !== initial[key])
+  if (changed || (plan.action === 'create' ? stat : !stat || (plan.scopeRoot && fs.readFileSync(plan.file as string, 'utf8') !== plan.before))) {
     return 'Host configuration changed since planning. Review it and retry.'
   }
   return null
 }
 
-export function applyPlan(plan: any, { write = false, now = Date.now(), pruneBackups = false }: any = {}) {
+export function applyPlan(plan: WirePlan, { write = false, now = Date.now(), pruneBackups = false }: { write?: boolean; now?: number; pruneBackups?: boolean } = {}): AppliedPlan {
   if (!['create', 'update', 'remove'].includes(plan.action)) return { ...plan, applied: false }
   if (!write) return { ...plan, applied: false, dryRun: true }
   const error = checkWiringTarget(plan)
   if (error) return { ...plan, applied: false, error, reason: error }
   if (plan.action === 'remove') {
-    fs.rmSync(plan.file, { force: true })
+    fs.rmSync(plan.file as string, { force: true })
     return { ...plan, applied: true, backup: null }
   }
 
-  fs.mkdirSync(path.dirname(plan.file), { recursive: true })
-  const stat = fs.lstatSync(plan.file, { throwIfNoEntry: false })
-  const refuse = (reason: any) => ({ ...plan, applied: false, error: reason, reason })
+  fs.mkdirSync(path.dirname(plan.file as string), { recursive: true })
+  const stat = fs.lstatSync(plan.file as string, { throwIfNoEntry: false })
+  const refuse = (reason: string): AppliedPlan => ({ ...plan, applied: false, error: reason, reason })
   const permissions = 'Cannot safely preserve host configuration ACL or special permissions.'
-  if (stat && hasExtendedPermissions(plan.file, stat)) return refuse(permissions)
-  if (stat) fs.accessSync(plan.file, fs.constants.W_OK)
-  const zcode = (adapterWire(plan.id) as any).originReceipt === true
-  const previous = zcode && stat ? zcodeOrigin(plan.file, stat) : null
+  if (stat && hasExtendedPermissions(plan.file as string, stat)) return refuse(permissions)
+  if (stat) fs.accessSync(plan.file as string, fs.constants.W_OK)
+  const zcode = adapterWire(plan.id).originReceipt === true
+  const previous = zcode && stat ? zcodeOrigin(plan.file as string, stat) : null
   const installing = zcode && plan.command
   const created = !stat || previous?.created
-  const origin = installing && !created && originBackup(plan.file, previous!.key) ? previous!.key : null
-  const custom = installing && !directCommand(plan.command, 'zcode') ? sha256(plan.command) : ''
-  const tmp = `${plan.file}.tmp-${process.pid}-${randomSuffix()}`
+  const origin = installing && !created && originBackup(plan.file as string, previous!.key as string) ? previous!.key : null
+  const custom = installing && !directCommand(plan.command, 'zcode') ? sha256(plan.command as string) : ''
+  const tmp = `${plan.file as string}.tmp-${process.pid}-${randomSuffix()}`
   const fd = fs.openSync(tmp, 'wx', 0o600)
   let backup = null
   let receipt = null
-  let next: any
+  let next: fs.Stats | undefined
   let replaced = false
   try {
     try {
@@ -463,14 +494,14 @@ export function applyPlan(plan: any, { write = false, now = Date.now(), pruneBac
       if (stat && (next.uid !== stat.uid || next.gid !== stat.gid)) return refuse('Cannot preserve host configuration ownership.')
       if (plan.exists && plan.before !== null) {
         const key = installing && !created && !origin ? fileKey(next) : ''
-        backup = saveBackup(plan.file, plan.before, now, key)
+        backup = saveBackup(plan.file as string, plan.before as string, now, key)
         if (!backup) return { ...plan, applied: false, error: `cannot write a backup beside ${plan.file}; the file was left untouched` }
       }
-      fs.writeFileSync(fd, plan.after, 'utf8')
+      fs.writeFileSync(fd, plan.after as string, 'utf8')
       if (stat) fs.fchmodSync(fd, stat.mode & 0o777)
       fs.fsyncSync(fd)
       if (installing && (created || origin || custom)) {
-        const candidate = receiptPath(plan.file, next, created)
+        const candidate = receiptPath(plan.file as string, next, created)
         const text = created && !custom ? createdTag : `nebis.zcode.origin.v1\n${origin ?? fileKey(next)}\n${custom}\n`
         writePrivate(candidate, text)
         receipt = candidate
@@ -484,32 +515,33 @@ export function applyPlan(plan: any, { write = false, now = Date.now(), pruneBac
     if (!staged.isFile() || staged.nlink !== 1 || !sameFile(staged, next)) {
       return { ...refuse('Temporary configuration changed during wiring.'), backup }
     }
-    fs.renameSync(tmp, plan.file)
+    fs.renameSync(tmp, plan.file as string)
     replaced = true
   } finally {
     if (!replaced) {
       const staged = fs.lstatSync(tmp, { throwIfNoEntry: false })
       if (sameFile(staged, next)) fs.unlinkSync(tmp)
-      if (receipt && zcodeOrigin(plan.file, next).receipt === receipt) fs.unlinkSync(receipt)
+      if (receipt && zcodeOrigin(plan.file as string, next as fs.Stats).receipt === receipt) fs.unlinkSync(receipt)
     }
   }
-  if (previous?.receipt && zcodeOrigin(plan.file, stat).receipt === previous.receipt) fs.unlinkSync(previous.receipt)
+  if (previous?.receipt && zcodeOrigin(plan.file as string, stat as fs.Stats).receipt === previous.receipt) fs.unlinkSync(previous.receipt)
   // Only after the file is safely written: a failure above must leave every backup
   // where it was.
-  const pruned = pruneBackups ? pruneNebisBackups(plan) : 0
+  const pruned = pruneBackups ? pruneNebisBackups(plan as WirePlan & { file: string }) : 0
   return { ...plan, applied: true, backup, prunedBackups: pruned }
 }
 
 /* --------------------------------------------------------------- report */
 
 // 按卸载前后的处理器数量计算差值，显式安装的包装命令也只计一次。
-function countCommands(cfg: any): number {
+function countCommands(cfg: unknown): number {
   if (!cfg || typeof cfg !== 'object') return 0
-  if (typeof cfg.command === 'string') return 1
-  return (Object.values(cfg) as any[]).reduce((sum: any, item: any) => sum + countCommands(item), 0)
+  const record = cfg as Record<string, unknown>
+  if (typeof record.command === 'string') return 1
+  return Object.values(record).reduce<number>((sum, item) => sum + countCommands(item), 0)
 }
 
-export function formatPlan(plan: any) {
+export function formatPlan(plan: WirePlan): string {
   // `file` comes from HOME or cwd, `label` from an adapter; neither is a line.
   const head = `${oneLine(plan.label).padEnd(18)} ${oneLine(plan.action).padEnd(10)} ${oneLine(plan.file ?? '-')}`
   if (plan.action === 'unsupported' || plan.action === 'error') return `${head}\n                   ${plan.reason}`
@@ -522,7 +554,7 @@ export function formatPlan(plan: any) {
       const args = Array.isArray(plan.args) ? plan.args : []
       return `${head}\n                   + ${plan.serversPath?.join('.') ?? 'mcpServers'}.${plan.server ?? 'nebis'} -> ${oneLine(plan.command)} ${args.map(oneLine).join(' ')}${mcpNote}`
     }
-    const removed = Number.isInteger(plan.removed) && plan.removed > 0 ? plan.removed : null
+    const removed = typeof plan.removed === 'number' && Number.isInteger(plan.removed) && plan.removed > 0 ? plan.removed : null
     const what = removed === null ? 'nebis entry removed' : `${removed} nebis entry removed`
     return `${head}\n                   - ${what}${mcpNote}`
   }
@@ -548,7 +580,7 @@ export function formatPlan(plan: any) {
   // undefined there — and the line printed `+ undefined`, which is what the
   // operator saw instead of "one entry removed".
   if (!plan.command) {
-    const removed = Number.isInteger(plan.removed) && plan.removed > 0 ? plan.removed : null
+    const removed = typeof plan.removed === 'number' && Number.isInteger(plan.removed) && plan.removed > 0 ? plan.removed : null
     const what = removed === null ? 'nebis entries removed' : `${removed} nebis entr${removed === 1 ? 'y' : 'ies'} removed`
     return `${head}${flag}\n                   - ${what}${note}`
   }

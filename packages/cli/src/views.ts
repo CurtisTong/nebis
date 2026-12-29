@@ -16,6 +16,80 @@ import { resolveConfig, resolutionOrder } from './scope.js'
 import { beginStoreTx, commitStoreTx, finishStoreTx, listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, writeSkill } from './store.js'
 import { readJson } from './util.js'
 import { out } from './cli-core.js'
+import type { ConfigSource, ScopeName } from './scope.js'
+import type { MemoryRecord, QueueRecord, SkillVersionEntry, StoredProposal } from './store.js'
+import type { LoadedTeam } from './team.js'
+
+export interface OtherScopePending {
+  scope: string
+  count: number
+}
+
+export type ConfigErrorView = {
+  scope: ScopeName
+  file: string
+  error: string | undefined
+}
+
+export type ConfigValueWarningView = {
+  scope: ScopeName
+  file: string
+  key: string
+  value: unknown
+  problem: string
+}
+
+export type SkillDescriptionSources = Record<string, Map<string, number | null>>
+
+export interface SkillDescriptionProposal {
+  scope?: string
+  target?: string
+  patch?: { after?: string }
+}
+
+export interface SkillDescriptionUsage {
+  skills: number
+  skillsByScope: Record<string, number>
+  descChars: number
+  descPct: number
+  contextTokens: number
+}
+
+export type ObservedQueueRecord = {
+  session: string
+  signals: string[]
+  source: string
+  correctionCategories: Record<string, number>
+  [key: string]: unknown
+}
+
+export type ObservedSessionsResult = {
+  observedSessions: string[]
+  observedRecords: Record<string, ObservedQueueRecord>
+  observedSignals: Record<string, string[]> & Record<string, Array<string | null>>
+  observedCategories: Record<string, Record<string, Record<string, number>>>
+  observedSources: Record<string, Record<string, string[]>>
+  observedLayerCounts: Record<string, Record<string, Record<string, number>>>
+}
+
+export interface RollbackResult {
+  ok: boolean
+  id?: string
+  error?: string
+  memoryChanged?: boolean
+  beforeHash?: string | null
+  afterHash?: string | null
+}
+
+export type QueueSummary = {
+  total: number
+  learnable: number
+  malformed: number
+  signals: { S1: number; S2: number; S3: number }
+  corrections: { explicit: number; instruction: number; preference: number; negation: number }
+  hostInjected: number
+  byTool: Array<{ tool: string; records: number; failed: number; corrections: number }>
+}
 
 /**
  * Pending proposals that the current scope cannot show.
@@ -24,18 +98,18 @@ import { out } from './cli-core.js'
  * backlog was invisible from inside a project: the loop could sit with an
  * unreviewed proposal and every command said zero.
  */
-export function pendingInOtherScopes(scope: any, cwd: any) {
+export function pendingInOtherScopes(scope: string, cwd: string): OtherScopePending[] {
   return ['project', 'user', 'builtin']
-    .filter((other: any) => other !== scope)
-    .map((other: any) => ({ scope: other, count: listProposals(other, 'pending', { cwd }).length }))
-    .filter((entry: any) => entry.count > 0)
+    .filter((other) => other !== scope)
+    .map((other) => ({ scope: other, count: listProposals(other, 'pending', { cwd }).length }))
+    .filter((entry) => entry.count > 0)
 }
 
-export function configErrors(cwd: any) {
+export function configErrors(cwd: string): ConfigErrorView[] {
   const { __sources } = resolveConfig({ cwd })
   return (__sources ?? [])
-    .filter((source: any) => source.error)
-    .map((source: any) => ({ scope: source.scope, file: source.file, error: source.error }))
+    .filter((source: ConfigSource) => source.error)
+    .map((source: ConfigSource) => ({ scope: source.scope, file: source.file, error: source.error }))
 }
 
 /**
@@ -44,11 +118,11 @@ export function configErrors(cwd: any) {
  * Checked per source rather than on the merged object: a project file that
  * overrides a good user value must be the one blamed.
  */
-export function configValueWarnings(cwd: any) {
-  const warnings: any[] = []
+export function configValueWarnings(cwd: string): ConfigValueWarningView[] {
+  const warnings: ConfigValueWarningView[] = []
   for (const { scope, root } of resolutionOrder({ cwd })) {
     const file = scope === 'builtin' ? path.join(root, 'defaults.json') : path.join(root, 'config.json')
-    let raw: any
+    let raw: unknown
     try {
       raw = readJson(file, null)
     } catch {
@@ -56,26 +130,30 @@ export function configValueWarnings(cwd: any) {
       continue
     }
     if (!raw || typeof raw !== 'object') continue
-    for (const problem of checkConfigValues(raw)) {
+    for (const problem of checkConfigValues(raw as Record<string, unknown>)) {
       warnings.push({ scope, file, ...problem })
     }
   }
   return warnings
 }
 
-function descriptionCost(text: any) {
+function descriptionCost(text: unknown): number | null {
   return tierOf(text) === 'core' ? descriptionOf(text, null).length : null
 }
 
 // 报告中的每条提案都基于同一份快照独立预测。null 表示按需加载。
-export function skillDescriptionSources(cwd: any, config: any, { home, team = loadTeam({ cwd, home, config }) }: any = {}) {
-  const layers: any = {}
+export function skillDescriptionSources(
+  cwd: string,
+  config: Record<string, unknown>,
+  { home, team = loadTeam({ cwd, home, config }) }: { home?: string; team?: LoadedTeam } = {},
+): SkillDescriptionSources {
+  const layers: SkillDescriptionSources = {}
   for (const current of ['project', 'team', 'user', 'builtin']) {
     if (current === 'team') {
-      if (team.configured) layers.team = new Map(team.skills.map(({ name, text }: any) => [name, descriptionCost(text)]))
+      if (team.configured) layers.team = new Map(team.skills.map(({ name, text }): [string, number | null] => [name, descriptionCost(text)]))
       continue
     }
-    const costs = new Map()
+    const costs = new Map<string, number | null>()
     for (const name of listSkills(current, { cwd, home })) {
       const skill = readSkill(current, name, { cwd, home })
       if (!skill || (name === INDEX_SKILL && skill.text.includes(INDEX_MARKER))) continue
@@ -86,20 +164,25 @@ export function skillDescriptionSources(cwd: any, config: any, { home, team = lo
   return layers
 }
 
-export function skillDescriptionUsage(scope: any, cwd: any, config: any, { proposal, sources = skillDescriptionSources(cwd, config) }: any = {}) {
-  const layers = { ...sources }
+export function skillDescriptionUsage(
+  scope: string,
+  cwd: string,
+  config: Record<string, unknown>,
+  { proposal, sources = skillDescriptionSources(cwd, config) }: { proposal?: SkillDescriptionProposal; sources?: unknown } = {},
+): SkillDescriptionUsage {
+  const layers: SkillDescriptionSources = { ...(sources as SkillDescriptionSources) }
   if (proposal?.scope === 'skill') {
-    layers[scope] = new Map(layers[scope]).set(proposal.target, descriptionCost(proposal.patch.after))
+    layers[scope] = new Map(layers[scope]).set(proposal.target as string, descriptionCost((proposal.patch as { after?: string }).after))
   }
-  const seen = new Set()
-  const byScope: any = {}
+  const seen = new Set<string>()
+  const byScope: Record<string, number> = {}
   let chars = 0
   let skills = 0
-  let indexScope = null
+  let indexScope: string | null = null
   let entries = 0
   for (const [current, costs] of Object.entries(layers)) {
     byScope[current] = 0
-    for (const [name, cost] of costs as any) {
+    for (const [name, cost] of costs) {
       if (seen.has(name)) continue
       seen.add(name)
       if (cost === null) {
@@ -143,11 +226,11 @@ export function skillDescriptionUsage(scope: any, cwd: any, config: any, { propo
  * in the other scope — the same "missing item vs missing flag" confusion `usage`
  * and `versions` had. One lookup for all four.
  */
-export function proposalElsewhere(id: any, scope: any, cwd: any) {
+export function proposalElsewhere(id: unknown, scope: string, cwd: string): { scope: string; bucket: string } | null {
   for (const other of ['project', 'user', 'builtin']) {
     if (other === scope) continue
     for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
-      if (listProposals(other, bucket, { cwd }).some((proposal: any) => proposal?.id === id)) {
+      if (listProposals(other, bucket, { cwd }).some((proposal) => proposal?.id === id)) {
         return { scope: other, bucket }
       }
     }
@@ -155,8 +238,8 @@ export function proposalElsewhere(id: any, scope: any, cwd: any) {
   return null
 }
 
-export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: any = 'manual') {
-  const merged = listProposals(scope, 'merged', { cwd }).find((proposal: any) => proposal.id === id)
+export function rollbackMergedProposal(scope: string, id: string, cwd: string, reason: string = 'manual'): RollbackResult {
+  const merged = listProposals(scope, 'merged', { cwd }).find((proposal) => proposal.id === id)
   if (!merged) {
     // A rollback asked about a proposal in the other scope is the same "missing
     // flag, not missing item" case as the other three actions.
@@ -170,8 +253,8 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
   }
 
   let memoryChanged = false
-  let beforeHash = merged.beforeHash
-  let afterHash = merged.afterHash
+  let beforeHash: string | null | undefined = merged.beforeHash
+  let afterHash: string | null | undefined = merged.afterHash
   if (merged.scope === 'skill' && (beforeHash === undefined || afterHash === undefined)) {
     const ledger = findSkillWrite(scope, id, { cwd })
     if (ledger) {
@@ -188,7 +271,7 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
     // still `merged`, and a retry would be refused by the afterHash fence
     // (`skill changed since merge`) — stuck. Undoing the body write lets the
     // same rollback be retried from the reviewed state.
-    let mergedBody = null
+    let mergedBody: string | null = null
     if (merged.scope === 'skill') {
       const current = readSkill(scope, merged.target, { cwd })
       if (!current) {
@@ -198,7 +281,7 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
         // which is what `versions --restore` does with exactly this body.
         const available =
           typeof beforeHash === 'string' &&
-          skillVersions(scope, merged.target, { cwd }).some((row: any) => row.hash === beforeHash)
+          skillVersions(scope, merged.target, { cwd }).some((row: SkillVersionEntry) => row.hash === beforeHash)
         return {
           ok: false,
           error: available
@@ -280,18 +363,18 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
 
     // `rolledBackAt` is stamped by `moveProposal`, which now records the decision
     // time for every bucket instead of relying on each caller to remember.
-    let moved: any
+    let moved: StoredProposal | null
     try {
       moved = moveProposal(scope, id, 'merged', 'rolled_back', moveMeta, { cwd })
       if (txStarted) {
         finishStoreTx(scope, { cwd })
         txStarted = false
       }
-    } catch (err: any) {
+    } catch (err) {
       // If the proposal already left `merged/` (or landed in `rolled_back/`),
       // keep the committed journal so the next recovery can finish cleanup/ledger.
-      const stillMerged = listProposals(scope, 'merged', { cwd }).some((proposal: any) => proposal.id === id)
-      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal: any) => proposal.id === id)
+      const stillMerged = listProposals(scope, 'merged', { cwd }).some((proposal) => proposal.id === id)
+      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal) => proposal.id === id)
       if (landedRolledBack) {
         throw err
       }
@@ -302,13 +385,13 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
       if (merged.scope === 'skill' && stillMerged && mergedBody !== null) {
         try {
           writeSkill(scope, merged.target, mergedBody, { reason: `rollback:${id}:undo` }, { cwd })
-        } catch (undoErr: any) {
+        } catch (undoErr) {
           return {
             ok: false,
             memoryChanged,
             error:
-              `cannot roll back ${id}: ${err.message}; the skill body was restored but could not be ` +
-              `put back (${undoErr.message}) — inspect it before retrying`,
+              `cannot roll back ${id}: ${(err as Error).message}; the skill body was restored but could not be ` +
+              `put back (${(undoErr as Error).message}) — inspect it before retrying`,
           }
         }
       }
@@ -317,9 +400,9 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
     }
     if (!moved) throw new Error('proposal not found in merged')
     return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
-  } catch (err: any) {
+  } catch (err) {
     if (txStarted) {
-      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal: any) => proposal.id === id)
+      const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal) => proposal.id === id)
       if (!landedRolledBack) {
         try {
           finishStoreTx(scope, { cwd })
@@ -328,11 +411,15 @@ export function rollbackMergedProposal(scope: any, id: any, cwd: any, reason: an
         }
       }
     }
-    return { ok: false, memoryChanged, error: `cannot roll back ${id}: ${err.message}` }
+    return { ok: false, memoryChanged, error: `cannot roll back ${id}: ${(err as Error).message}` }
   }
 }
 
-export function mergedLiveState(scope: any, proposal: any, { cwd, memory }: any) {
+export function mergedLiveState(
+  scope: string,
+  proposal: StoredProposal,
+  { cwd, memory }: { cwd: string; memory?: Map<string, MemoryRecord> },
+): 'live' | 'missing' | 'replaced' {
   if (proposal?.scope === 'skill') {
     if (typeof proposal.afterHash !== 'string') return 'live'
     const live = readSkill(scope, proposal.target, { cwd })
@@ -354,14 +441,14 @@ export function mergedLiveState(scope: any, proposal: any, { cwd, memory }: any)
  * Bounded: the queue holds at most `QUEUE_RETENTION_DAYS` of records, and a
  * proposal only needs "was this session observed" — the set, not the rows.
  */
-export function observedSessions(scope: any, cwd: any) {
+export function observedSessions(scope: string, cwd: string): ObservedSessionsResult {
   // session -> signal -> the layers that produced it. A signal is not one fact:
   // the same `S1` may have been parsed out of a transcript once and asserted by
   // an agent another time, and the proposal cites the session, not the row.
-  const seen = new Map()
+  const seen = new Map<string, Map<string, { sources: Set<string>; categories: Record<string, number>; counts: Record<string, number> }>>()
   // id -> exact observation, for Evidence v2. Older rows without an id remain
   // valid session-level evidence but cannot be cited by observationId.
-  const records = new Map()
+  const records = new Map<string, ObservedQueueRecord>()
   // Both scopes: a hook records into whichever store it was wired for, so a
   // user-scope proposal routinely cites sessions the project queue saw. Read the
   // raw files rather than `readQueueSince(…, 0)`, because a session observed in
@@ -376,17 +463,17 @@ export function observedSessions(scope: any, cwd: any) {
           record.source === 'agent' || record.source === 'human' || record.source === 'plugin' || record.source === 'native-hook'
             ? record.source
             : 'unknown'
-        const bySignal = seen.get(record.session) ?? new Map()
-        const recordSignals: any[] = []
-        const recordCategories: any = {}
+        const bySignal = seen.get(record.session) ?? new Map<string, { sources: Set<string>; categories: Record<string, number>; counts: Record<string, number> }>()
+        const recordSignals: string[] = []
+        const recordCategories: Record<string, number> = {}
         for (const signal of record.signals ?? []) {
           if (typeof signal?.type !== 'string') continue
           if (!recordSignals.includes(signal.type)) recordSignals.push(signal.type)
-          for (const [category, count] of Object.entries(signal.categories ?? {}) as Array<[string, any]>) {
-            if (!Number.isFinite(count) || count <= 0) continue
+          for (const [category, count] of Object.entries(signal.categories ?? {})) {
+            if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue
             recordCategories[category] = (recordCategories[category] ?? 0) + count
           }
-          const entry = bySignal.get(signal.type) ?? { sources: new Set(), categories: {}, counts: {} }
+          const entry = bySignal.get(signal.type) ?? { sources: new Set<string>(), categories: {}, counts: {} }
           entry.sources.add(source)
           // How many observations of this signal came from each layer. The set
           // alone cannot answer "is the one this proposal leans on an agent's own
@@ -395,8 +482,8 @@ export function observedSessions(scope: any, cwd: any) {
           entry.counts[source] = (entry.counts[source] ?? 0) + 1
           // What kind of feedback each S2 was, summed across the rows that
           // produced it: one row can carry several.
-          for (const [category, count] of Object.entries(signal.categories ?? {}) as Array<[string, any]>) {
-            if (!Number.isFinite(count) || count <= 0) continue
+          for (const [category, count] of Object.entries(signal.categories ?? {})) {
+            if (typeof count !== 'number' || !Number.isFinite(count) || count <= 0) continue
             entry.categories[category] = (entry.categories[category] ?? 0) + count
           }
           bySignal.set(signal.type, entry)
@@ -419,7 +506,7 @@ export function observedSessions(scope: any, cwd: any) {
   // `slice(0, 5000)` made session #5001 look fabricated (`evidence-not-observed`)
   // even though the queue held it; the projections below are built from the
   // same in-memory map either way, so dropping the cap costs nothing extra.
-  const sessions = [...seen.keys()]
+  const sessions: string[] = [...seen.keys()]
   return {
     observedSessions: sessions,
     // Per observation id, the exact record a proposal may cite. An empty map
@@ -427,27 +514,27 @@ export function observedSessions(scope: any, cwd: any) {
     observedRecords: Object.fromEntries(records),
     // Per session, which signals it actually produced.
     observedSignals: Object.fromEntries(
-      sessions.map((session: any) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
+      sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
     ),
     // Per session and signal, how the feedback was classified (S2 only carries
     // categories). A missing entry means the adapter did not classify.
     observedCategories: Object.fromEntries(
-      sessions.map((session: any) => [
+      sessions.map((session) => [
         session,
         Object.fromEntries(
           [...(seen.get(session) ?? new Map())]
-            .filter(([, entry]: any) => Object.keys(entry.categories).length > 0)
-            .map(([type, entry]: any) => [type, entry.categories]),
+            .filter(([, entry]) => Object.keys(entry.categories).length > 0)
+            .map(([type, entry]) => [type, entry.categories]),
         ),
       ]),
     ),
     // Per session and signal, which layers produced it: `native-hook` and
     // `plugin` are adapter conclusions, `agent` is the model asserting.
     observedSources: Object.fromEntries(
-      sessions.map((session: any) => [
+      sessions.map((session) => [
         session,
         Object.fromEntries(
-          [...(seen.get(session) ?? new Map())].map(([type, entry]: any) => [type, [...entry.sources]]),
+          [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, [...entry.sources]]),
         ),
       ]),
     ),
@@ -455,10 +542,10 @@ export function observedSessions(scope: any, cwd: any) {
     // `proposal show` reads it so a reviewer can see that a claim rests on four
     // parsed corrections and one the model typed, rather than on "S2 observed".
     observedLayerCounts: Object.fromEntries(
-      sessions.map((session: any) => [
+      sessions.map((session) => [
         session,
         Object.fromEntries(
-          [...(seen.get(session) ?? new Map())].map(([type, entry]: any) => [type, { ...entry.counts }]),
+          [...(seen.get(session) ?? new Map())].map(([type, entry]) => [type, { ...entry.counts }]),
         ),
       ]),
     ),
@@ -496,20 +583,21 @@ export function observedSessions(scope: any, cwd: any) {
  */
 const HOST_INJECTED_REF = /^<(goal_round|goal_complete|skill_content|skill_resources|subagent-settled|tool-jobs|user-approval|schedule)\b/i
 
-export function isHostInjectedRef(ref: any) {
+export function isHostInjectedRef(ref: unknown): boolean {
   return typeof ref === 'string' && (HOST_INJECTED_REF.test(ref) || ref.startsWith('Background subagent '))
 }
 
-export function summarizeQueue(records: any) {
+export function summarizeQueue(records: unknown): QueueSummary {
   const signals = { S1: 0, S2: 0, S3: 0 }
   const corrections = { explicit: 0, instruction: 0, preference: 0, negation: 0 }
-  const byTool = new Map()
+  const byTool = new Map<string, { tool: string; records: number; failed: number; corrections: number }>()
   // A correction the host wrote, not a person. Summed here so `analytics` can
   // report it beside the real ones instead of inflating them.
   let hostInjected = 0
   let learnable = 0
   let malformed = 0
-  for (const record of Array.isArray(records) ? records : []) {
+  const rows = Array.isArray(records) ? (records as QueueRecord[]) : []
+  for (const record of rows) {
     const tool = typeof record?.tool === 'string' && record.tool !== '' ? record.tool : 'unknown'
     const entry = byTool.get(tool) ?? { tool, records: 0, failed: 0, corrections: 0 }
     entry.records += 1
@@ -523,7 +611,7 @@ export function summarizeQueue(records: any) {
     }
     let learnableRecord = false
     for (const signal of record.signals) {
-      if (signal?.type in signals) (signals as any)[signal.type] += 1
+      if (signal?.type !== undefined && signal.type in signals) (signals as Record<string, number>)[signal.type] += 1
       if (signal?.type === 'S1' || signal?.type === 'S2') learnableRecord = true
       if (signal?.type === 'S2') {
         entry.corrections += 1
@@ -534,7 +622,7 @@ export function summarizeQueue(records: any) {
         }
       }
       for (const [kind, count] of Object.entries(signal?.categories ?? {})) {
-        if (kind in corrections && Number.isFinite(count)) (corrections as any)[kind] += count
+        if (kind in corrections && typeof count === 'number' && Number.isFinite(count)) (corrections as Record<string, number>)[kind] += count
       }
     }
     if (learnableRecord) learnable += 1
@@ -547,6 +635,6 @@ export function summarizeQueue(records: any) {
     signals,
     corrections,
     hostInjected,
-    byTool: [...byTool.values()].sort((a: any, b: any) => b.records - a.records || a.tool.localeCompare(b.tool)),
+    byTool: [...byTool.values()].sort((a, b) => b.records - a.records || a.tool.localeCompare(b.tool)),
   }
 }

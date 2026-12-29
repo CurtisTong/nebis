@@ -57,6 +57,7 @@ import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.js'
 import { writeReport } from './report-html.js'
 import { formatReport } from './report-format.js'
 import { SkillAuditError, buildSkillAdmissionsReport } from './skill-admission-audit.js'
+import type { SkillAdmissionsReport } from './skill-admission-audit.js'
 import {
   coverageOf,
   dayOf,
@@ -69,7 +70,13 @@ import {
   vetoOf,
   vetoOfProposal,
 } from './report-helpers.js'
+import type { CategoryRow, CodeRow, CoverageReport, DailyStatsRow, HistoryReport, OpenBatchReport, PendingRow, RecentDecisionRow, ReportPayload, VetoInfo } from './report-helpers.js'
+export type { CategoryRow, CodeRow, OpenBatchReport, PendingRow, RecentDecisionRow, ReportPayload } from './report-helpers.js'
 import { observedSessions, skillDescriptionSources, summarizeQueue } from './views.js'
+import type { QueueSummary, SkillDescriptionSources } from './views.js'
+import type { RefusalTone } from './refusal.js'
+import type { CliFlags } from './types.js'
+import type { BatchSummary, StoreError, StoredProposal, UsageRecord } from './store.js'
 
 export { assertDays } from './days.js'
 export { formatReport } from './report-format.js'
@@ -83,16 +90,26 @@ const DAY_MS = 24 * 60 * 60 * 1000
 const RECENT_LISTED = 10
 const PROPOSAL_BUCKETS = ['pending', 'merged', 'rejected', 'rolled_back']
 
+export interface BuildReportOptions {
+  cwd?: string
+  home?: string
+  days?: number | string
+  config?: Record<string, unknown>
+  now?: number
+  locale?: string
+  includeSkillAdmissions?: boolean
+}
+
 /**
  * Build the report payload. Pure with respect to the store: it reads and never
  * writes, never takes a lock, and never runs a command.
  */
 export function buildReport(
-  scope: any,
-  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false }: any = {},
-) {
-  const warnings: any[] = []
-  const retention: any = {
+  scope: string,
+  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false }: BuildReportOptions = {},
+): ReportPayload {
+  const warnings: string[] = []
+  const retention: ReportPayload['retention'] = {
     queue: days(config.QUEUE_RETENTION_DAYS, 90),
     replay: days(config.REPLAY_RETENTION_DAYS, 90),
     batches: days(config.BATCH_RETENTION_DAYS, 90),
@@ -112,10 +129,10 @@ export function buildReport(
   const paths = layout(scope, { cwd, home })
 
   // Capture: the loop's input, and the turns it lost.
-  const queue = readQueueSince(scope, sinceMs, { cwd, home, onError: (err: any) => warnings.push(warnOf(err)) })
+  const queue = readQueueSince(scope, sinceMs, { cwd, home, onError: (err: StoreError) => warnings.push(warnOf(err)) })
   const captured = summarizeQueue(queue)
   const dropped = droppedTurns(scope, { cwd, home, days: windowDays, now })
-  const droppedByReason: any = {}
+  const droppedByReason: Record<string, number> = {}
   for (const row of dropped) droppedByReason[row.reason] = (droppedByReason[row.reason] ?? 0) + 1
 
   // Reflection: how many windows closed, and how many produced nothing.
@@ -127,9 +144,10 @@ export function buildReport(
   // but it must not disappear either.
   const batches = { closed: 0, productive: 0, empty: 0, undecided: 0, unreadable: 0 }
   try {
-    for (const name of fs.readdirSync(paths.batches).filter((file: any) => file.endsWith('.json'))) {
+    for (const name of fs.readdirSync(paths.batches).filter((file) => file.endsWith('.json'))) {
       try {
-        const batch = JSON.parse(fs.readFileSync(path.join(paths.batches, name), 'utf8'))
+        const batch = JSON.parse(fs.readFileSync(path.join(paths.batches, name), 'utf8')) as
+          { closeReason?: string; closedAt?: string; created?: string; produced?: unknown } | null
         if (batch?.closeReason !== 'done') continue
         const closedAt = Date.parse(batch.closedAt ?? batch.created ?? '')
         if (Number.isFinite(closedAt) && closedAt < sinceMs) continue
@@ -137,25 +155,26 @@ export function buildReport(
         if (typeof batch.produced !== 'number') batches.undecided += 1
         else if (batch.produced === 0) batches.empty += 1
         else batches.productive += 1
-      } catch (err: any) {
+      } catch (err) {
         batches.unreadable += 1
-        warnings.push(`${oneLine(path.join(paths.batches, name))} could not be read (${oneLine(err.message, 120)}); its batch is not counted`)
+        warnings.push(`${oneLine(path.join(paths.batches, name))} could not be read (${oneLine((err as Error).message, 120)}); its batch is not counted`)
       }
     }
-  } catch (err: any) {
-    if (err.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.batches)} (${oneLine(err.code ?? err.message)})`)
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    if (failure.code !== 'ENOENT') warnings.push(`could not read ${oneLine(paths.batches)} (${oneLine(failure.code ?? failure.message)})`)
   }
 
-  const proposals: any = {}
+  const proposals: Record<string, StoredProposal[]> = {}
   for (const bucket of PROPOSAL_BUCKETS) {
-    proposals[bucket] = listProposals(scope, bucket, { cwd, onError: (err: any) => warnings.push(warnOf(err)) })
+    proposals[bucket] = listProposals(scope, bucket, { cwd, onError: (err: StoreError) => warnings.push(warnOf(err)) })
   }
   // "Filed" is everything *written* in the window, whichever bucket it later
   // landed in: a proposal that is still pending was filed just as much as one
   // that was merged. A proposal with no readable `ts` is counted — an unreadable
   // timestamp must not silently drop work out of the funnel — and `decidedWhen`
   // governs the other three counts.
-  const filed = PROPOSAL_BUCKETS.flatMap((bucket: any) => proposals[bucket]).filter((proposal: any) => {
+  const filed = PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]).filter((proposal) => {
     if (isFixture(proposal)) return false
     const when = filedWhen(proposal)
     return !Number.isFinite(when) || when >= sinceMs
@@ -168,12 +187,12 @@ export function buildReport(
   // the batch" are different next steps, and `attempts` is what tells them
   // apart. A torn `batch.json` is a warning, not a missing batch: the closed
   // batches above are still counted.
-  let openBatch = null
+  let openBatch: OpenBatchReport | null = null
   try {
     const batch = readBatch(scope, {
       cwd,
       home,
-      onError: (err: any) =>
+      onError: (err) =>
         warnings.push(
           `${oneLine(err?.file ?? 'batch.json')} could not be read (${oneLine(err?.message ?? 'unknown')}); whether a reflection batch is open is unknown`,
         ),
@@ -185,9 +204,9 @@ export function buildReport(
       // The shape and the age come from the same helper `status` uses, so the
       // views of one batch cannot disagree about how long it has waited, and
       // the moment is read exactly as `reflect --done` reads it.
-      const { reason: _why, ...summary } = summarizeBatch(batch, now) as any
+      const { reason: _why, ...summary } = summarizeBatch(batch, now) as BatchSummary
       const counted = proposalsSince(
-        PROPOSAL_BUCKETS.flatMap((bucket: any) => proposals[bucket]),
+        PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]),
         Date.parse(batch.created ?? ''),
       )
       openBatch = {
@@ -200,18 +219,18 @@ export function buildReport(
     } else if (batch !== null) {
       warnings.push('batch.json is not a usable batch (not an object, or its id is not a batch id); run `nebis reflect --cancel` to clear it')
     }
-  } catch (err: any) {
-    warnings.push(`batch.json could not be read (${oneLine(err?.message ?? 'unknown')}); whether a reflection batch is open is unknown`)
+  } catch (err) {
+    warnings.push(`batch.json could not be read (${oneLine((err as { message?: unknown } | null)?.message ?? 'unknown')}); whether a reflection batch is open is unknown`)
   }
 
   // Gate: what the human step did, grouped by the kind of no.
-  const rejected = proposals.rejected.filter((proposal: any) => {
+  const rejected = proposals.rejected.filter((proposal) => {
     if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'rejected')
     return !Number.isFinite(when) || when >= sinceMs
   })
-  const byCategory = new Map()
-  const byCode = new Map()
+  const byCategory = new Map<string, CategoryRow>()
+  const byCode = new Map<string, CodeRow>()
   for (const proposal of rejected) {
     const refusal = refusalOfProposal(proposal)
     // The code is the identity; its category comes from the table, not from this
@@ -222,7 +241,7 @@ export function buildReport(
     const categoryRow = byCategory.get(category) ?? { category, tone, count: 0 }
     categoryRow.count += 1
     byCategory.set(category, categoryRow)
-    const code = byCode.get(refusal.code) ?? {
+    const code: CodeRow = byCode.get(refusal.code) ?? {
       code: refusal.code,
       category,
       // The tone travels with the count: a renderer that had to map
@@ -253,16 +272,16 @@ export function buildReport(
   // rollbacks were two `no-project root test` probes and one real claim — the
   // funnel is the one place a reader looks to judge the gate, so it cannot carry
   // the maintainer's own test data. They are counted apart and named.
-  const merged = proposals.merged.filter((proposal: any) => {
+  const merged = proposals.merged.filter((proposal) => {
     if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'merged')
     return !Number.isFinite(when) || when >= sinceMs
   })
-  const forced = merged.filter((proposal: any) => proposal?.forced === true).length
+  const forced = merged.filter((proposal) => proposal?.forced === true).length
   const autoMerged = merged.filter(
-    (proposal: any) => Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge'),
+    (proposal) => Array.isArray(proposal?.overrode) && proposal.overrode.includes('auto-merge'),
   ).length
-  const rolledBack = proposals.rolled_back.filter((proposal: any) => {
+  const rolledBack = proposals.rolled_back.filter((proposal) => {
     if (isFixture(proposal)) return false
     const when = decidedWhen(proposal, 'rolled_back')
     return !Number.isFinite(when) || when >= sinceMs
@@ -270,12 +289,12 @@ export function buildReport(
   // `rate` is a cohort ratio: of the proposals merged in this window (still
   // merged or since rolled back), how many were rolled back. Counting every
   // rollback in the window over only the still-merged rows could exceed 100%.
-  const rolledBackCohort = proposals.rolled_back.filter((proposal: any) => {
+  const rolledBackCohort = proposals.rolled_back.filter((proposal) => {
     if (isFixture(proposal)) return false
     const when = typeof proposal.appliedAt === 'string' ? Date.parse(proposal.appliedAt) : NaN
     return !Number.isFinite(when) || when >= sinceMs
   })
-  const fixtures = PROPOSAL_BUCKETS.flatMap((bucket: any) => proposals[bucket]).filter((proposal: any) => {
+  const fixtures = PROPOSAL_BUCKETS.flatMap((bucket) => proposals[bucket]).filter((proposal) => {
     if (!isFixture(proposal)) return false
     const when = filedWhen(proposal)
     return !Number.isFinite(when) || when >= sinceMs
@@ -286,12 +305,12 @@ export function buildReport(
   // reader asking "what happened to the proposal I filed" needs the rows, and a
   // view that lists only what is still *waiting* cannot answer it. Capped like
   // every other listing here, with the rest counted rather than hidden.
-  const recent: any[] = []
+  const recent: RecentDecisionRow[] = []
   for (const [bucket, list] of [
     ['merged', merged],
     ['rejected', rejected],
     ['rolled_back', rolledBack],
-  ]) {
+  ] as Array<[string, StoredProposal[]]>) {
     for (const proposal of list) {
       const at = decidedWhen(proposal, bucket)
       // Only a rejection has a refusal; deriving one for a merged proposal
@@ -328,7 +347,7 @@ export function buildReport(
   // Newest first; a row whose moment is unknown goes last, and ties are broken
   // by id so the same store always prints the same order. The stamps are ISO
   // strings this file normalised, so a plain comparison is the right one.
-  recent.sort((a: any, b: any) => {
+  recent.sort((a, b) => {
     const at = String(b.at ?? '')
     const other = String(a.at ?? '')
     if (at !== other) return at > other ? 1 : -1
@@ -343,22 +362,22 @@ export function buildReport(
   // a store with nothing pending is the normal state — including every poll a live
   // panel makes. So it is built on first use, not unconditionally: the answer is
   // identical, and the common case stays cheap enough to ask again in a second.
-  let usageBase = null
-  const usageFor = (proposal: any) => {
+  let usageBase: (ReturnType<typeof observedSessions> & { skillSources?: SkillDescriptionSources }) | null = null
+  const usageFor = (proposal: StoredProposal) => {
     usageBase ??= observedSessions(scope, cwd)
     if (proposal.scope === 'skill') usageBase.skillSources ??= skillDescriptionSources(cwd, config, { home })
     return usageBase
   }
-  const pendingRows: any[] = []
+  const pendingRows: PendingRow[] = []
   // One memory snapshot for every pending memory proposal: `judgeProposal` used
   // to re-read memory.jsonl once per proposal (O(pending × rows)).
-  let memorySnapshot: any = null
+  let memorySnapshot: ReturnType<typeof readMemory> | null = null
   const memoryFor = () => {
     memorySnapshot ??= readMemory(scope, { cwd })
     return memorySnapshot
   }
   for (const proposal of proposals.pending) {
-    let veto = null
+    let veto: VetoInfo | null = null
     try {
       veto = vetoOf(scope, proposal, {
         cwd,
@@ -366,12 +385,12 @@ export function buildReport(
         usageBase: usageFor(proposal),
         ...(proposal?.scope === 'memory' ? { memory: memoryFor() } : {}),
       })
-    } catch (err: any) {
+    } catch (err) {
       // `veto: null` means "nothing refuses it". An exception means "the kernel
       // could not judge it", which is a third answer: counting it as `wouldPass`
       // told a human a proposal was ready when `accept` would refuse it (an
       // illegal skill name, an unreadable body) — the worst direction to be wrong.
-      warnings.push(`could not evaluate ${oneLine(proposal?.id ?? 'a pending proposal')} (${oneLine(err.message, 120)})`)
+      warnings.push(`could not evaluate ${oneLine(proposal?.id ?? 'a pending proposal')} (${oneLine((err as Error).message, 120)})`)
       veto = {
         type: 'unreadable',
         // The same shape a judged veto has, so a renderer reads one field: the
@@ -380,7 +399,7 @@ export function buildReport(
         code: 'not-evaluated',
         category: 'unknown',
         tone: 'unknown',
-        detail: oneLine(err.message, 160),
+        detail: oneLine((err as Error).message, 160),
       }
     }
     const ageDays = (() => {
@@ -402,40 +421,40 @@ export function buildReport(
       // The advice rides with the verdict: "the cited session is not in the
       // retained queue" is the sentence a reader can act on, and a code alone
       // is not. It is the same table `nebis explain` prints.
-      veto: veto === null ? null : { ...veto, advice: (veto as any).advice ?? adviceFor(veto.code, { locale }) },
+      veto: veto === null ? null : { ...veto, advice: (veto as { advice?: string }).advice ?? adviceFor(veto.code, { locale }) },
     })
   }
-  pendingRows.sort((a: any, b: any) => Number(Boolean(b.veto)) - Number(Boolean(a.veto)) || String(a.id).localeCompare(String(b.id)))
+  pendingRows.sort((a, b) => Number(Boolean(b.veto)) - Number(Boolean(a.veto)) || String(a.id).localeCompare(String(b.id)))
 
   // Consumption: what was learned and whether anyone opened it.
-  const usageRows = readUsage(scope, { cwd, home, onError: (err: any) => warnings.push(warnOf(err)) })
+  const usageRows = readUsage(scope, { cwd, home, onError: (err) => warnings.push(warnOf(err)) })
   const reads = readsBySkill(usageRows, sinceMs)
   const known = listSkills(scope, { cwd })
   // Windowed, like `consumption.reads` beside it and like `analytics`' own count:
   // a skill read only before the window is not "read in this window", and a report
   // that said both would contradict itself on the same screen.
-  const readNames = known.filter((name: any) => (reads.byName.get(name)?.inWindow ?? 0) > 0)
-  const memory = lifecycleSummary(readMemory(scope, { cwd, home, onError: (err: any) => warnings.push(warnOf(err)) }))
+  const readNames = known.filter((name) => (reads.byName.get(name)?.inWindow ?? 0) > 0)
+  const memory = lifecycleSummary(readMemory(scope, { cwd, home, onError: (err) => warnings.push(warnOf(err)) }))
 
   // History: the part retention deleted, which only `gc` can describe.
   const statsFile = path.join(paths.stats, 'daily.jsonl')
-  let statsRows: any[] = []
+  let statsRows: DailyStatsRow[] = []
   if (exists(statsFile)) {
     try {
-      statsRows = readJsonl(statsFile)
-    } catch (err: any) {
-      warnings.push(`could not read ${oneLine(statsFile)} (${oneLine(err.message, 120)}); history before the retained window is unknown`)
+      statsRows = readJsonl<DailyStatsRow>(statsFile)
+    } catch (err) {
+      warnings.push(`could not read ${oneLine(statsFile)} (${oneLine((err as Error).message, 120)}); history before the retained window is unknown`)
     }
   }
   const history = historyOf(statsRows, sinceMs, warnings)
   // A torn stats row is not worth failing over, but a stats line that is not an
   // object at all is a file someone else wrote: name it rather than counting it.
-  const malformedStats = statsRows.filter((row: any) => !row || typeof row !== 'object' || row.kind === undefined)
+  const malformedStats = statsRows.filter((row) => !row || typeof row !== 'object' || row.kind === undefined)
   if (malformedStats.length > 0) {
     warnings.push(`${malformedStats.length} row(s) in ${oneLine(paths.stats)} are not counts this kernel wrote`)
   }
 
-  const payload: any = {
+  const payload: ReportPayload = {
     format: REPORT_FORMAT,
     formatVersion: REPORT_FORMAT_VERSION,
     // The team level is built from aggregates for a reason; this document is not
@@ -490,13 +509,13 @@ export function buildReport(
       },
       rejected: {
         total: rejected.length,
-        byCategory: [...byCategory.values()].sort((a: any, b: any) => b.count - a.count || a.category.localeCompare(b.category)),
-        byCode: [...byCode.values()].sort((a: any, b: any) => b.count - a.count || a.code.localeCompare(b.code)),
-        unclassified: rejected.filter((proposal: any) => refusalOfProposal(proposal).category === 'unknown').length,
+        byCategory: [...byCategory.values()].sort((a, b) => b.count - a.count || a.category.localeCompare(b.category)),
+        byCode: [...byCode.values()].sort((a, b) => b.count - a.count || a.code.localeCompare(b.code)),
+        unclassified: rejected.filter((proposal) => refusalOfProposal(proposal).category === 'unknown').length,
         // Kept beside `unclassified` and never summed with it: this one is not a
         // table gap, so the sentence that offers to extend the table is wrong
         // advice for it.
-        unrecorded: rejected.filter((proposal: any) => refusalOfProposal(proposal).category === 'unrecorded').length,
+        unrecorded: rejected.filter((proposal) => refusalOfProposal(proposal).category === 'unrecorded').length,
       },
       rolledBack: { total: rolledBack.length, rate: pct(rolledBackCohort.length, merged.length + rolledBackCohort.length) },
       pending: {
@@ -504,13 +523,13 @@ export function buildReport(
         // Pending is a *stock*, not a flow: a proposal filed before the window is
         // still waiting for a human. Saying how many predate the window is what
         // keeps the funnel's four numbers from being read as one cohort.
-        outsideWindow: proposals.pending.filter((proposal: any) => {
+        outsideWindow: proposals.pending.filter((proposal) => {
           const when = filedWhen(proposal)
           return Number.isFinite(when) && when < sinceMs
         }).length,
-        wouldPass: pendingRows.filter((row: any) => row.veto === null).length,
-        refused: pendingRows.filter((row: any) => row.veto !== null).length,
-        oldestDays: pendingRows.reduce((oldest: any, row: any) => (row.ageDays !== null && row.ageDays > oldest ? row.ageDays : oldest), 0),
+        wouldPass: pendingRows.filter((row) => row.veto === null).length,
+        refused: pendingRows.filter((row) => row.veto !== null).length,
+        oldestDays: pendingRows.reduce((oldest, row) => (row.ageDays !== null && row.ageDays > oldest ? row.ageDays : oldest), 0),
         rows: pendingRows,
       },
       recent: {
@@ -525,7 +544,7 @@ export function buildReport(
         names: known.slice().sort(),
         total: known.length,
         read: readNames.length,
-        neverRead: known.filter((name: any) => (reads.byName.get(name)?.inWindow ?? 0) === 0).sort(),
+        neverRead: known.filter((name) => (reads.byName.get(name)?.inWindow ?? 0) === 0).sort(),
         readRate: pct(readNames.length, known.length),
       },
       reads: reads.totals,
@@ -542,23 +561,23 @@ export function buildReport(
       sinceMs,
       untilMs: now,
       days: windowDays,
-    } as any)
+    })
   }
   return payload
 }
 
 /** One warning line per unreadable file, in the shape every view reports it. */
-function warnOf(err: any) {
+function warnOf(err: StoreError): string {
   return `${oneLine(err?.file ?? 'a store file')} could not be read (${oneLine(err?.message ?? 'unknown')}); its rows are not counted`
 }
 
-export function cmdReport(flags: any, cwd: any) {
+export function cmdReport(flags: CliFlags, cwd: string) {
   const { scope, root, config, home } = resolveContext({ flags, cwd })
   assertDays(flags.days, 'report')
   // "No store" and "a store with nothing in it" are different answers, and a
   // funnel of zeros is the wrong one for the first. `gc` refuses the same way.
   if (!exists(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
-  let report: any
+  let report: ReportPayload
   try {
     report = buildReport(scope, {
       cwd,
@@ -568,7 +587,7 @@ export function cmdReport(flags: any, cwd: any) {
       locale: resolveLocale(flags.locale),
       includeSkillAdmissions: Boolean(flags['skill-admissions']),
     })
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof SkillAuditError) die(err.message, 3)
     throw err
   }

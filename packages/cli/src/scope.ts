@@ -28,6 +28,59 @@ export interface ConfigSource {
 
 export interface ResolvedConfig extends Record<string, unknown> {
   __sources: ConfigSource[]
+  __teamState?: unknown
+  // Known merged-config keys. The index signature above still admits any
+  // additional key; these are the ones the kernel reads, typed so consumers do
+  // not have to treat a documented setting as an arbitrary JSON value.
+  N_TASKS?: number
+  DAILY_BATCH?: string
+  WEEKLY_REPLAY?: string
+  MAX_PROPOSALS_PER_BATCH?: number
+  AUTO_MERGE_ROLLBACK_DAYS?: number
+  KNOWLEDGE_EXPIRY_WINDOW_DAYS?: number
+  AUTO_MERGE_MEMORY_ADD?: boolean
+  MIN_CONFIDENCE?: string
+  MAX_SKILLS?: number
+  RECALL_LIMIT?: number
+  RECALL_MAX_BYTES?: number
+  RECALL_MAX_TOKENS?: number
+  RECALL_SESSION_BYTES?: number
+  RECALL_MANDATORY_MAX_ITEMS?: number
+  RECALL_MANDATORY_MAX_BYTES?: number
+  RECALL_MANDATORY_MAX_TOKENS?: number
+  RECALL_MIN_SCORE?: number
+  RECALL_TASK_TYPE?: string
+  RECALL_SOURCES?: string[]
+  RECALL_SEMANTIC_GROUPS?: string[][]
+  RECALL_STACK_TAGS?: string[]
+  RECALL_TASK_BUDGETS?: Record<string, { limit?: number; maxBytes?: number; maxTokens?: number }>
+  CONTEXT_TOKENS?: number
+  SKILL_DESC_BUDGET_PCT?: number
+  BUDGET_RATIO?: number
+  SIGMA_MULTIPLIER?: number
+  QUEUE_RETENTION_DAYS?: number
+  VERSION_RETENTION?: number
+  REPLAY_RETENTION_DAYS?: number
+  BATCH_RETENTION_DAYS?: number
+  REPORT_RETENTION_DAYS?: number
+  USAGE_RETENTION_DAYS?: number
+  REPLAY_EXECUTOR?: string
+  REPLAY_IMAGE?: string | null
+  REPLAY_PROJECT_MOUNT?: string | null
+  REPLAY_REQUIRE_ISOLATION?: boolean
+  REPLAY_REQUIRE_IMAGE_DIGEST?: boolean
+  SKILL_VERIFICATION?: string
+  SKILL_VERIFICATION_RULES?: unknown[]
+  PUBLISH_ENABLED?: boolean
+  PUBLISH_ALLOW_SKILLS?: boolean
+  PUBLISH_DENY_PROJECTS?: string[]
+  PUBLISH_SLUG_PREFIX?: string
+  REMOTE_PROVIDER?: string | null
+  TEAM_DIR?: string | null
+  TEAM_REQUIRE_SKILL_DIGEST?: boolean
+  TEAM_REQUIRE_MANDATORY_SKILL_DIGEST?: boolean
+  teamMode?: boolean
+  teamPolicyInvalid?: boolean
 }
 
 export const SCOPES: readonly ScopeName[] = ['project', 'user', 'builtin']

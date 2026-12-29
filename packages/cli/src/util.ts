@@ -55,8 +55,7 @@ export function exists(p: string): boolean {
   }
 }
 
-// eslint-disable-next-line @typescript-eslint/no-explicit-any -- matches JSON.parse default until all callers pass T
-export function readJson<T = any>(p: string, fallback: unknown = null): T {
+export function readJson<T = unknown>(p: string, fallback: unknown = null): T {
   let text: string
   try {
     text = fs.readFileSync(p, 'utf8')
@@ -421,7 +420,7 @@ export function writeJsonl(p: string, values: readonly unknown[], { mode }: Writ
   return p
 }
 
-export function readJsonl<T = any>(p: string, { sinceMs }: ReadJsonlOptions = {}): T[] {
+export function readJsonl<T = unknown>(p: string, { sinceMs }: ReadJsonlOptions = {}): T[] {
   if (!exists(p)) return []
   const text = fs.readFileSync(p, 'utf8')
   const lines = text.split('\n')

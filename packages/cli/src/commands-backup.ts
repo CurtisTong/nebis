@@ -11,30 +11,32 @@ import { VERSION, die, out } from './cli-core.js'
 import { defaultWriteScope } from './scope.js'
 import { layout, withStoreLock } from './store.js'
 import { exists } from './util.js'
+import type { BackupPlan, BackupSkippedEntry, BackupWriteResult, RestoreApplyResult, RestorePlan } from './backup.js'
+import type { CliFlags } from './types.js'
 
-function formatBytes(bytes: any) {
+function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KiB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MiB`
 }
 
-function defaultTarget(scope: any, home: any, now: any = new Date()) {
+function defaultTarget(scope: string, home: string, now: Date = new Date()) {
   const stamp = now.toISOString().replace(/[-:.]/g, '')
   return path.join(home, '.nebis-backups', `nebis-${scope}-${stamp}`)
 }
 
-function skippedText(skipped: any) {
+function skippedText(skipped: BackupSkippedEntry[]) {
   if (!skipped.length) return null
-  const byReason = new Map()
+  const byReason = new Map<string, string[]>()
   for (const item of skipped) {
     const list = byReason.get(item.reason) ?? []
     list.push(item.path)
     byReason.set(item.reason, list)
   }
-  return `skipped: ${[...byReason.entries()].map(([reason, items]: any) => `${items.join(', ')} (${reason})`).join('; ')}`
+  return `skipped: ${[...byReason.entries()].map(([reason, items]) => `${items.join(', ')} (${reason})`).join('; ')}`
 }
 
-function resolveBackupScope(flags: any, cwd: any, home: any) {
+function resolveBackupScope(flags: CliFlags, cwd: string, home: string) {
   const scope = flags.scope ?? defaultWriteScope({ cwd, home })
   if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
   const root = layout(scope, { cwd, home }).root
@@ -42,17 +44,17 @@ function resolveBackupScope(flags: any, cwd: any, home: any) {
   return { scope, root }
 }
 
-export function cmdBackup(flags: any, args: any, cwd: any) {
+export function cmdBackup(flags: CliFlags, args: string[], cwd: string) {
   if (args.length > 1) die('usage: nebis ops backup [backup-dir] [--scope project|user] [--write] [--json]', 2)
   const home = os.homedir()
   const { scope, root } = resolveBackupScope(flags, cwd, home)
   const backupDir = args[0] !== undefined ? path.resolve(cwd, args[0]) : defaultTarget(scope, home)
   try {
     const plan = planBackup({ root, backupDir, scope })
-    const result = flags.write
+    const result: BackupPlan | BackupWriteResult = flags.write
       ? withStoreLock(scope, () => writeBackup({ root, backupDir, scope, kernelVersion: VERSION }), { cwd, home })
       : plan
-    const files = result.entries.map((entry: any) => ({ path: entry.path, size: entry.size, sha256: entry.sha256 }))
+    const files = result.entries.map((entry) => ({ path: entry.path, size: entry.size, sha256: entry.sha256 }))
     const lines = [
       result.dryRun ? 'backup plan (dry run — add --write to create)' : 'backup created',
       `scope: ${scope}`,
@@ -85,13 +87,13 @@ export function cmdBackup(flags: any, args: any, cwd: any) {
       flags.json,
       lines.join('\n'),
     )
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof BackupError) die(err.message, err.exitCode)
     throw err
   }
 }
 
-export function cmdRestore(flags: any, args: any, cwd: any) {
+export function cmdRestore(flags: CliFlags, args: string[], cwd: string) {
   if (args.length !== 1) die('usage: nebis ops restore <backup-dir> [--scope project|user] [--exact] [--write] [--json]', 2)
   const home = os.homedir()
   const backupDir = path.resolve(cwd, args[0])
@@ -114,10 +116,10 @@ export function cmdRestore(flags: any, args: any, cwd: any) {
       }
       return plan
     }
-    const result = flags.write
+    const result: RestorePlan | RestoreApplyResult = flags.write
       ? withStoreLock(scope, () => applyRestore({ plan: freshPlan(), backupDir, exact }), { cwd, home })
       : freshPlan()
-    const changed = result.changes.filter((entry: any) => entry.action !== 'unchanged')
+    const changed = result.changes.filter((entry) => entry.action !== 'unchanged')
     const modeLabel = result.mode === 'exact' ? 'exact (extra files quarantined)' : 'safe (extra files preserved)'
     const lines = [
       result.dryRun ? `restore plan (${modeLabel}, dry run — add --write to apply)` : `restore complete (${modeLabel})`,
@@ -125,13 +127,13 @@ export function cmdRestore(flags: any, args: any, cwd: any) {
       `backup: ${backupDir} (created ${result.manifest.createdAt ?? 'unknown'})`,
       `target: ${root}`,
       `changes: create ${result.counts.create}, update ${result.counts.update}, unchanged ${result.counts.unchanged}, ${result.mode === 'exact' ? 'quarantine' : 'preserved'} extra ${result.counts.extra}`,
-      ...changed.map((entry: any) => `  ${entry.action} ${entry.path} (${entry.size} bytes${entry.action === 'update' ? `, was ${entry.currentSize} bytes` : ''})`),
+      ...changed.map((entry) => `  ${entry.action} ${entry.path} (${entry.size} bytes${entry.action === 'update' ? `, was ${entry.currentSize} bytes` : ''})`),
       ...(result.extra.length > 0
         ? [
             result.mode === 'exact'
               ? 'extra files (not in backup; moved to .restore-quarantine/ in exact mode):'
               : 'preserved (not in backup; left untouched in safe mode — use --exact to quarantine them):',
-            ...result.extra.map((entry: any) => `  ${entry.path} (${entry.size} bytes)`),
+            ...result.extra.map((entry) => `  ${entry.path} (${entry.size} bytes)`),
           ]
         : []),
       ...(result.pendingTransaction
@@ -174,7 +176,7 @@ export function cmdRestore(flags: any, args: any, cwd: any) {
       flags.json,
       lines.join('\n'),
     )
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof BackupError) die(err.message, err.exitCode)
     throw err
   }

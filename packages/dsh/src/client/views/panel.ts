@@ -1,6 +1,7 @@
 import { ACTION_ROUTE, EXPLAIN_ROUTE, MAX_OUTCOMES, POLL_ERROR_MS, POLL_MS, REPORT_ROUTE, REVISION_ROUTE, TEAM_ROUTE, TRACE_ROUTE } from '../constants.js'
 import { React, h } from '../host.js'
 import { failure, fill, formatters, num, ownElement, readAssets, readSummary, readToday, request, reveal, rowShown, sameMeta, slugOf, word, wrongLanguage } from '../store.js'
+import type { ActionKind, Filter, LocaleOf, Meta, Outcome, OutcomeValue, OpenKind, PendingRow, Report, Store, TeamDoc, Trace, Translator, WhyValue } from '../store.js'
 import { CSS } from '../styles.js'
 import { AssetsPage } from './assets.js'
 import { ChainLookup, ChainPanel, Recent, Team } from './chains.js'
@@ -10,36 +11,56 @@ import { ActionDrawer, ByTool, Pending, Refusals, VerdictFilter, shortcutButton,
 import { TurnReceipt } from './shortcuts.js'
 import { Navigation, Shortcuts, Workspace } from './workspace.js'
 
+    export interface PanelProps {
+      t: Translator
+      store: Store
+      localeOf: LocaleOf
+    }
 
+    export interface IconProps {
+      size?: number
+    }
 
-    export function Panel(props: any) {
+    interface ChainOptions {
+      push?: boolean
+      back?: string[] | null
+    }
+
+    interface ActionBody {
+      action: string
+      id: string
+      reason?: string
+      locale?: string | null
+    }
+
+    export function Panel(props: PanelProps) {
       const { t, store, localeOf } = props
       const state = React.useSyncExternalStore(store.subscribe, store.get, store.get)
 
       React.useEffect(() => {
-        let stopped: any = false
-        let timer: any = null
-        let lastRevision: any = null
-        let lastLocale: any = null
+        let stopped = false
+        let timer: ReturnType<typeof setTimeout> | null = null
+        let lastRevision: number | null | undefined = null
+        let lastLocale: string | null = null
         // Backoff on a bad answer: a broken install must not become a page that
         // retries five times a second forever.
-        let failures: any = 0
-        let ticks: any = 0
+        let failures = 0
+        let ticks = 0
         // Answers in a language nobody asked for. One is a race (a document for
         // the previous language was still being read); three in a row is a
         // kernel that is not doing what it was asked.
-        let mismatches: any = 0
+        let mismatches = 0
         // Whether the last report read failed. A banner that a healthy *revision*
         // poll clears would leave a page showing old numbers with nothing to
         // say so, so the banner stays until a report is actually read.
-        let reportFailed: any = false
-        let poll: any = 0
+        let reportFailed = false
+        let poll = 0
         const clearReceipt = () => {
           const { meta } = store.get()
           if (meta?.receipt) store.set({ meta: { ...meta, receipt: null } })
         }
 
-        const schedule = (ms: any) => {
+        const schedule = (ms: number) => {
           if (stopped) return
           if (timer !== null) clearTimeout(timer)
           timer = setTimeout(tick, ms)
@@ -54,7 +75,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
           const current = store.get()
           const requestId = ++poll
           try {
-            const revision = await request(REVISION_ROUTE)
+            const revision = await request<Meta>(REVISION_ROUTE)
             if (stopped || poll !== requestId) return
             if (!revision.ok) {
               clearReceipt()
@@ -100,7 +121,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
             const due =
               meta.revision !== lastRevision || now.report === null || periodic || locale !== lastLocale
             if (due) {
-              const report = await request(REPORT_ROUTE, locale === null ? {} : { locale })
+              const report = await request<Report>(REPORT_ROUTE, locale === null ? {} : { locale })
               if (stopped || poll !== requestId) return
               if (report.ok && wrongLanguage(report.value, locale)) {
                 // Not shown, and not recorded as the current answer, so the
@@ -126,7 +147,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                 const fresh = report.value?.gate?.pending?.rows ?? []
                 const stale =
                   before.filter !== 'all' &&
-                  !fresh.some((row: any) => rowShown(row, before.filter) || row?.id === before.action?.id || row?.id === before.traceFor)
+                  !fresh.some((row) => rowShown(row, before.filter) || row?.id === before.action?.id || row?.id === before.traceFor)
                 store.set({ phase: 'ready', report: report.value, error: null, errorKey: null, ...(stale ? { filter: 'all' } : {}) })
                 failures = 0
                 // A panel whose proposal has left the table is not taken away
@@ -134,7 +155,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                 // became of the proposal is the answer they now need.
                 const open = store.get().action
                 if (open !== null && open.kind === 'approve' && !open.busy && !open.loading && open.checked !== true) {
-                  const stillWaiting = (report.value?.gate?.pending?.rows ?? []).some((row: any) => row?.id === open.id)
+                  const stillWaiting = (report.value?.gate?.pending?.rows ?? []).some((row) => row?.id === open.id)
                   if (!stillWaiting) {
                     store.set({ action: { ...open, loading: true } })
                     void readSummary(store, localeOf, open.id, { recheck: true })
@@ -163,11 +184,11 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
               void readToday(store, localeOf, lastRevision ?? meta.revision)
             }
             schedule(failures > 0 ? POLL_ERROR_MS : POLL_MS)
-          } catch (err: any) {
+          } catch (err) {
             if (stopped || poll !== requestId) return
             clearReceipt()
             failures += 1
-            store.set({ phase: current.report === null ? 'error' : 'ready', error: String((err && err.message) || err), errorKey: null })
+            store.set({ phase: current.report === null ? 'error' : 'ready', error: String((err as { message?: unknown } | null | undefined)?.message || err), errorKey: null })
             schedule(POLL_ERROR_MS)
           }
         }
@@ -192,8 +213,8 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
       }, [store])
 
       /** Hand keyboard focus back to the control that opened a panel of this kind. */
-      const restoreFocus = (kind: any) => {
-        const usable = (node: any) => node !== null && node !== undefined && node.isConnected !== false && typeof node.focus === 'function'
+      const restoreFocus = (kind: OpenKind) => {
+        const usable = (node: HTMLElement | null | undefined): node is HTMLElement => node !== null && node !== undefined && node.isConnected !== false && typeof node.focus === 'function'
         const node = store.opener(kind)
         if (usable(node)) {
           node.focus()
@@ -208,10 +229,10 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
       }
 
       /** Read the document a human approves, or what became of its proposal. */
-      const read = (id: any, options: any = undefined) => readSummary(store, localeOf, id, options)
+      const read = (id: string, options: { recheck?: boolean } | undefined = undefined) => readSummary(store, localeOf, id, options)
 
       /** Start an action on one proposal, or close the one already open. */
-      const openAction = (kind: any, id: any, opener: any) => {
+      const openAction = (kind: ActionKind, id: string, opener: HTMLElement | null) => {
         const current = store.get()
         // The same control again closes what it opened. A *different* control
         // on the same row switches the panel, because closing it would throw
@@ -268,11 +289,11 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         // What goes on the wire is a verb, an id and a language; a refusal adds
         // the human's sentence and nothing else. In particular there is no way
         // to ask the kernel to skip its own gate.
-        const body: any = { action: action.kind === 'approve' ? 'accept' : 'reject', id: action.id }
+        const body: ActionBody = { action: action.kind === 'approve' ? 'accept' : 'reject', id: action.id }
         if (action.kind === 'reject') body.reason = action.reason
         if (localeOf() !== null) body.locale = localeOf()
         try {
-          const answer = await request(ACTION_ROUTE, body)
+          const answer = await request<OutcomeValue>(ACTION_ROUTE, body)
           const current = store.get().action
           const stillOpen = current !== null && current.id === action.id
           if (answer.ok) {
@@ -284,24 +305,24 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
             // undone by the reader looking away, and its warning is not dropped.
             const value = answer.value ?? {}
             const warned = [value.rollbackWarning, value.shadowWarning].some(
-              (warning: any) => typeof warning === 'string' && warning !== '',
+              (warning) => typeof warning === 'string' && warning !== '',
             )
             // The next stop is the next row the reader can actually see: under a
             // filter, a neighbour that is hidden is no neighbour.
             const state = store.get()
-            const rows = (state.report?.gate?.pending?.rows ?? []).filter((row: any) => rowShown(row, state.filter) || row?.id === action.id)
-            const at = rows.findIndex((row: any) => row?.id === action.id)
+            const rows = (state.report?.gate?.pending?.rows ?? []).filter((row) => rowShown(row, state.filter) || row?.id === action.id)
+            const at = rows.findIndex((row) => row?.id === action.id)
             const next = at < 0 ? null : rows[at + 1] ?? rows[at - 1] ?? null
             // A result that has to be read — a warning, or nothing left to
-            // act on — takes focus. A plain one leaves the reader where
-            // they were, on the next row.
-            const outcome = { kind: action.kind, id: action.id, value, reason: action.reason, focus: warned || next === null }
+            // act on — takes focus. A plain one leaves the reader where they
+            // were, on the next row.
+            const outcome: Outcome = { kind: action.kind, id: action.id, value, reason: action.reason, focus: warned || next === null }
             store.set({
               action: stillOpen ? null : current,
               outcomes: [outcome, ...(store.get().outcomes ?? [])].slice(0, MAX_OUTCOMES),
             }, { knowledgeChanged: action.kind === 'approve' })
             if (!outcome.focus) {
-              const node = ownElement(`nb-review-${slugOf(next.id)}`)
+              const node = ownElement(`nb-review-${slugOf(next!.id)}`)
               if (node !== null && typeof node.focus === 'function') node.focus()
             }
             return
@@ -310,9 +331,9 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
           // same proposal, while the kernel was deciding. A write that did not
           // happen is still something they asked for, so its refusal is kept with
           // the outcomes rather than dropped because nobody was looking.
-          if (!stillOpen || current.kind !== action.kind) {
+          if (!stillOpen || current!.kind !== action.kind) {
             const sentence = typeof answer.error === 'string' ? answer.error : t(typeof answer.errorKey === 'string' ? answer.errorKey : 'act.refused')
-            const failed = { kind: action.kind, id: action.id, value: {}, reason: action.reason, failed: true, error: sentence, focus: true }
+            const failed: Outcome = { kind: action.kind, id: action.id, value: {}, reason: action.reason, failed: true, error: sentence, focus: true }
             store.set({
               action: stillOpen ? { ...current, busy: false } : current,
               outcomes: [failed, ...(store.get().outcomes ?? [])].slice(0, MAX_OUTCOMES),
@@ -322,11 +343,11 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
           // A refusal from the kernel is an answer, not a failure of the page:
           // the sentence it refused with is what the reader needs.
           store.set({ action: { ...current, busy: false, ...failure(answer, 'act.refused') } })
-        } catch (err: any) {
+        } catch (err) {
           const current = store.get().action
-          const message = String((err && err.message) || err)
+          const message = String((err as { message?: unknown } | null | undefined)?.message || err)
           if (current === null || current.id !== action.id || current.kind !== action.kind) {
-            const failed = { kind: action.kind, id: action.id, value: {}, reason: action.reason, failed: true, error: message, focus: true }
+            const failed: Outcome = { kind: action.kind, id: action.id, value: {}, reason: action.reason, failed: true, error: message, focus: true }
             store.set({
               action: current === null ? null : { ...current, busy: false },
               outcomes: [failed, ...(store.get().outcomes ?? [])].slice(0, MAX_OUTCOMES),
@@ -356,7 +377,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         void (async () => {
           try {
             const body = localeOf() === null ? { id: action.id } : { id: action.id, locale: localeOf() }
-            const answer = await request(EXPLAIN_ROUTE, body)
+            const answer = await request<WhyValue>(EXPLAIN_ROUTE, body)
             const open = store.get().why
             if (open === null || open.id !== action.id) return
             if (answer.ok) {
@@ -368,10 +389,10 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                   : t(typeof answer.errorKey === 'string' ? answer.errorKey : 'act.refused')
               store.set({ why: { id: action.id, loading: false, value: null, error: sentence } })
             }
-          } catch (err: any) {
+          } catch (err) {
             const open = store.get().why
             if (open === null || open.id !== action.id) return
-            store.set({ why: { id: action.id, loading: false, value: null, error: String((err && err.message) || err) } })
+            store.set({ why: { id: action.id, loading: false, value: null, error: String((err as { message?: unknown } | null | undefined)?.message || err) } })
           }
         })()
       }
@@ -381,7 +402,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         store.set({ team: { loading: true, value: null, error: null } })
         void (async () => {
           try {
-            const answer = await request(TEAM_ROUTE)
+            const answer = await request<TeamDoc>(TEAM_ROUTE)
             if (answer.ok) {
               store.set({ team: { loading: false, value: answer.value, error: null } })
             } else {
@@ -391,13 +412,13 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                   : t(typeof answer.errorKey === 'string' ? answer.errorKey : 'error.reportFailed')
               store.set({ team: { loading: false, value: null, error: sentence } })
             }
-          } catch (err: any) {
-            store.set({ team: { loading: false, value: null, error: String((err && err.message) || err) } })
+          } catch (err) {
+            store.set({ team: { loading: false, value: null, error: String((err as { message?: unknown } | null | undefined)?.message || err) } })
           }
         })()
       }
 
-      const setReason = (reason: any) => {
+      const setReason = (reason: string) => {
         const action = store.get().action
         if (action === null) return
         // Kept by id as well, so looking at where a proposal came from does
@@ -405,7 +426,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         store.set({ action: { ...action, reason }, reasons: { ...(store.get().reasons ?? {}), [action.id]: reason } })
       }
 
-      const openTrace = (ref: any, opener: any) => {
+      const openTrace = (ref: string, opener: HTMLElement | null) => {
         // The same row twice closes it: the trace opens in place, under the row
         // that asked for it, so it keeps the context it belongs to.
         if (store.get().traceFor === ref) {
@@ -416,15 +437,15 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         store.set({ tracing: true, trace: null, traceFor: ref, traceError: null, traceErrorKey: null, action: null })
         void (async () => {
           try {
-            const answer = await request(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
+            const answer = await request<Trace>(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
             // The reader may have moved to another row while this was read; an
             // answer for a row that is no longer open is not shown under it.
             if (store.get().traceFor !== ref) return
             if (answer.ok) store.set({ tracing: false, trace: answer.value, traceError: null, traceErrorKey: null })
             else store.set({ tracing: false, trace: null, ...failure(answer, 'error.traceFailed') })
-          } catch (err: any) {
+          } catch (err) {
             if (store.get().traceFor !== ref) return
-            store.set({ tracing: false, trace: null, traceError: String((err && err.message) || err), traceErrorKey: null })
+            store.set({ tracing: false, trace: null, traceError: String((err as { message?: unknown } | null | undefined)?.message || err), traceErrorKey: null })
           }
         })()
       }
@@ -434,8 +455,8 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         restoreFocus('trace')
       }
 
-      const dismissOutcome = (id: any) => {
-        store.set({ outcomes: (store.get().outcomes ?? []).filter((outcome: any) => outcome.id !== id) })
+      const dismissOutcome = (id: string) => {
+        store.set({ outcomes: (store.get().outcomes ?? []).filter((outcome) => outcome.id !== id) })
       }
 
       /**
@@ -446,7 +467,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
        * so a reader who went from a session to the proposal that cites it can
        * go back.
        */
-      const openChain = (ref: any, { push = false, back = null }: any = {}) => {
+      const openChain = (ref: string, { push = false, back = null }: ChainOptions = {}) => {
         const current = store.get().chain
         // The way back is a list of refs, newest last, and a chain that is gone
         // back to is read again rather than restored from a snapshot: what it
@@ -460,21 +481,21 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         store.set({ chain: { ref, page: store.get().page, trace: null, loading: true, error: null, errorKey: null, back: trail } })
         void (async () => {
           try {
-            const answer = await request(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
+            const answer = await request<Trace>(TRACE_ROUTE, localeOf() === null ? { ref } : { ref, locale: localeOf() })
             const chain = store.get().chain
             if (chain === null || chain.ref !== ref) return
             if (answer.ok) store.set({ chain: { ...chain, trace: answer.value, loading: false, error: null, errorKey: null } })
             else store.set({ chain: { ...chain, trace: null, loading: false, ...failure(answer, 'error.traceFailed') } })
-          } catch (err: any) {
+          } catch (err) {
             const chain = store.get().chain
             if (chain === null || chain.ref !== ref) return
-            store.set({ chain: { ...chain, trace: null, loading: false, error: String((err && err.message) || err), errorKey: null } })
+            store.set({ chain: { ...chain, trace: null, loading: false, error: String((err as { message?: unknown } | null | undefined)?.message || err), errorKey: null } })
           }
         })()
       }
 
       /** Open a chain from a control on the page, remembering which one. */
-      const chainFrom = (ref: any, opener: any, options: any = undefined) => {
+      const chainFrom = (ref: string, opener: HTMLElement | null, options: ChainOptions | undefined = undefined) => {
         store.rememberOpener('chain', opener)
         openChain(ref, options)
       }
@@ -505,10 +526,10 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         openChain(ref)
       }
 
-      const setFilter = (filter: any) => store.set({ filter })
+      const setFilter = (filter: Filter) => store.set({ filter })
 
       /** The refusal a blocked summary offers, for the proposal it is showing. */
-      const refuseFromSummary = (id: any) => openAction('reject', id, store.opener('action'))
+      const refuseFromSummary = (id: string) => openAction('reject', id, store.opener('action'))
 
       const report = state.report
       const meta = state.meta ?? {}
@@ -525,7 +546,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         state.action === null ? null : state.action.errorKey !== null ? t(state.action.errorKey) : state.action.error
       // An action whose proposal is no longer waiting has no row to hang
       // under; it is drawn on its own rather than dropped.
-      const actingRow = state.action === null ? null : pendingRows.find((row: any) => row?.id === state.action.id) ?? null
+      const actingRow = state.action === null ? null : pendingRows.find((row) => row?.id === state.action?.id) ?? null
       const orphaned = state.action !== null && actingRow === null
       const pending = report?.gate?.pending ?? {}
       const scope = (report?.store?.scope ?? meta.assistant?.scope) === 'project' ? 'project' : 'user'
@@ -552,13 +573,13 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
         t, state, controls, scopeLabel,
         onReset: () => setFilter('all'),
         onRetry: () => readToday(store, localeOf, meta.revision, true),
-        onReview: (row: any, opener: any) => {
+        onReview: (row: PendingRow, opener: HTMLElement | null) => {
           store.set({ shortcut: null })
           if (state.action?.id === row.id && state.action.kind === 'approve') reveal(ownElement(`nb-drawer-${slugOf(row.id)}`))
           else openAction('approve', row.id, opener)
         },
       }) : null
-      const modeOpen = ['mode', 'confirm'].includes(state.shortcut?.view)
+      const modeOpen = ['mode', 'confirm'].includes(state.shortcut?.view ?? '')
 
       return h(
         'div',
@@ -626,7 +647,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                   t,
                   shortcuts,
                   running: meta.assistant && meta.assistant.phase !== 'idle',
-                  mergedHere: outcomes.some((outcome: any) => outcome.kind === 'approve' && outcome.failed !== true),
+                  mergedHere: outcomes.some((outcome) => outcome.kind === 'approve' && outcome.failed !== true),
                   scope,
                   note: projectNote,
                 }) : h(Workspace, { state, controls, scopeLabel, t }),
@@ -659,7 +680,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                           onCancel: closeAction,
                           onRetry: retryAction,
                           onRefuse: refuseFromSummary,
-                          onChain: (ref: any, opener: any) => chainFrom(ref, opener),
+                          onChain: (ref, opener) => chainFrom(ref, opener),
                           why: state.why,
                           onWhy: openWhy,
                         }),
@@ -670,7 +691,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                         'section',
                         { className: 'nb-section' },
                         h(ActionDrawer, {
-                          action: state.action,
+                          action: state.action!,
                           row: null,
                           error: actionError,
                           t,
@@ -679,7 +700,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                           onCancel: closeAction,
                           onRetry: retryAction,
                           onRefuse: refuseFromSummary,
-                          onChain: (ref: any, opener: any) => chainFrom(ref, opener),
+                          onChain: (ref, opener) => chainFrom(ref, opener),
                           why: state.why,
                           onWhy: openWhy,
                         }),
@@ -694,13 +715,13 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                   ? h(
                       Collapsible,
                       { label: t('recent.title'), badge: String(recentRows.length), defaultOpen: pendingRows.length === 0 },
-                      h(Recent, { recent: report.gate.recent, t, onChain: (ref: any, opener: any) => chainFrom(ref, opener) }),
+                      h(Recent, { recent: report?.gate?.recent, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
                     )
                   : null,
                 activity && report ? h(
                   Section,
                   { title: t('section.flow'), action: h('span', { className: 'nb-period' }, fill(t('window'), { n: formatters.count(report.days) })) },
-                  h(Flow, { report, t, onChain: (ref: any, opener: any) => chainFrom(ref, opener) }),
+                  h(Flow, { report, t, onChain: (ref, opener) => chainFrom(ref, opener) }),
                 ) : null,
                 // Anything the store holds can be traced, not only what is
                 // waiting: this is where a chain is asked for by name.
@@ -710,7 +731,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                   sources ? h(ChainLookup, {
                     t,
                     value: state.chainQuery ?? '',
-                    onChange: (value: any) => store.set({ chainQuery: value }),
+                    onChange: (value) => store.set({ chainQuery: value }),
                     onSubmit: submitChain,
                   }) : null,
                   chain !== null
@@ -720,7 +741,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                         onClose: closeChain,
                         onBack: backChain,
                         onRetry: retryChain,
-                        onChain: (ref: any, opener: any) => chainFrom(ref, opener, { push: true }),
+                        onChain: (ref, opener) => chainFrom(ref, opener, { push: true }),
                       })
                     : null,
                 ) : null,
@@ -779,7 +800,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
                           Section,
                           { key: 'warnings', title: t('section.warnings') },
                           h('div', { className: 'nb-note nb-note--quiet' }, t('kernel.english')),
-                          ...report.warnings.map((line: any, index: any) => h('div', { key: index, className: 'nb-note' }, `· ${formatters.text(line, 260)}`)),
+                          ...(report.warnings ?? []).map((line, index) => h('div', { key: index, className: 'nb-note' }, `· ${formatters.text(line, 260)}`)),
                         )
                       : null,
                   ),
@@ -833,7 +854,7 @@ import { Navigation, Shortcuts, Workspace } from './workspace.js'
      * a host that does not supply a token. It is drawn here rather than
      * imported so the client module keeps its no-build, no-asset-URL form.
      */
-    export function Icon(props: any) {
+    export function Icon(props: IconProps) {
       const size = typeof props.size === 'number' ? props.size : 16
       return h(
         'svg',

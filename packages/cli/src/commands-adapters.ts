@@ -11,20 +11,22 @@ import { allAdapters, inspectAll, verificationBadge } from './adapters.js'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.js'
 import { discoverProjectRoot } from './scope.js'
 import { EXIT_CODES, KERNEL_ROOT, assertProjectDirectory, die, finish, out } from './cli-core.js'
+import type { CliFlags } from './types.js'
+import type { AppliedPlan, WirePlan } from './wire.js'
 
-export function cmdAdapters(flags: any, cwd: any) {
+export function cmdAdapters(flags: CliFlags, cwd: string) {
   const adapters = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
   if (flags['auto-recall']) {
-    const chosen = adapters.find((a: any) => a.id === flags.tool || a.label === flags.tool)
+    const chosen = adapters.find((a) => a.id === flags.tool || a.label === flags.tool)
     if (!flags.apply || flags.uninstall || !chosen?.capabilities?.autoRecall) {
-      const recallHosts = adapters.filter((a: any) => a.capabilities?.autoRecall).map((a: any) => a.id).join(', ')
+      const recallHosts = adapters.filter((a) => a.capabilities?.autoRecall).map((a) => a.id).join(', ')
       die(`--auto-recall requires adapters --apply --tool ${recallHosts}`, 2)
     }
   }
 
   if (flags.apply || flags.uninstall) {
     const selected = flags.tool
-      ? adapters.filter((a: any) => a.id === flags.tool || a.label === flags.tool)
+      ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
       : adapters
     if (selected.length === 0) die(`unknown --tool: ${flags.tool}`, 2)
 
@@ -40,12 +42,12 @@ export function cmdAdapters(flags: any, cwd: any) {
     const planCwd = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
 
     const explicitTool = Boolean(flags.tool)
-    const plans = selected.map((a: any) =>
+    const plans: WirePlan[] = selected.map((a) =>
       flags.uninstall
         ? planUnwiring(a, { cwd: planCwd, home, scope, explicit: explicitTool })
-         : planWiring(a, { cwd: planCwd, home, scope, command: flags['command'], autoRecall: flags['auto-recall'], kernelRoot: KERNEL_ROOT, explicit: explicitTool } as any),
+         : planWiring(a, { cwd: planCwd, home, scope, command: flags['command'], autoRecall: flags['auto-recall'], kernelRoot: KERNEL_ROOT, explicit: explicitTool }),
     )
-    const results = plans.map((plan: any) =>
+    const results: AppliedPlan[] = plans.map((plan) =>
       // `--uninstall` takes its own backups back out: it says "remove what nebis put
       // here", and a trail of `.nebis-*.bak` files is part of what it put there.
       applyPlan(plan, { write: flags.write, pruneBackups: Boolean(flags.uninstall) }),
@@ -54,9 +56,9 @@ export function cmdAdapters(flags: any, cwd: any) {
     // `action` describes the intent; `error` says the write did not happen. A failed
     // backup leaves the plan `update` with `applied: false`, and counting it as
     // written would report a file changed that is untouched.
-    const errors = results.filter((r: any) => r.action === 'error' || r.error)
+    const errors = results.filter((r) => r.action === 'error' || r.error)
     const changed = results.filter(
-      (r: any) => !r.error && ['create', 'update', 'remove'].includes(r.action),
+      (r) => !r.error && ['create', 'update', 'remove'].includes(r.action),
     )
 
     const verb = flags.uninstall ? 'unwiring' : 'wiring'
@@ -73,10 +75,10 @@ export function cmdAdapters(flags: any, cwd: any) {
           : `${changed.length} file(s) would change. Re-run with --write to apply.`,
     ]
     if (errors.length > 0) lines.push('', `${errors.length} adapter(s) refused — see the reason above.`)
-    for (const failure of results.filter((r: any) => r.error)) lines.push(`  ${failure.label}: ${failure.error}`)
-    const backups = results.filter((r: any) => r.backup).map((r: any) => r.backup)
-    if (backups.length > 0) lines.push('', ...backups.map((b: any) => `backup: ${b}`))
-    const pruned = results.reduce((sum: any, r: any) => sum + (r.prunedBackups ?? 0), 0)
+    for (const failure of results.filter((r) => r.error)) lines.push(`  ${failure.label}: ${failure.error}`)
+    const backups = results.filter((r) => r.backup).map((r) => r.backup)
+    if (backups.length > 0) lines.push('', ...backups.map((b) => `backup: ${b}`))
+    const pruned = results.reduce((sum, r) => sum + (r.prunedBackups ?? 0), 0)
     if (pruned > 0) {
       lines.push('', `${pruned} earlier .nebis-*.bak backup(s) removed; the file as it was before nebis is kept`)
     }
@@ -85,7 +87,7 @@ export function cmdAdapters(flags: any, cwd: any) {
       scope,
       dryRun: !flags.write,
       uninstall: Boolean(flags.uninstall),
-        plans: results.map((r: any) => ({
+        plans: results.map((r) => ({
           id: r.id,
           action: r.action,
           file: r.file ?? null,
@@ -121,17 +123,17 @@ export function cmdAdapters(flags: any, cwd: any) {
   // same value — one command, two answers. Filtering is the honest reading of the
   // flag, and an id that matches nothing is a bad invocation here too.
   const listed = flags.tool
-    ? adapters.filter((a: any) => a.id === flags.tool || a.label === flags.tool)
+    ? adapters.filter((a) => a.id === flags.tool || a.label === flags.tool)
     : adapters
   if (flags.tool && listed.length === 0) {
-    die(`unknown --tool: ${flags.tool} (known: ${adapters.map((a: any) => a.id).join(', ')})`, 2)
+    die(`unknown --tool: ${flags.tool} (known: ${adapters.map((a) => a.id).join(', ')})`, 2)
   }
 
   // `inspect` is what carries the verification matrix and the gaps; `allAdapters`
   // alone knows the tier but not what has been exercised.
   const inspected = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
-  const rows = listed.map((a: any) => {
-    const detail = inspected.find((row: any) => row.id === a.id)
+  const rows = listed.map((a) => {
+    const detail = inspected.find((row) => row.id === a.id)
     return {
       id: a.id,
       label: a.label,
@@ -159,8 +161,8 @@ export function cmdAdapters(flags: any, cwd: any) {
     [
       'id                  support     tier  mechanism  source    pkg version  s r e 2e',
       ...rows.map(
-        (r: any) =>
-          `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.tier ?? '—').padEnd(5)} ${r.mechanism.padEnd(10)} ${r.source.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
+        (r) =>
+          `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.tier ?? '—').padEnd(5)} ${r.mechanism!.padEnd(10)} ${r.source!.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
       ),
       '',
       'support=committed|verified-auxiliary|preview|unverified  (preview/unverified rows show no committed tier)',

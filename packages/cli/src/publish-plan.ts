@@ -5,13 +5,22 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { NO_PROVIDER_MESSAGE } from './remote-provider.js'
+import {
+  NO_PROVIDER_MESSAGE,
+  type ProviderCheck,
+  type ProviderDoctorReport,
+  type PublishResult,
+  type RemoteRecord,
+  type VerifyResult,
+} from './remote-provider.js'
+export type { ProviderCheck, ProviderDoctorReport, PublishResult, RemoteRecord, VerifyResult } from './remote-provider.js'
 import { findProjectRoot } from './scope.js'
 import { layout, readMemory } from './store.js'
+import type { StoreScopeOptions } from './store-lock.js'
 import { assertProposalId } from './validate.js'
 import { appendJsonl, ensureDir, exists, nowIso, oneLine, readJson, sha256, writeJson } from './util.js'
-import { bodyHashOf, isAutoMergedProposal, knowledgeText, titleOf } from './publish-render.js'
-import { eligibilityOf, replayEvidenceOf } from './publish-gates.js'
+import { bodyHashOf, isAutoMergedProposal, knowledgeText, titleOf, type KnowledgeProposal } from './publish-render.js'
+import { eligibilityOf, replayEvidenceOf, type PublishPolicy, type ReplayEvidence } from './publish-gates.js'
 
 export const STATES = [
   'approved',
@@ -26,7 +35,26 @@ export const STATES = [
 /** Two consecutive query misses is a pattern, not indexing lag. */
 const VERIFY_MISSES_BEFORE_REVIEW = 2
 
-export function projectIdentity({ cwd = process.cwd(), home = os.homedir(), root = null, fallbackToCwd = true }: any = {}) {
+export interface ProjectIdentityOptions {
+  cwd?: string
+  home?: string
+  root?: string | null
+  fallbackToCwd?: boolean
+}
+
+export interface ProjectIdentity {
+  root: string | null
+  name: string | null
+  remote: string | null
+  id: string
+}
+
+export function projectIdentity({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  root = null,
+  fallbackToCwd = true,
+}: ProjectIdentityOptions = {}): ProjectIdentity {
   const resolved = root ?? (fallbackToCwd ? findProjectRoot(cwd, { home }) : null)
   const name = resolved ? path.basename(resolved) : null
   const remote = resolved ? gitRemote(resolved) : null
@@ -39,7 +67,7 @@ export function projectIdentity({ cwd = process.cwd(), home = os.homedir(), root
 }
 
 /** A directory is a project only if it carries the marker the kernel itself uses. */
-function looksLikeProject(root: any) {
+function looksLikeProject(root: string): boolean {
   try {
     return fs.existsSync(path.join(root, '.git')) || fs.existsSync(path.join(root, '.nebis'))
   } catch {
@@ -56,16 +84,16 @@ function looksLikeProject(root: any) {
  * what lets a user-scope claim be published with its real origin instead of the
  * publisher's current directory.
  */
-function memoryOrigin(scope: any, proposalId: any, cwd: any) {
+function memoryOrigin(scope: string, proposalId: string, cwd: string): string | null {
   try {
-    return readMemory(scope, { cwd }).find((row: any) => row && row.proposal === proposalId)?.project ?? null
+    return readMemory(scope, { cwd }).find((row) => row && row.proposal === proposalId)?.project ?? null
   } catch {
     return null
   }
 }
 
 /** The origin URL, so the id survives a re-clone into another directory. */
-function gitRemote(root: any) {
+function gitRemote(root: string): string | null {
   try {
     const text = fs.readFileSync(path.join(root, '.git', 'config'), 'utf8')
     const match = /\[remote "origin"\][^\[]*?url\s*=\s*(\S+)/.exec(text)
@@ -75,12 +103,12 @@ function gitRemote(root: any) {
   }
 }
 
-function hexHead(value: any) {
+function hexHead(value: unknown): string | null {
   const text = String(value ?? '').trim()
   return /^[0-9a-f]{40}$/i.test(text) ? text.toLowerCase() : null
 }
 
-function gitCommonDir(gitDir: any) {
+function gitCommonDir(gitDir: string): string {
   try {
     const text = fs.readFileSync(path.join(gitDir, 'commondir'), 'utf8').trim()
     if (!text) return gitDir
@@ -97,7 +125,7 @@ function gitCommonDir(gitDir: any) {
  * and `.git` files written by worktrees/submodules. Returns null for anything
  * that is not a readable Git checkout rather than making publish fail.
  */
-export function readGitHead(repoRoot: any) {
+export function readGitHead(repoRoot: unknown): string | null {
   if (typeof repoRoot !== 'string' || repoRoot === '') return null
   try {
     const dotgit = path.join(repoRoot, '.git')
@@ -146,7 +174,46 @@ export function readGitHead(repoRoot: any) {
   }
 }
 
-export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.homedir(), config = {}, providerId = null }: any) {
+export interface PlanItemInput {
+  proposal: KnowledgeProposal
+  bucket: string
+  policy: PublishPolicy
+  cwd: string
+  storeScope: string
+  home?: string
+  config?: Record<string, unknown>
+  providerId?: string | null
+}
+
+/** One proposal as `publish plan` reports it. */
+export interface PlanItem {
+  proposalId: string
+  kind: string | undefined
+  bucket: string
+  state: 'approved' | 'not-approved'
+  eligible: boolean
+  reasons: string[]
+  slug: string
+  bodyHash: string
+  idempotencyKey: string
+  title: string
+  project: { name: string | null; id: string }
+  risk: unknown
+  storeScope: string
+  replay?: ReplayEvidence | null
+  [key: string]: unknown
+}
+
+export function planItem({
+  proposal,
+  bucket,
+  policy,
+  cwd,
+  storeScope,
+  home = os.homedir(),
+  config = {},
+  providerId = null,
+}: PlanItemInput): PlanItem {
   const remembered =
     typeof proposal.project === 'string' && looksLikeProject(proposal.project) ? proposal.project : null
   const userScope = storeScope === 'user'
@@ -195,8 +262,70 @@ export function planItem({ proposal, bucket, policy, cwd, storeScope, home = os.
 
 /* ------------------------------------------------------------ the job state */
 
+/** One write attempt recorded on a job. */
+export interface PublishAttempt {
+  at: string
+  rc: number | null
+  timedOut: boolean
+  durationMs: number
+  detail: string | null
+  stderrTail: string | null
+  verify: string | null
+}
 
-export function jobFile(scope: any, proposalId: any, opts: any = {}) {
+/** The remote side of a publish job. */
+/** The withdrawal record kept on a job. */
+export interface WithdrawRecord {
+  requestedAt?: string | null
+  supported?: boolean
+  detail?: string | null
+  remoteCapability?: {
+    tool?: string
+    kind?: string
+    restorableForHours?: number
+    restoreTool?: string
+    [key: string]: unknown
+  } | null
+  [key: string]: unknown
+}
+
+/** The local record of one proposal's publish state. */
+export interface PublishJob {
+  schema?: number
+  proposalId: string
+  provider?: string
+  storeScope?: string
+  kind?: string
+  slug: string
+  title: string
+  bodyHash: string
+  idempotencyKey: string
+  type?: string
+  project?: { name?: string | null; id?: string } | null
+  policy?: Record<string, unknown>
+  approval?: { bucket?: string; appliedAt?: string | null; autoMerged?: boolean }
+  teamRepoBaseHead?: string | null
+  state: string
+  reason: string | null
+  detail?: string | null
+  createdAt: string
+  updatedAt: string
+  attempts: PublishAttempt[]
+  verify?: { misses?: number; lastAt?: string | null }
+  remote: RemoteRecord | null
+  withdraw?: WithdrawRecord | null
+  overrode?: string[]
+  [key: string]: unknown
+}
+
+export interface UnreadableJob {
+  file: string
+  message: string
+}
+
+export type JobIntegrity = { ok: true; reason: null } | { ok: false; reason: string }
+
+export function jobFile(scope: string, proposalId: string, opts: StoreScopeOptions = {}): string {
   // The id becomes a file name. `publish retry --all` reads ids out of job
   // files, so this is the one place a hand-edited `../..` would otherwise turn
   // into a write outside the store.
@@ -204,8 +333,8 @@ export function jobFile(scope: any, proposalId: any, opts: any = {}) {
   return path.join(layout(scope, opts).publishJobs, `${proposalId}.json`)
 }
 
-export function readJob(scope: any, proposalId: any, opts: any = {}) {
-  let file: any
+export function readJob(scope: string, proposalId: string, opts: StoreScopeOptions = {}): PublishJob | null {
+  let file: string
   try {
     file = jobFile(scope, proposalId, opts)
   } catch {
@@ -213,10 +342,11 @@ export function readJob(scope: any, proposalId: any, opts: any = {}) {
   }
   if (!exists(file)) return null
   try {
-    return readJson(file)
-  } catch (err: any) {
-    err.message = `the publish job for ${proposalId} is unreadable: ${err.message}`
-    throw err
+    return readJson<PublishJob | null>(file)
+  } catch (err) {
+    const error = err as Error
+    error.message = `the publish job for ${proposalId} is unreadable: ${error.message}`
+    throw error
   }
 }
 
@@ -229,23 +359,24 @@ export function readJob(scope: any, proposalId: any, opts: any = {}) {
  * against. Anything else goes back through a real query rather than being
  * reported as published.
  */
-export function jobIntegrity(job: any, expectedId: any = null) {
+export function jobIntegrity(job: unknown, expectedId: string | null = null): JobIntegrity {
   if (!job || typeof job !== 'object' || Array.isArray(job)) return { ok: false, reason: 'job-not-an-object' }
-  if (typeof job.proposalId !== 'string' || (expectedId && job.proposalId !== expectedId)) {
+  const record = job as Record<string, unknown>
+  if (typeof record.proposalId !== 'string' || (expectedId && record.proposalId !== expectedId)) {
     return { ok: false, reason: 'job-proposal-id-mismatch' }
   }
   try {
-    assertProposalId(job.proposalId)
+    assertProposalId(record.proposalId)
   } catch {
     return { ok: false, reason: 'job-proposal-id-invalid' }
   }
-  if (typeof job.bodyHash !== 'string' || job.bodyHash === '') return { ok: false, reason: 'job-hash-missing' }
-  if (!STATES.includes(job.state)) return { ok: false, reason: `job-state-unknown(${oneLine(job.state ?? 'none')})` }
-  if (job.state === 'verified') {
-    const remote = job.remote
+  if (typeof record.bodyHash !== 'string' || record.bodyHash === '') return { ok: false, reason: 'job-hash-missing' }
+  if (!STATES.includes(record.state as string)) return { ok: false, reason: `job-state-unknown(${oneLine(record.state ?? 'none')})` }
+  if (record.state === 'verified') {
+    const remote = record.remote as Record<string, unknown> | null | undefined
     if (!remote || typeof remote !== 'object') return { ok: false, reason: 'job-verified-without-remote' }
     if (typeof remote.slug !== 'string' || remote.slug === '') return { ok: false, reason: 'job-verified-without-slug' }
-    if (remote.bodyHash !== job.bodyHash) return { ok: false, reason: 'job-verified-with-another-hash' }
+    if (remote.bodyHash !== record.bodyHash) return { ok: false, reason: 'job-verified-with-another-hash' }
     if (typeof remote.verifiedAt !== 'string' || !Number.isFinite(Date.parse(remote.verifiedAt))) {
       return { ok: false, reason: 'job-verified-without-time' }
     }
@@ -253,15 +384,15 @@ export function jobIntegrity(job: any, expectedId: any = null) {
   return { ok: true, reason: null }
 }
 
-export function listJobs(scope: any, opts: any = {}) {
+export function listJobs(scope: string, opts: StoreScopeOptions = {}): { jobs: PublishJob[]; unreadable: UnreadableJob[] } {
   const dir = layout(scope, opts).publishJobs
   if (!exists(dir)) return { jobs: [], unreadable: [] }
-  const jobs: any[] = []
-  const unreadable: any[] = []
-  for (const name of fs.readdirSync(dir).filter((entry: any) => entry.endsWith('.json')).sort()) {
+  const jobs: PublishJob[] = []
+  const unreadable: UnreadableJob[] = []
+  for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith('.json')).sort()) {
     const file = path.join(dir, name)
     try {
-      const job = readJson(file)
+      const job = readJson<unknown>(file)
       // A JSON document that is not a job is exactly as unusable as one that
       // does not parse, and it must not be counted as a state named "undefined".
       if (!job || typeof job !== 'object' || Array.isArray(job)) {
@@ -269,13 +400,14 @@ export function listJobs(scope: any, opts: any = {}) {
         continue
       }
       const expected = name.replace(/\.json$/, '')
-      if (job.proposalId !== expected) {
-        unreadable.push({ file, message: `the job names ${oneLine(job.proposalId ?? 'nothing')}, not ${expected}` })
+      const record = job as Record<string, unknown>
+      if (record.proposalId !== expected) {
+        unreadable.push({ file, message: `the job names ${oneLine(record.proposalId ?? 'nothing')}, not ${expected}` })
         continue
       }
-      jobs.push(job)
-    } catch (err: any) {
-      unreadable.push({ file, message: err.message })
+      jobs.push(job as PublishJob)
+    } catch (err) {
+      unreadable.push({ file, message: (err as Error).message })
     }
   }
   return { jobs, unreadable }
@@ -287,7 +419,7 @@ export function listJobs(scope: any, opts: any = {}) {
  * The write is atomic and happens *before* the log line, so a crash can lose the
  * log entry for a transition that did happen — never the reverse.
  */
-export function saveJob(scope: any, job: any, opts: any = {}) {
+export function saveJob(scope: string, job: PublishJob, opts: StoreScopeOptions = {}): PublishJob {
   const at = nowIso()
   const next = { ...job, updatedAt: at }
   const file = jobFile(scope, job.proposalId, opts)
@@ -306,7 +438,7 @@ export function saveJob(scope: any, job: any, opts: any = {}) {
   return next
 }
 
-export function attemptOf(result: any, verify: any) {
+export function attemptOf(result: PublishResult, verify: VerifyResult | null | undefined): PublishAttempt {
   return {
     at: nowIso(),
     rc: result.rc ?? null,
@@ -318,7 +450,7 @@ export function attemptOf(result: any, verify: any) {
   }
 }
 
-export function recordAttempt(job: any, attempt: any) {
+export function recordAttempt(job: PublishJob, attempt: PublishAttempt): PublishJob {
   const attempts = [...(Array.isArray(job.attempts) ? job.attempts : []), attempt]
   // Enough history to see "it kept failing", without letting a retry loop turn
   // one job file into an unbounded log.
@@ -333,7 +465,20 @@ export function recordAttempt(job: any, attempt: any) {
  * Kept separate from `provider doctor` on purpose: doctor is a report, this is a
  * gate. Both read the same files; only this one refuses to run the wrapper.
  */
-export function preflight({ home = os.homedir(), env = process.env, provider }: any = {}) {
+export interface PreflightProvider {
+  doctor(opts: { probe: boolean; env: NodeJS.ProcessEnv }): ProviderDoctorReport
+}
+
+export type PreflightFailure = { ok: false; reason: string; detail?: string }
+export type PreflightResult = { ok: true; reason?: undefined; detail?: undefined } | PreflightFailure
+
+export interface PreflightInput {
+  home?: string
+  env?: NodeJS.ProcessEnv
+  provider?: PreflightProvider | null
+}
+
+export function preflight({ home = os.homedir(), env = process.env, provider }: PreflightInput = {}): PreflightResult {
   // Every provider is asked the same question, read-only: would a write be
   // attempted? No branch here knows a backend's files or wording.
   if (!provider) {
@@ -345,7 +490,7 @@ export function preflight({ home = os.homedir(), env = process.env, provider }: 
   // provider that does not distinguish the two gets `ok` from doctor().
   const ready = typeof check?.preflight === 'boolean' ? check.preflight : Boolean(check?.ok)
   if (ready) return { ok: true }
-  const firstFail = (Array.isArray(check?.checks) ? check.checks : []).find((entry: any) => entry.status === 'fail')
+  const firstFail = (Array.isArray(check?.checks) ? check.checks : []).find((entry) => entry.status === 'fail')
   return {
     ok: false,
     reason: 'provider-not-ready',
@@ -360,7 +505,21 @@ export function preflight({ home = os.homedir(), env = process.env, provider }: 
  * personal half of a dual write can fail after the team half succeeded), and a
  * readable page with the wrong hash is a conflict rather than a success.
  */
-export function settle({ result, verified, job, slug }: any) {
+export interface SettleInput {
+  result?: PublishResult | null
+  verified?: VerifyResult | null
+  job: PublishJob
+  slug: string
+}
+
+export interface SettleResult {
+  state: string
+  reason: string | null
+  remote?: RemoteRecord | null
+  misses?: number
+}
+
+export function settle({ result, verified, job, slug }: SettleInput): SettleResult {
   // A recent-page listing has a slug and a timestamp but no body. It can say a
   // page exists, not that this proposal's marker and hash are on it; an older
   // provider reporting that as `verified` must not turn a guess into a
@@ -467,7 +626,7 @@ export function settle({ result, verified, job, slug }: any) {
 }
 
 /** The failure exit code for a state: nothing here is ever silently successful. */
-export function exitCodeFor(state: any) {
+export function exitCodeFor(state: unknown): number {
   if (state === 'verified') return 0
   // A withdrawal that no code path can complete is a person's pending task, the
   // same class as a conflict.

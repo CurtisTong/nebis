@@ -10,13 +10,13 @@ import path from 'node:path'
 
 import { ReplayError } from './replay-error.js'
 
-function escapesRoot(realRoot: any, target: any) {
+function escapesRoot(realRoot: string, target: string) {
   const rel = path.relative(realRoot, target)
   return rel === '..' || rel.startsWith(`..${path.sep}`) || path.isAbsolute(rel)
 }
 
-function realpathThroughExistingParent(target: any) {
-  const missing: any[] = []
+function realpathThroughExistingParent(target: string) {
+  const missing: string[] = []
   let current = target
   while (!fs.existsSync(current)) {
     const parent = path.dirname(current)
@@ -32,12 +32,13 @@ function realpathThroughExistingParent(target: any) {
  * Resolve `relativePath` under `root` and verify that neither the lexical path
  * nor its realpath (after resolving symlinks) escapes `root`.
  */
-export function resolveReplayPath(root: any, relativePath: any, label: any = 'replay path') {
-  let realRoot: any
+export function resolveReplayPath(root: string, relativePath: unknown, label: string = 'replay path') {
+  let realRoot: string
   try {
     realRoot = fs.realpathSync(root)
-  } catch (err: any) {
-    throw new ReplayError(`replay root could not be resolved: ${root} (${err.code ?? err.message})`)
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    throw new ReplayError(`replay root could not be resolved: ${root} (${failure.code ?? failure.message})`)
   }
   const raw = relativePath ?? '.'
   if (typeof raw !== 'string' || raw.trim() === '' || raw.includes('\0')) {
@@ -47,11 +48,12 @@ export function resolveReplayPath(root: any, relativePath: any, label: any = 're
   if (escapesRoot(realRoot, resolved)) {
     throw new ReplayError(`${label} escapes project root: ${JSON.stringify(raw)}`)
   }
-  let realTarget: any
+  let realTarget: string
   try {
     realTarget = fs.existsSync(resolved) ? fs.realpathSync(resolved) : realpathThroughExistingParent(resolved)
-  } catch (err: any) {
-    throw new ReplayError(`${label} could not be resolved: ${JSON.stringify(raw)} (${err.code ?? err.message})`)
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
+    throw new ReplayError(`${label} could not be resolved: ${JSON.stringify(raw)} (${failure.code ?? failure.message})`)
   }
   if (escapesRoot(realRoot, realTarget)) {
     throw new ReplayError(`${label} resolves outside project root: ${JSON.stringify(raw)}`)

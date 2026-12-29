@@ -1,8 +1,36 @@
+import type { ReactNode } from 'react'
 import { React, h } from '../host.js'
 
+/** One part of a bar and its legend key. */
+export interface Seg {
+  frac: number
+  tone: string
+  label?: string | null
+}
 
+export interface SectionProps {
+  title?: ReactNode
+  action?: ReactNode
+  children?: ReactNode
+}
 
-    export function Section(props: any) {
+export interface CollapsibleProps {
+  label?: ReactNode
+  badge?: ReactNode
+  children?: ReactNode
+  defaultOpen?: boolean
+}
+
+export interface BarProps {
+  segs: Seg[]
+}
+
+export interface LegendProps {
+  segs: Seg[]
+  note?: ReactNode
+}
+
+    export function Section(props: SectionProps) {
       const { title, action, children } = props
       return h(
         'section',
@@ -18,7 +46,7 @@ import { React, h } from '../host.js'
     }
 
     /** A section that folds away, so the page above it stays the point. */
-    export function Collapsible(props: any) {
+    export function Collapsible(props: CollapsibleProps) {
       const { label, badge, children, defaultOpen = false } = props
       const [open, setOpen] = React.useState(defaultOpen)
       return h(
@@ -40,36 +68,36 @@ import { React, h } from '../host.js'
       )
     }
 
-    export function Bar(props: any) {
+    export function Bar(props: BarProps) {
       const { segs } = props
-      const visible = segs.filter((seg: any) => seg.frac > 0)
+      const visible = segs.filter((seg) => seg.frac > 0)
       // The legend beside it carries the same numbers as words, so the bar is
       // decoration for anyone who reads rather than looks.
       return h(
         'div',
         { className: 'nb-bar', 'aria-hidden': 'true' },
-        visible.map((seg: any, index: any) =>
+        visible.map((seg, index) =>
           h('div', {
             key: index,
             className: `nb-bar__seg nb-bar__seg--${seg.tone}`,
             style: { width: `${(seg.frac * 100).toFixed(2)}%` },
-            title: seg.label ?? null,
+            title: seg.label ?? undefined,
           }),
         ),
       )
     }
 
     /** The colour a segment's swatch is painted with, by its tone. */
-    export function swatchOf(tone: any) {
+    export function swatchOf(tone: string) {
       if (tone === 'keep') return 'var(--dsw-alias-state-success-primary,#16a34a)'
       if (tone === 'warn') return 'var(--dsw-alias-state-warn-primary,#d97706)'
       if (tone === 'danger') return 'var(--dsw-alias-state-error-primary,#dc2626)'
       return 'var(--dsw-alias-border-l2,#d1d5db)'
     }
 
-    export function Legend(props: any) {
+    export function Legend(props: LegendProps) {
       const { segs, note } = props
-      const labelled = segs.filter((seg: any) => seg.label)
+      const labelled = segs.filter((seg) => seg.label)
       if (labelled.length === 0) return null
       return h(
         'div',
@@ -77,7 +105,7 @@ import { React, h } from '../host.js'
         h(
           'div',
           { className: 'nb-legend' },
-          labelled.map((seg: any, index: any) =>
+          labelled.map((seg, index) =>
             h(
               'span',
               { key: index, className: 'nb-legend__key' },

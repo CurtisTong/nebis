@@ -10,15 +10,107 @@ import { normalizeExpiryWindow, projectMemoryState, projectSkillState } from './
 
 export const RECALL_CONTRACT = Object.freeze({ name: 'nebis.recall', version: 1 })
 
-export function recallContract(mode: any) {
+export interface RecallContractInfo {
+  name: string
+  version: number
+  mode: string
+}
+
+export interface RecallRanking {
+  source?: string
+  factor?: number
+  reason?: string
+  tasks?: number
+  taskType?: string
+  manualOnly?: boolean
+  [key: string]: unknown
+}
+
+export interface RecallMatch {
+  lexicalScore?: number
+  semanticScore?: number
+  bm25Score?: number
+  stemScore?: number
+  groups?: number[]
+  aliases?: unknown
+  [key: string]: unknown
+}
+
+export interface RecallReview {
+  status?: string | null
+  proposalId?: string | null
+  proposalHash?: string | null
+  evidenceCount?: number
+  verificationTier?: string | null
+  promoted?: boolean
+  mandatory?: boolean
+  packageDigest?: string | null
+  expectedHash?: string | null
+  packageCoverage?: string | null
+}
+
+export interface RecallApplicability {
+  paths?: string[]
+  taskTypes?: string[]
+  os?: string[]
+  stack?: string[]
+  matchedPaths?: string[]
+  [key: string]: unknown
+}
+
+/** The loaded memory/skill seed a recall detail is derived from. */
+export interface RecallSeed {
+  kind?: string
+  id?: string
+  scope?: string
+  tier?: string | null
+  review?: RecallReview | null
+  applicability?: RecallApplicability | null
+  validFrom?: string | null
+  validUntil?: string | null
+  confidence?: number | null
+  conflict?: boolean
+  duplicate?: boolean
+  lifecycleState?: string
+  rawStatus?: string
+  when?: string | null
+  notWhen?: string | null
+  recordedAt?: string | null
+  [key: string]: unknown
+}
+
+/** The candidate hit the recall details describe. */
+export interface RecallHit {
+  version?: string | null
+  knowledgeId?: string
+  match?: RecallMatch | null
+  score?: number
+  confidence?: number | null
+  mandatory?: boolean
+  tier?: string | null
+  text?: string
+  when?: string | null
+  notWhen?: string | null
+  ranking?: RecallRanking | null
+  matchedPaths?: unknown
+  [key: string]: unknown
+}
+
+export interface RecallNotice {
+  code: string
+  severity: 'warning' | 'info'
+  message: string
+}
+
+export function recallContract(mode: string): RecallContractInfo {
   return { name: RECALL_CONTRACT.name, version: RECALL_CONTRACT.version, mode }
 }
 
-function strings(value: any) {
-  return Array.isArray(value) ? value.filter((item: any) => typeof item === 'string').slice() : []
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string').slice() : []
 }
 
-function expiresSoon(validUntil: any, now: any, windowDays: any) {
+function expiresSoon(validUntil: unknown, now: number, windowDays: number): boolean {
   const until = dayOf(validUntil)
   if (!until) return false
   const today = new Date(now).toISOString().slice(0, 10)
@@ -26,13 +118,13 @@ function expiresSoon(validUntil: any, now: any, windowDays: any) {
   return delta >= 0 && delta <= windowDays
 }
 
-function reviewOf(seed: any) {
-  const review = seed.review ?? {}
+function reviewOf(seed: RecallSeed) {
+  const review: RecallReview = seed.review ?? {}
   return {
     status: review.status ?? null,
     proposalId: review.proposalId ?? null,
     proposalHash: review.proposalHash ?? null,
-    evidenceCount: Number.isInteger(review.evidenceCount) ? review.evidenceCount : 0,
+    evidenceCount: typeof review.evidenceCount === 'number' && Number.isInteger(review.evidenceCount) ? review.evidenceCount : 0,
     verificationTier: review.verificationTier ?? null,
     promoted: review.promoted === true,
     mandatory: review.mandatory === true,
@@ -42,12 +134,18 @@ function reviewOf(seed: any) {
   }
 }
 
-export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, policyAction = null }: any) {
+export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, policyAction = null }: {
+  seed: RecallSeed
+  hit: RecallHit
+  now: number
+  expiryWindowDays?: number
+  policyAction?: string | null
+}) {
   const windowDays = normalizeExpiryWindow(expiryWindowDays)
   const version = hit.version ?? null
   const knowledgeId = hit.knowledgeId ?? `${seed.kind}:${seed.id}@${version}`
   const match = hit.match ?? null
-  const channels: any[] = []
+  const channels: string[] = []
   if (hit.mandatory === true) channels.push('mandatory')
   if ((match?.lexicalScore ?? 0) > 0) channels.push('lexical')
   if ((match?.semanticScore ?? 0) > 0) channels.push('semantic')
@@ -68,7 +166,7 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, polic
       ).state
     : projectSkillState({ status: seed.lifecycleState ?? seed.rawStatus ?? 'active' }, { policyAction }).state
 
-  const notices: any[] = []
+  const notices: RecallNotice[] = []
   if (seed.conflict === true) {
     notices.push({ code: 'conflict', severity: 'warning', message: 'Conflicts with another active rule; review with nebis conflicts.' })
   }
@@ -144,3 +242,6 @@ export function buildRecallDetails({ seed, hit, now, expiryWindowDays = 7, polic
     },
   }
 }
+
+/** Additive details attached to a recalled hit or selected item. */
+export type RecallDetails = ReturnType<typeof buildRecallDetails>

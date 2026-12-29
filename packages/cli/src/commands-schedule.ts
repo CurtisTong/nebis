@@ -12,12 +12,29 @@ import { parseSchedule } from './risk.js'
 import { discoverProjectRoot } from './scope.js'
 import { oneLine } from './util.js'
 import { die, loadConfig, out, resolvedScope } from './cli-core.js'
+import type { ResolvedConfig } from './scope.js'
+import type { CliFlags } from './types.js'
+
+interface ScheduleJob {
+  id: string
+  at: string
+  args: string[]
+  purpose: string
+  command?: string
+}
+
+interface ScheduleJobs {
+  daily: ScheduleJob
+  weekly: ScheduleJob
+  audit: ScheduleJob
+  [name: string]: ScheduleJob
+}
 
 /** The three external jobs, in the order a reader should wire them. */
-function scheduleJobs(config: any, scope: any, rollback: any) {
+function scheduleJobs(config: ResolvedConfig, scope: string, rollback: boolean | undefined): ScheduleJobs {
   const daily = String(config.DAILY_BATCH ?? '22:00')
   const weekly = String(config.WEEKLY_REPLAY ?? 'SUN 21:00')
-  const jobs: Record<string, any> = {
+  const jobs: ScheduleJobs = {
     daily: {
       id: 'reflect',
       at: daily,
@@ -39,7 +56,7 @@ function scheduleJobs(config: any, scope: any, rollback: any) {
       purpose: rollback ? 'roll back stale merged items' : 'report stale merged items without rolling back',
     },
   }
-  for (const job of Object.values(jobs as Record<string, any>)) {
+  for (const job of Object.values(jobs)) {
     job.args.push('--scope', scope)
     job.command = `nebis ${job.args.join(' ')}`
   }
@@ -55,11 +72,11 @@ const SCHEDULE_JOB_IDS = ['reflect', 'replay', 'audit']
  * another program that will run it: a value `parseSchedule` cannot read is
  * refused here rather than printed as a line cron silently ignores.
  */
-function cronBlock(jobs: any, directory: any, onlyJob: any) {
+function cronBlock(jobs: ScheduleJobs, directory: string, onlyJob: string | null) {
   // cron 在 shell 解析引号之前处理百分号。
   const quoted = directory.replaceAll("'", "'\\''").replaceAll('%', '\\%')
-  const lines: any[] = []
-  for (const job of Object.values(jobs as Record<string, any>)) {
+  const lines: string[] = []
+  for (const job of Object.values(jobs)) {
     if (onlyJob && job.id !== onlyJob) continue
     const at = parseSchedule(job.at)
     if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
@@ -76,8 +93,9 @@ function cronBlock(jobs: any, directory: any, onlyJob: any) {
  * ProgramArguments starts with `nebis`, which launchd's minimal PATH may not
  * resolve; the XML comment says so instead of burying a unit that never runs.
  */
-function launchdUnit(jobs: any, directory: any, jobId: any) {
-  const job = Object.values(jobs as Record<string, any>).find((entry: any) => entry.id === jobId)
+function launchdUnit(jobs: ScheduleJobs, directory: string, jobId: string | null) {
+  // The caller validates `--job` against the scheduled jobs before emitting.
+  const job = Object.values(jobs).find((entry) => entry.id === jobId)!
   const escaped = directory.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
   const at = parseSchedule(job.at)
   if (!at) die(`cannot emit ${job.id}: ${JSON.stringify(job.at)} is not a schedule time`, 3)
@@ -103,7 +121,7 @@ function launchdUnit(jobs: any, directory: any, jobId: any) {
     '  <key>ProgramArguments</key>',
     '  <array>',
     '    <string>nebis</string>',
-    ...job.args.map((arg: any) => `    <string>${arg}</string>`),
+    ...job.args.map((arg) => `    <string>${arg}</string>`),
     '  </array>',
     '  <key>StartCalendarInterval</key>',
     interval,
@@ -114,7 +132,7 @@ function launchdUnit(jobs: any, directory: any, jobId: any) {
   ].join('\n')
 }
 
-export function cmdSchedule(flags: any, cwd: any) {
+export function cmdSchedule(flags: CliFlags, cwd: string) {
   const scope = resolvedScope(flags, cwd)
   const directory = scope === 'project' ? discoverProjectRoot(cwd) : fs.realpathSync(os.homedir())
   if (/[\u0000-\u001f\u007f]/.test(directory)) die('cannot schedule in a path containing control characters', 2)

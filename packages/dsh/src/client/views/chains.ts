@@ -1,8 +1,92 @@
+import type { ReactElement, ReactNode } from 'react'
 import { TURNS_SHOWN } from '../constants.js'
 import { h } from '../host.js'
 import { fill, formatters, num, reveal, word } from '../store.js'
+import type { ChainState, OnChain, PendingRow, RecentSummary, TeamState, Trace, Translator, WhyState } from '../store.js'
 
+    export interface VerdictProps {
+      row?: PendingRow | null
+      t: Translator
+    }
 
+    export interface WhyProps {
+      why?: WhyState | null
+      t: Translator
+    }
+
+    export interface TeamProps {
+      team?: TeamState | null
+      t: Translator
+      onLoad: () => void
+    }
+
+    export interface DrawerProps {
+      id?: string
+      onClose: () => void
+      className?: string
+      children?: ReactNode
+    }
+
+    export interface FactsSheet {
+      add: (key: string, value: ReactNode) => void
+      list: (items: ReactNode) => ReactElement
+      addAll: (key: string, items: unknown) => void
+      node: () => ReactElement
+    }
+
+    export interface RefButtonProps {
+      refId?: string | null
+      onChain?: OnChain
+      fallback?: ReactNode
+    }
+
+    export interface TracePanelProps {
+      trace: Trace | null
+      error: string | null
+      loading: boolean
+      t: Translator
+      onChain?: OnChain
+    }
+
+    export interface ChainViewProps {
+      trace?: Trace | null
+      t: Translator
+      onChain?: OnChain
+    }
+
+    export interface SkillChainProps {
+      trace: Trace
+      t: Translator
+      onChain?: OnChain
+    }
+
+    export interface SessionChainProps {
+      trace: Trace
+      t: Translator
+      onChain?: OnChain
+    }
+
+    export interface ChainLookupProps {
+      t: Translator
+      value: string
+      onChange: (value: string) => void
+      onSubmit: () => void
+    }
+
+    export interface ChainPanelProps {
+      chain: ChainState
+      t: Translator
+      onClose: () => void
+      onBack: () => void
+      onChain?: OnChain
+      onRetry: () => void
+    }
+
+    export interface RecentProps {
+      recent?: RecentSummary | null
+      t: Translator
+      onChain?: OnChain
+    }
 
     /**
      * The colour a *decision* gets, which is not the colour a "would pass" gets.
@@ -14,14 +98,14 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * rule (red / amber), and everything else — a human's no, a rollback — is
      * neutral, because a person deciding is not a fault.
      */
-    export function decisionTone(bucket: any, tone: any) {
+    export function decisionTone(bucket: string, tone: string | null) {
       if (bucket === 'merged') return 'expected'
       if (bucket === 'rejected' && (tone === 'defect' || tone === 'policy')) return tone
       return 'unknown'
     }
 
     /** The verdict, in the reader's words, with the code beneath it. */
-    export function Verdict(props: any) {
+    export function Verdict(props: VerdictProps) {
       const { row, t } = props
       const veto = row?.veto
       if (veto === null || veto === undefined) {
@@ -53,7 +137,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * kernel writes for one id. Nothing here is computed; an answer the kernel
      * could not give is a sentence, not a guess.
      */
-    export function Why(props: any) {
+    export function Why(props: WhyProps) {
       const { why, t } = props
       if (why === null || why === undefined) return null
       if (why.loading === true) return h('div', { className: 'nb-why' }, h('div', { className: 'nb-note' }, t('trace.loading')))
@@ -70,7 +154,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
             : verdict === 'not-evaluated'
               ? t('why.unjudged')
               : t('why.refused')
-      const rows: any[] = []
+      const rows: Array<[string, string]> = []
       if (typeof value.label === 'string' && value.label !== '') rows.push([t('why.category'), value.label])
       if (typeof value.advice === 'string' && value.advice !== '') rows.push([t('why.advice'), value.advice])
       if (typeof value.error === 'string' && value.error !== '') rows.push([t('why.unjudged'), value.error])
@@ -79,7 +163,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         { className: 'nb-why' },
         h('div', { className: 'nb-why__head' }, t('why.title')),
         h('div', { className: 'nb-note' }, line),
-        rows.map(([key, body]: any) =>
+        rows.map(([key, body]) =>
           h(
             'div',
             { key, className: 'nb-why__row' },
@@ -101,9 +185,9 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * page prints the document's fields, and a document it cannot use is a
      * sentence, not a zero.
      */
-    export function Team(props: any) {
+    export function Team(props: TeamProps) {
       const { team, t, onLoad } = props
-      const control = (label: any) =>
+      const control = (label: ReactNode) =>
         h('button', { type: 'button', className: 'nb-btn nb-btn--chip', onClick: onLoad }, label)
       if (team === null || team === undefined) {
         // Not asked for yet: one line and one control, not an empty panel.
@@ -149,7 +233,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
       const skills = account.skills ?? {}
       const proposals = account.proposals ?? {}
       const neverRead = Array.isArray(skills.neverRead) ? skills.neverRead : []
-      const cards = [
+      const cards: Array<[string, string, string]> = [
         [t('team.records'), formatters.count(records.total), fill(t('team.learnable'), { n: formatters.count(records.learnable) })],
         [t('team.skills'), formatters.count(skills.total), fill(t('team.read'), { n: formatters.count(skills.read), m: formatters.count(neverRead.length) })],
         [
@@ -174,7 +258,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         h(
           'div',
           { className: 'nb-team__cards' },
-          cards.map(([label, value, detail]: any) =>
+          cards.map(([label, value, detail]) =>
             h(
               'div',
               { key: label, className: 'nb-team__card' },
@@ -211,7 +295,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
                 h(
                   'tbody',
                   null,
-                  trend.slice(-8).map((row: any) =>
+                  trend.slice(-8).map((row) =>
                     h(
                       'tr',
                       { key: String(row.week) },
@@ -234,7 +318,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
               h(
                 'div',
                 { className: 'nb-approve__list' },
-                evidence.map((item: any, index: any) =>
+                evidence.map((item, index) =>
                   h(
                     'div',
                     { key: index },
@@ -258,7 +342,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * the control that opened it; and Escape closes it. Those three are what
      * makes a panel that opens below a row usable without a mouse.
      */
-    export function Drawer(props: any) {
+    export function Drawer(props: DrawerProps) {
       const { id, onClose, className, children } = props
       return h(
         'div',
@@ -267,7 +351,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           className: className ? `nb-drawer ${className}` : 'nb-drawer',
           ref: reveal,
           tabIndex: -1,
-          onKeyDown: (event: any) => {
+          onKeyDown: (event) => {
             if (event.key !== 'Escape') return
             event.stopPropagation()
             onClose()
@@ -278,9 +362,9 @@ import { fill, formatters, num, reveal, word } from '../store.js'
     }
 
     /** A key/value sheet: the shape every chain is printed in. */
-    export function facts(t: any) {
-      const rows: any[] = []
-      const add = (key: any, value: any) => {
+    export function facts(t: Translator): FactsSheet {
+      const rows: ReactElement[] = []
+      const add = (key: string, value: ReactNode) => {
         if (value === null || value === undefined || value === '') return
         rows.push(
           h(
@@ -291,33 +375,33 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           ),
         )
       }
-      const list = (items: any) => h('div', { className: 'nb-trace__list' }, items)
+      const list = (items: ReactNode) => h('div', { className: 'nb-trace__list' }, items)
       return {
         add,
         list,
         /** Gaps and warnings, which every kind of chain can carry. */
-        addAll(key: any, items: any) {
-          const lines = (Array.isArray(items) ? items : []).filter((line: any) => typeof line === 'string' && line !== '')
+        addAll(key: string, items: unknown) {
+          const lines = (Array.isArray(items) ? items : []).filter((line: unknown) => typeof line === 'string' && line !== '')
           if (lines.length === 0) return
           // The sentences are the kernel's (English); the label says so once,
           // rather than leaving a Chinese reader to wonder which half is missing.
-          add(key, list([h('div', { key: 'why', className: 'nb-note nb-note--quiet' }, t('kernel.english')), ...lines.map((line: any, index: any) => h('div', { key: index }, `· ${formatters.text(line, 260)}`))]))
+          add(key, list([h('div', { key: 'why', className: 'nb-note nb-note--quiet' }, t('kernel.english')), ...lines.map((line, index) => h('div', { key: index }, `· ${formatters.text(line, 260)}`))]))
         },
         node: () => h('div', { className: 'nb-trace' }, rows),
       }
     }
 
     /** A ref that opens its own chain, when the page has somewhere to open it. */
-    export function RefButton(props: any) {
+    export function RefButton(props: RefButtonProps) {
       // Not `ref`: React keeps that name for itself and would not pass it here.
       const { refId, onChain, fallback } = props
       const text = formatters.text(refId, 48)
       if (typeof onChain !== 'function' || typeof refId !== 'string' || refId === '') return text === '' ? (fallback ?? '—') : text
-      return h('button', { type: 'button', className: 'nb-btn nb-btn--ref', onClick: (event: any) => onChain(refId, event?.currentTarget ?? null) }, text)
+      return h('button', { type: 'button', className: 'nb-btn nb-btn--ref', onClick: (event) => onChain(refId, event?.currentTarget ?? null) }, text)
     }
 
     /** A timestamp short enough to read in a list: `2026-12-09 05:51`. */
-    export function stamp(value: any) {
+    export function stamp(value: unknown) {
       return formatters.text(value, 16).replace('T', ' ')
     }
 
@@ -327,7 +411,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * The evidence rows name sessions, and a session is a chain of its own — so
      * each one is a control when the page has somewhere to open it.
      */
-    export function TracePanel(props: any) {
+    export function TracePanel(props: TracePanelProps): ReactElement | null {
       const { trace, error, loading, t, onChain } = props
       if (loading) return h('div', { className: 'nb-trace' }, h('div', { className: 'nb-note' }, t('trace.loading')))
       if (error !== null) {
@@ -337,7 +421,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
       if (trace.kind !== 'proposal') return h(ChainView, { trace, t, onChain })
       const sheet = facts(t)
       const proposal = trace.proposal ?? {}
-      const overrode = (Array.isArray(proposal.overrode) ? proposal.overrode : []).filter((item: any) => typeof item === 'string' && item !== '')
+      const overrode = (Array.isArray(proposal.overrode) ? proposal.overrode : []).filter((item: unknown) => typeof item === 'string' && item !== '')
       const automatic = overrode.includes('auto-merge')
       sheet.add(t('trace.claim'), formatters.text(proposal.claim, 400))
       sheet.add(
@@ -345,7 +429,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         [
           word(t, `risk.${proposal.risk}`, formatters.text(proposal.risk, 20)),
           proposal.forced === true
-            ? `${t(automatic ? 'trace.autoMerged' : 'trace.forced')}${!automatic && overrode.length > 0 ? ` (${overrode.map((item: any) => formatters.text(item, 60)).join(', ')})` : ''}`
+            ? `${t(automatic ? 'trace.autoMerged' : 'trace.forced')}${!automatic && overrode.length > 0 ? ` (${overrode.map((item) => formatters.text(item, 60)).join(', ')})` : ''}`
             : null,
         ]
           .filter(Boolean)
@@ -357,7 +441,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           word(t, `status.${proposal.status}`, formatters.text(proposal.status, 20)),
           stamp(proposal.appliedAt ?? proposal.rejectedAt ?? proposal.rolledBackAt ?? null),
         ]
-          .filter((part: any) => part !== null && part !== '' && part !== '—')
+          .filter((part) => part !== null && part !== '' && part !== '—')
           .join(' · '),
       )
       // A rejection has a refusal; the sentence beside the code is what a
@@ -374,7 +458,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         sheet.add(
           t('trace.evidence'),
           sheet.list(
-            evidence.map((entry: any, index: any) =>
+            evidence.map((entry, index) =>
               h(
                 'div',
                 { key: index },
@@ -409,7 +493,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         sheet.add(
           t('trace.history'),
           sheet.list(
-            history.map((entry: any, index: any) =>
+            history.map((entry, index) =>
               h(
                 'div',
                 { key: index },
@@ -425,7 +509,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
     }
 
     /** Whichever chain the kernel resolved the ref to. */
-    export function ChainView(props: any) {
+    export function ChainView(props: ChainViewProps): ReactElement | null {
       const { trace, t, onChain } = props
       if (trace === null || trace === undefined) return null
       if (trace.kind === 'proposal') return h(TracePanel, { trace, error: null, loading: false, t, onChain })
@@ -443,7 +527,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * Shadowing is the fact that decides whether the rule is loaded at all, so
      * it is a row of its own rather than a footnote to the live body.
      */
-    export function SkillChain(props: any) {
+    export function SkillChain(props: SkillChainProps) {
       const { trace, t, onChain } = props
       const sheet = facts(t)
       const skill = trace.skill
@@ -473,14 +557,14 @@ import { fill, formatters, num, reveal, word } from '../store.js'
         if (shadowed.length > 0) {
           sheet.add(
             t('skill.shadowed'),
-            sheet.list(shadowed.map((item: any, index: any) => h('div', { key: index }, `${item?.scope ?? '—'}:${item?.hash ?? '—'}`))),
+            sheet.list(shadowed.map((item, index) => h('div', { key: index }, `${item?.scope ?? '—'}:${item?.hash ?? '—'}`))),
           )
         }
         if (versions.length > 0) {
           sheet.add(
             t('skill.versions'),
             sheet.list(
-              versions.map((version: any, index: any) =>
+              versions.map((version, index) =>
                 h(
                   'div',
                   { key: index },
@@ -496,7 +580,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           sheet.add(
             t('skill.proposals'),
             sheet.list(
-              proposals.map((proposal: any, index: any) =>
+              proposals.map((proposal, index) =>
                 h(
                   'div',
                   { key: index },
@@ -521,7 +605,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * the proposals that cite it. This is the only chain that starts at the
      * beginning, and the one to open when the loop looks idle.
      */
-    export function SessionChain(props: any) {
+    export function SessionChain(props: SessionChainProps) {
       const { trace, t, onChain } = props
       const sheet = facts(t)
       const session = trace.session
@@ -538,9 +622,9 @@ import { fill, formatters, num, reveal, word } from '../store.js'
               records.length > shown.length
                 ? h('div', { key: 'earlier' }, fill(t('session.earlier'), { n: formatters.count(records.length - shown.length) }))
                 : null,
-              ...shown.map((row: any, index: any) => {
-                const signals = (Array.isArray(row?.signals) ? row.signals : []).map((signal: any) => {
-                  const refs = (Array.isArray(signal?.refs) ? signal.refs : []).map((ref: any) => formatters.text(ref, 160)).filter(Boolean)
+              ...shown.map((row, index) => {
+                const signals = (Array.isArray(row?.signals) ? row.signals : []).map((signal) => {
+                  const refs = (Array.isArray(signal?.refs) ? signal.refs : []).map((ref) => formatters.text(ref, 160)).filter(Boolean)
                   return `${signal?.type ?? '?'}:${signal?.name ?? '?'}${signal?.count ? ` ×${signal.count}` : ''}${refs.length > 0 ? ` — ${refs.join(' / ')}` : ''}`
                 })
                 return h(
@@ -558,7 +642,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           sheet.add(
             t('session.batches'),
             sheet.list(
-              batches.map((batch: any, index: any) =>
+              batches.map((batch, index) =>
                 h(
                   'div',
                   { key: index },
@@ -579,7 +663,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           sheet.add(
             t('session.proposals'),
             sheet.list(
-              proposals.map((proposal: any, index: any) =>
+              proposals.map((proposal, index) =>
                 h(
                   'div',
                   { key: index },
@@ -597,13 +681,13 @@ import { fill, formatters, num, reveal, word } from '../store.js'
     }
 
     /** The one place a chain can be asked for by name. */
-    export function ChainLookup(props: any) {
+    export function ChainLookup(props: ChainLookupProps) {
       const { t, value, onChange, onSubmit } = props
       return h(
         'form',
         {
           className: 'nb-lookup',
-          onSubmit: (event: any) => {
+          onSubmit: (event) => {
             event.preventDefault()
             onSubmit()
           },
@@ -617,14 +701,14 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           placeholder: t('chain.hint'),
           autoComplete: 'off',
           spellCheck: false,
-          onChange: (event: any) => onChange(event.target.value),
+          onChange: (event) => onChange(event.target.value),
         }),
         h('button', { type: 'submit', className: 'nb-btn nb-btn--solid nb-btn--primary' }, t('chain.open')),
       )
     }
 
     /** The chain that was asked for, with the way back and the way out. */
-    export function ChainPanel(props: any) {
+    export function ChainPanel(props: ChainPanelProps) {
       const { chain, t, onClose, onBack, onChain, onRetry } = props
       const kind = chain.trace?.kind
       const error = chain.errorKey !== null ? t(chain.errorKey) : chain.error
@@ -661,7 +745,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
      * to the proposal I filed"; this is the list that can, and every row opens
      * the chain of the proposal it names.
      */
-    export function Recent(props: any) {
+    export function Recent(props: RecentProps) {
       const { recent, t, onChain } = props
       const rows = Array.isArray(recent?.rows) ? recent.rows : []
       if (rows.length === 0) return null
@@ -688,7 +772,7 @@ import { fill, formatters, num, reveal, word } from '../store.js'
           h(
             'tbody',
             null,
-            rows.map((row: any, index: any) => {
+            rows.map((row, index) => {
               const bucket = String(row?.bucket ?? '')
               // The tone of a *fault* is the kernel's; a person deciding is not one.
               const tone = decisionTone(bucket, typeof row?.tone === 'string' ? row.tone : null)

@@ -17,11 +17,85 @@ import { discoverProjectRoot } from './scope.js'
 import { teamForConfig } from './team.js'
 import { preflightTeamHostExport } from './skill-admission.js'
 import { packageDigestFromFiles } from './skill-package.js'
+import type { PackageFileInput } from './skill-package.js'
+import type { AdapterPack } from './adapters-catalog.js'
+import type { ZipEntryInput } from './zip.js'
+import type { CliFlags } from './types.js'
 
-function packDescriptor(pack: any, cwd: any) {
+interface PackTeamLike {
+  skills?: Array<{ name: string; dir: string; text: string; packageDigest?: string | null; mandatory?: boolean; kind?: string }>
+  revoked?: Array<{ name: string; reason?: string | null; since?: string | null }>
+  blocked?: Array<{ name: string; kind?: string; reason?: string }>
+  manifest?: { id?: string | null; version?: string | null } | null
+  policyHash?: string | null
+}
+
+interface PackManifestFile {
+  name: string
+  kind?: string
+  skill?: string
+  level?: string
+  packageDigest?: string | null
+  zipSha256?: string
+}
+
+interface PackManifestLike {
+  format?: string
+  schema?: number
+  pack?: string
+  scope?: string
+  teamId?: string | null
+  manifestVersion?: string | null
+  policyHash?: string | null
+  files?: PackManifestFile[]
+  [key: string]: unknown
+}
+
+interface RemovedZip {
+  name: string
+  kind: string
+  action: string
+  bytes: number
+  applied: boolean
+}
+
+interface ZipFileEntry {
+  name: string
+  kind: string
+  buffer: Buffer
+  skill?: string
+  level?: string
+  packageDigest?: string | null
+}
+
+interface PackCandidate {
+  name: string
+  dir: string
+  level: string
+  skill: { text: string; packageDigest?: string | null }
+}
+
+interface StaleRemoval {
+  name: string
+  kind: string
+  file: string
+  action: string
+  bytes: number
+  applied: boolean
+}
+
+export interface PackRevocationFinding {
+  pack: string
+  skill: string
+  manifestPath: string
+  zipFile: string
+  warning: string
+}
+
+function packDescriptor(pack: string, cwd: string): AdapterPack | null {
   return allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
-    .map((adapter: any) => adapter.pack)
-    .find((descriptor: any) => descriptor?.id === pack) ?? null
+    .map((adapter) => adapter.pack)
+    .find((descriptor) => descriptor?.id === pack) ?? null
 }
 
 /**
@@ -33,21 +107,21 @@ function packDescriptor(pack: any, cwd: any) {
 const PACK_ID = /^[a-z0-9][a-z0-9._-]{0,63}$/i
 const PACK_FILE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$/
 
-function packSegmentsProblem(segments: any, base: any) {
+function packSegmentsProblem(segments: unknown, base: string): string | null {
   if (!Array.isArray(segments) || segments.length === 0) return 'must be a non-empty array of path segments'
-  for (const segment of segments) {
+  for (const segment of segments as unknown[]) {
     if (typeof segment !== 'string' || segment === '' || segment === '.' || segment === '..' ||
         segment.includes('/') || segment.includes('\\') || segment.includes('\0')) {
       return `contains an unusable path segment: ${JSON.stringify(segment)}`
     }
   }
-  const resolved = path.resolve(base, ...segments)
+  const resolved = path.resolve(base, ...(segments as string[]))
   const relative = path.relative(path.resolve(base), resolved)
   if (relative.startsWith('..') || path.isAbsolute(relative)) return 'resolves outside the builtin directory'
   return null
 }
 
-function packDescriptorProblem(descriptor: any) {
+function packDescriptorProblem(descriptor: AdapterPack): string | null {
   if (typeof descriptor.id !== 'string' || !PACK_ID.test(descriptor.id)) {
     return `pack id ${JSON.stringify(descriptor.id)} is not a single safe path segment`
   }
@@ -70,7 +144,7 @@ function packDescriptorProblem(descriptor: any) {
   return null
 }
 
-function packYamlValue(value: any) {
+function packYamlValue(value: unknown): string {
   const text = String(value ?? '').replace(/\s+/g, ' ').trim()
   return /^[A-Za-z0-9\u4e00-\u9fff][^:#\n]*$/.test(text) ? text : JSON.stringify(text)
 }
@@ -80,13 +154,13 @@ function packYamlValue(value: any) {
  * frontmatter fields while the source skill in the store stays untouched. The
  * host's field list lives in adapter metadata (`adapter.pack.frontmatter`).
  */
-function packSkillText(text: any, name: any, descriptor: any) {
+function packSkillText(text: unknown, name: string, descriptor: AdapterPack): string {
   const match = /^---\r?\n([\s\S]*?)\r?\n---\r?\n/.exec(String(text ?? ''))
   if (!match) return String(text ?? '')
   const body = String(text).slice(match[0].length)
   const lines = match[1].split(/\r?\n/)
-  const hasKey = (key: any) => lines.some((line: any) => line.startsWith(`${key}:`))
-  const description = descriptionOf(text, null) || lines.find((line: any) => line.startsWith('description:'))?.slice('description:'.length).trim() || name
+  const hasKey = (key: string) => lines.some((line) => line.startsWith(`${key}:`))
+  const description = descriptionOf(text, null) || lines.find((line) => line.startsWith('description:'))?.slice('description:'.length).trim() || name
   const fields = Array.isArray(descriptor.frontmatter) ? descriptor.frontmatter : []
   for (const [key, source] of fields) {
     if (hasKey(key)) continue
@@ -103,16 +177,20 @@ function packSkillText(text: any, name: any, descriptor: any) {
   return `---\n${lines.join('\n')}\n---\n${body}`
 }
 
-function collectSkillEntries(skillRoot: any, name: any, { transform = true, descriptor, expectedPackageDigest = null }: any = {}) {
+function collectSkillEntries(
+  skillRoot: string,
+  name: string,
+  { transform = true, descriptor, expectedPackageDigest = null }: { transform?: boolean; descriptor: AdapterPack; expectedPackageDigest?: string | null },
+): ZipEntryInput[] {
   let root = skillRoot
   try {
     if (fs.lstatSync(skillRoot).isSymbolicLink()) root = fs.realpathSync(skillRoot)
   } catch {
     /* the read below reports the missing path */
   }
-  const entries: any[] = []
-  const originalFiles: any[] = []
-  const walk = (dir: any, rel: any) => {
+  const entries: ZipEntryInput[] = []
+  const originalFiles: PackageFileInput[] = []
+  const walk = (dir: string, rel: string): void => {
     const names = fs.readdirSync(dir).sort()
     for (const entryName of names) {
       const full = path.join(dir, entryName)
@@ -134,7 +212,7 @@ function collectSkillEntries(skillRoot: any, name: any, { transform = true, desc
     }
   }
   walk(root, '')
-  if (!entries.some((entry: any) => entry.name === 'SKILL.md')) {
+  if (!entries.some((entry) => entry.name === 'SKILL.md')) {
     throw new Error(`skill ${name} has no SKILL.md`)
   }
   if (expectedPackageDigest) {
@@ -146,13 +224,13 @@ function collectSkillEntries(skillRoot: any, name: any, { transform = true, desc
   return entries
 }
 
-function skillZip(name: any, skillRoot: any, descriptor: any, expectedPackageDigest: any = null) {
+function skillZip(name: string, skillRoot: string, descriptor: AdapterPack, expectedPackageDigest: string | null = null): Buffer {
   // One skill per archive. Verified by a real host importer: a root-level
   // SKILL.md with sibling references/ uploads and installs under its skill dir.
   return createZip(collectSkillEntries(skillRoot, name, { descriptor, expectedPackageDigest }))
 }
 
-function packPathError(target: any, base: any, { checkBase = false }: any = {}) {
+function packPathError(target: string, base: string, { checkBase = false }: { checkBase?: boolean } = {}): string | null {
   const entry = path.resolve(base)
   const destination = path.resolve(target)
   if (checkBase) {
@@ -178,7 +256,7 @@ function packPathError(target: any, base: any, { checkBase = false }: any = {}) 
   return null
 }
 
-function packOutputFileError(file: any) {
+function packOutputFileError(file: string): string | null {
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   if (!stat) return null
   if (stat.isSymbolicLink()) return `refusing symlinked output file: ${file}`
@@ -187,12 +265,12 @@ function packOutputFileError(file: any) {
   return null
 }
 
-function writeBufferAtomic(file: any, buffer: any) {
+function writeBufferAtomic(file: string, buffer: Buffer): void {
   const tmp = `${file}.tmp-${process.pid}-${Math.random().toString(36).slice(2, 8)}`
   try {
     fs.writeFileSync(tmp, buffer, { mode: 0o644 })
     fs.renameSync(tmp, file)
-  } catch (err: any) {
+  } catch (err) {
     try {
       fs.rmSync(tmp, { force: true })
     } catch {
@@ -202,7 +280,7 @@ function writeBufferAtomic(file: any, buffer: any) {
   }
 }
 
-function readPackManifest(outDir: any) {
+function readPackManifest(outDir: string): PackManifestLike | null {
   const manifestPath = path.join(outDir, 'pack-manifest.json')
   if (!fs.existsSync(manifestPath)) return null
   try {
@@ -213,20 +291,20 @@ function readPackManifest(outDir: any) {
   }
 }
 
-function writePackManifestFile(outDir: any, manifest: any) {
+function writePackManifestFile(outDir: string, manifest: unknown): void {
   const manifestPath = path.join(outDir, 'pack-manifest.json')
   const manifestErr = packOutputFileError(manifestPath)
   if (manifestErr) die(manifestErr, 5)
   writeBufferAtomic(manifestPath, Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`, 'utf8'))
 }
 
-export function cmdExportPack(flags: any, cwd: any) {
+export function cmdExportPack(flags: CliFlags, cwd: string) {
   const home = os.homedir()
   const pack = String(flags.pack ?? '').trim()
   const descriptor = pack ? packDescriptor(pack, cwd) : null
   if (!descriptor) {
     const known = allAdapters({ cwd, kernelRoot: KERNEL_ROOT })
-      .map((adapter: any) => adapter.pack?.id)
+      .map((adapter) => adapter.pack?.id)
       .filter(Boolean)
     die(`unknown --pack: ${pack || '(empty)'} (known: ${known.join(', ') || 'none'})`, 2)
   }
@@ -253,19 +331,19 @@ export function cmdExportPack(flags: any, cwd: any) {
 
   const customOut = flags.out !== undefined
   const outDir = customOut
-    ? path.resolve(cwd, flags.out)
+    ? path.resolve(cwd, flags.out as string)
     : path.join(layout(scope, { cwd: base, home }).exports, descriptor.id)
   const safetyBase = customOut ? path.dirname(outDir) : storeRoot
   const dirError = packPathError(outDir, safetyBase, { checkBase: customOut })
   if (dirError) die(dirError, 5)
   const priorManifest = readPackManifest(outDir)
   const priorManifestFiles = Array.isArray(priorManifest?.files)
-    ? priorManifest.files.filter((item: any) => item && typeof item.name === 'string')
+    ? priorManifest.files.filter((item) => item && typeof item.name === 'string')
     : []
 
   const config = loadConfig(base, home)
-  const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'export-pack' } as any)
-  const teamForPack = scope === 'project' ? teamForConfig(config, { cwd: base, home }) : { skills: [], revoked: [], blocked: [] }
+  const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'export-pack' })
+  const teamForPack: PackTeamLike = scope === 'project' ? teamForConfig(config, { cwd: base, home }) : { skills: [], revoked: [], blocked: [] }
   if (preflight.applicable && !preflight.blocking.ok) {
     const refusalNames = [
       ...new Set([...preflight.blocking.deniedSkills, ...preflight.blocking.unknownSkills]),
@@ -273,11 +351,11 @@ export function cmdExportPack(flags: any, cwd: any) {
     const pruneZipNames = [
       ...new Set([
         ...refusalNames,
-        ...((teamForPack.revoked ?? []).map((item: any) => item.name)),
-        ...((teamForPack.blocked ?? []).map((item: any) => item.name)),
+        ...((teamForPack.revoked ?? []).map((item) => item.name)),
+        ...((teamForPack.blocked ?? []).map((item) => item.name)),
       ]),
     ]
-    const removedOnRefusal: any[] = []
+    const removedOnRefusal: RemovedZip[] = []
     if (flags.write && fs.existsSync(outDir)) {
       for (const skillName of pruneZipNames) {
         const staleZip = path.join(outDir, `${skillName}.zip`)
@@ -292,8 +370,8 @@ export function cmdExportPack(flags: any, cwd: any) {
     // and preserve the prior manifest's policy metadata so remaining legacy
     // packs are not misattributed to the refused policy.
     if (flags.write && priorManifest && removedOnRefusal.length > 0) {
-      const removedZipNames = new Set(removedOnRefusal.map((item: any) => item.name))
-      const remaining = priorManifestFiles.filter((item: any) => !removedZipNames.has(item.name))
+      const removedZipNames = new Set(removedOnRefusal.map((item) => item.name))
+      const remaining = priorManifestFiles.filter((item) => !removedZipNames.has(item.name))
       writePackManifestFile(outDir, {
         ...priorManifest,
         pack,
@@ -311,8 +389,8 @@ export function cmdExportPack(flags: any, cwd: any) {
           () => appendLedger(scope, preflight.ledgerRecord, { cwd: base, home }),
           { cwd: base, home },
         )
-      } catch (err: any) {
-        die(err.message, 3)
+      } catch (err) {
+        die((err as Error).message, 3)
       }
     }
     finish(
@@ -340,12 +418,12 @@ export function cmdExportPack(flags: any, cwd: any) {
     return
   }
 
-  const warnings: any[] = []
-  const skipped: any[] = []
-  const zipFiles: any[] = []
+  const warnings: string[] = []
+  const skipped: Array<{ skill: string; reason: string }> = []
+  const zipFiles: ZipFileEntry[] = []
   let memorySummary = { entries: 0, rendered: 0, included: false }
 
-  const addZip = (name: any, kind: any, buffer: any, meta: any = {}) => {
+  const addZip = (name: string, kind: string, buffer: Buffer, meta: { skill?: string; level?: string; packageDigest?: string | null } = {}) => {
     zipFiles.push({ name, kind, buffer, ...meta })
   }
 
@@ -360,10 +438,10 @@ export function cmdExportPack(flags: any, cwd: any) {
     const builtinDir = path.join(KERNEL_ROOT, 'builtin', ...descriptor.builtinSkill.dir)
     try {
       addZip(`${name}.zip`, 'builtin-skill', skillZip(name, builtinDir, descriptor))
-    } catch (err: any) {
-      if (selectedSkill === name) die(`cannot pack ${name}: ${err.message}`, 2)
-      skipped.push({ skill: name, reason: err.message })
-      warnings.push(`${name}: ${err.message}`)
+    } catch (err) {
+      if (selectedSkill === name) die(`cannot pack ${name}: ${(err as Error).message}`, 2)
+      skipped.push({ skill: name, reason: (err as Error).message })
+      warnings.push(`${name}: ${(err as Error).message}`)
     }
   }
 
@@ -398,15 +476,15 @@ export function cmdExportPack(flags: any, cwd: any) {
       const owned = listSkills(scope, { cwd: base, home })
       const team = teamForPack
       const admittedNames = preflight.skillTrust
-        ? new Set(preflight.skillTrust.skills.filter((s: any) => s.admission === 'admitted').map((s: any) => s.skill))
+        ? new Set(preflight.skillTrust.skills.filter((s: { admission?: string }) => s.admission === 'admitted').map((s: { skill?: string }) => s.skill))
         : null
       const admittedTeamSkills = admittedNames
-        ? (team.skills ?? []).filter((skill: any) => admittedNames.has(skill.name))
+        ? (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
         : (team.skills ?? [])
       const mandatoryTeamNames = new Set(
-        admittedTeamSkills.filter((skill: any) => skill.mandatory === true || skill.kind === 'policy').map((skill: any) => skill.name),
+        admittedTeamSkills.filter((skill) => skill.mandatory === true || skill.kind === 'policy').map((skill) => skill.name),
       )
-      const candidates: any[] = []
+      const candidates: PackCandidate[] = []
       const seen = new Set()
       for (const name of owned) {
         if (name === MEMORY_SKILL || name === builtinName || mandatoryTeamNames.has(name)) continue
@@ -421,7 +499,7 @@ export function cmdExportPack(flags: any, cwd: any) {
         candidates.push({ name: skill.name, skill, dir: skill.dir, level: 'team' })
       }
       if (selectedSkill !== null) {
-        const found = candidates.find((candidate: any) => candidate.name === selectedSkill)
+        const found = candidates.find((candidate) => candidate.name === selectedSkill)
         if (!found) die(`skill not found in the ${scope} store: ${selectedSkill}`, 2)
         candidates.splice(0, candidates.length, found)
       }
@@ -452,9 +530,9 @@ export function cmdExportPack(flags: any, cwd: any) {
               packageDigest: candidate.level === 'team' ? (skill.packageDigest ?? null) : null,
             },
           )
-        } catch (err: any) {
-          skipped.push({ skill: name, reason: err.message })
-          warnings.push(`${name}: ${err.message}`)
+        } catch (err) {
+          skipped.push({ skill: name, reason: (err as Error).message })
+          warnings.push(`${name}: ${(err as Error).message}`)
         }
       }
     }
@@ -463,29 +541,29 @@ export function cmdExportPack(flags: any, cwd: any) {
   // The instruction file is not a skill archive, but it belongs beside them so
   // the upload steps travel with the package.
   const planned = [
-    ...zipFiles.map((entry: any) => ({ name: entry.name, kind: entry.kind, buffer: entry.buffer })),
+    ...zipFiles.map((entry) => ({ name: entry.name, kind: entry.kind, buffer: entry.buffer })),
   ]
   const instructionName = descriptor.instruction?.name ?? null
   if (instructionName) {
-    const source = path.join(KERNEL_ROOT, 'builtin', ...(descriptor.instruction.source ?? []))
-    let instruction: any
+    const source = path.join(KERNEL_ROOT, 'builtin', ...(descriptor.instruction?.source ?? []))
+    let instruction: Buffer
     try {
       instruction = fs.readFileSync(source)
-    } catch (err: any) {
-      die(`cannot read pack instruction template ${source}: ${err.message}`, 2)
+    } catch (err) {
+      die(`cannot read pack instruction template ${source}: ${(err as Error).message}`, 2)
     }
     planned.push({ name: instructionName, kind: 'instruction', buffer: instruction })
   }
 
   // Stale/revoked zip cleanup plan when doing a full pack export.
-  const plannedNames = new Set<string>(planned.map((entry: any) => entry.name))
-  const staleRemovals: any[] = []
+  const plannedNames = new Set<string>(planned.map((entry) => entry.name))
+  const staleRemovals: StaleRemoval[] = []
   if (selectedSkill === null && fs.existsSync(outDir)) {
     const priorTracked = new Set<string>()
     for (const item of priorManifestFiles) {
       if (item.name.endsWith('.zip')) priorTracked.add(item.name)
     }
-    for (const r of (teamForPack.revoked ?? []) as any[]) {
+    for (const r of teamForPack.revoked ?? []) {
       if (typeof r?.name === 'string') priorTracked.add(`${r.name}.zip`)
     }
     for (const staleName of priorTracked) {
@@ -506,7 +584,7 @@ export function cmdExportPack(flags: any, cwd: any) {
     warnings.push('host caches may retain previously uploaded zip packs for revoked skills until re-uploaded')
   }
 
-  const generated = planned.map((entry: any) => {
+  const generated = planned.map((entry) => {
     const file = path.join(outDir, entry.name)
     const error = packOutputFileError(file)
     if (error) die(error, 5)
@@ -520,7 +598,7 @@ export function cmdExportPack(flags: any, cwd: any) {
   // already-generated packs can be audited offline by doctor/operators.
   // Full exports rebuild the tracked set; a single-skill export keeps the other
   // still-present entries so it does not truncate the audit view of the pack.
-  const manifestFiles = new Map()
+  const manifestFiles = new Map<string, PackManifestFile>()
   if (selectedSkill !== null) {
     for (const item of priorManifestFiles) {
       if (!item.name.endsWith('.zip')) continue
@@ -558,8 +636,8 @@ export function cmdExportPack(flags: any, cwd: any) {
           () => appendLedger(scope, preflight.ledgerRecord, { cwd: base, home }),
           { cwd: base, home },
         )
-      } catch (err: any) {
-        die(err.message, 3)
+      } catch (err) {
+        die((err as Error).message, 3)
       }
     }
     fs.mkdirSync(outDir, { recursive: true })
@@ -591,7 +669,7 @@ export function cmdExportPack(flags: any, cwd: any) {
     outDir,
     skillTrust: preflight.skillTrust,
     memory: memorySummary,
-    files: allFiles.map((entry: any) => ({
+    files: allFiles.map((entry) => ({
       name: entry.name,
       kind: entry.kind,
       action: entry.action,
@@ -601,16 +679,16 @@ export function cmdExportPack(flags: any, cwd: any) {
     skipped,
     warnings,
   }
-  const changed = generated.filter((entry: any) => entry.action === 'create' || entry.action === 'update')
+  const changed = generated.filter((entry) => entry.action === 'create' || entry.action === 'update')
   const lines = [
     `export --pack ${pack} (${flags.write ? 'files written' : 'dry run — add --write to apply'})`,
     `scope: ${scope}`,
     `outDir: ${outDir}`,
     `memory: ${memorySummary.included ? `included (${memorySummary.rendered}/${memorySummary.entries} entries)` : 'not included'}`,
     '',
-    ...generated.map((entry: any) => `${entry.action.padEnd(10)} ${entry.name}  (${entry.kind}, ${entry.bytes} bytes)`),
-    ...(skipped.length > 0 ? ['', ...skipped.map((entry: any) => `skipped ${entry.skill}: ${entry.reason}`)] : []),
-    ...(warnings.length > 0 ? ['', ...warnings.map((warning: any) => `warning: ${warning}`)] : []),
+    ...generated.map((entry) => `${entry.action.padEnd(10)} ${entry.name}  (${entry.kind}, ${entry.bytes} bytes)`),
+    ...(skipped.length > 0 ? ['', ...skipped.map((entry) => `skipped ${entry.skill}: ${entry.reason}`)] : []),
+    ...(warnings.length > 0 ? ['', ...warnings.map((warning) => `warning: ${warning}`)] : []),
     '',
     changed.length === 0 ? 'nothing to change.' : `${changed.length} file(s) ${flags.write ? 'written' : 'would change'}.`,
   ]
@@ -621,11 +699,11 @@ export function cmdExportPack(flags: any, cwd: any) {
  * Inspect already-generated pack manifests under `<storeRoot>/exports/` for
  * skills that have since been revoked by team policy.
  */
-export function inspectPackManifestRevocations(exportsDir: any, revokedNames: any = []) {
+export function inspectPackManifestRevocations(exportsDir: string, revokedNames: string[] = []): PackRevocationFinding[] {
   const revoked = new Set(Array.isArray(revokedNames) ? revokedNames : [])
   if (revoked.size === 0 || !exportsDir || !fs.existsSync(exportsDir)) return []
-  const findings: any[] = []
-  let entries: any
+  const findings: PackRevocationFinding[] = []
+  let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(exportsDir, { withFileTypes: true })
   } catch {

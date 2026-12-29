@@ -22,9 +22,134 @@ import { DEFAULT_LOCALE, resolveLocale } from './locale.js'
 import { exists, nowIso } from './util.js'
 import { assertDays } from './days.js'
 import { layout } from './store.js'
+import type { CliFlags } from './types.js'
+import type { ResolvedConfig } from './scope.js'
 
 export const EXPLAIN_FORMAT = 'nebis.explain'
 export const EXPLAIN_FORMAT_VERSION = 1
+
+interface ExplainTraceProposal {
+  id: string | null
+  scope: string | null
+  action: string | null
+  target: string | null
+  claim: string
+  risk: string | null
+  status: string | null
+}
+
+interface ExplainTraceRefusal {
+  code: string
+  category: string
+  tone: string
+  advice: string | null
+}
+
+interface ExplainTrace {
+  found: boolean
+  storeScope: string
+  bucket?: string
+  refusal?: ExplainTraceRefusal | null
+  proposal?: ExplainTraceProposal | null
+  gaps?: string[]
+  warnings?: string[]
+}
+
+interface VetoLike {
+  code: string
+  category?: string
+  tone?: string
+  type?: string
+  settles?: boolean
+  detail?: unknown
+}
+
+interface ExplainProposalOptions {
+  cwd: string
+  home: string
+  config: ResolvedConfig
+  trace: ExplainTrace
+  locale?: string
+}
+
+interface ExplainResult {
+  code: string | null
+  category: string | null
+  tone: string | null
+  advice: string | null
+  count: null
+  verdict: string | null
+  veto: VetoLike | null
+  error?: string
+}
+
+interface ExplainReportRow {
+  code: string
+  count?: number
+  lastAt?: unknown
+  example?: unknown
+}
+
+interface ExplainReport {
+  gate: { rejected: { byCode?: ExplainReportRow[] } }
+  days: number
+  warnings: string[]
+}
+
+interface CodePayload {
+  kind: 'code'
+  ref: string
+  storeScope: string
+  locale: string
+  code: string
+  category: string
+  tone: string
+  label: string
+  advice: string | null
+  count: number
+  lastAt: unknown
+  example: unknown
+  days: number
+  proposal: null
+  veto: null
+  verdict: null
+  error: null
+  gaps: string[]
+  warnings: string[]
+}
+
+interface ProposalPayload {
+  kind: 'proposal'
+  ref: string
+  storeScope: string
+  locale: string
+  code: string | null
+  category: string | null
+  tone: string | null
+  label: string | null
+  advice: string | null
+  count: null
+  lastAt: null
+  example: null
+  days: null
+  proposal: {
+    id: string
+    bucket: string | null
+    scope: string | null
+    action: string | null
+    target: string | null
+    claim: string | null
+    risk: string | null
+    status: string | null
+  }
+  veto: VetoLike | null
+  verdict: string | null
+  error: string | null
+  gaps: string[]
+  warnings: string[]
+}
+
+type ExplainPayload = CodePayload | ProposalPayload
 
 /**
  * A code this kernel knows, or null.
@@ -34,7 +159,7 @@ export const EXPLAIN_FORMAT_VERSION = 1
  * gets the usage error. Listing the exceptions by hand was a second table that
  * would have gone stale the moment a code was added.
  */
-export function knownCode(value: any) {
+export function knownCode(value: unknown): string | null {
   if (typeof value !== 'string' || value === '') return null
   if (adviceFor(value) !== null) return value
   return categoryOf(value) === 'unknown' ? null : value
@@ -47,7 +172,7 @@ export function knownCode(value: any) {
  * and `vetoOfProposal` asks `judgeProposal` — the function `proposal accept` itself
  * calls — so this answer cannot be a third opinion.
  */
-export async function explainProposal(scope: any, id: any, { cwd, home, config, trace, locale = DEFAULT_LOCALE }: any) {
+export async function explainProposal(scope: string, id: string, { cwd, home, config, trace, locale = DEFAULT_LOCALE }: ExplainProposalOptions): Promise<ExplainResult> {
   const isPending = trace?.found === true && trace.bucket === 'pending'
   // The proposal may live in the other store: `trace` already resolved which one
   // (`trace.storeScope`). Re-querying the caller's scope found nothing there and
@@ -58,7 +183,7 @@ export async function explainProposal(scope: any, id: any, { cwd, home, config, 
   // reconstruction looked identical and answered differently — it reported
   // `replay-run-missing` for a proposal whose run was right there, because the
   // field the gate reads had been dropped on the way through `trace`.
-  const pending = isPending ? listProposals(storeScope, 'pending', { cwd }).find((row: any) => row?.id === id) ?? null : null
+  const pending = isPending ? listProposals(storeScope, 'pending', { cwd }).find((row) => row?.id === id) ?? null : null
   if (pending === null) {
     // Not pending: the answer is what already happened, not what would happen.
     return {
@@ -71,11 +196,11 @@ export async function explainProposal(scope: any, id: any, { cwd, home, config, 
       veto: null,
     }
   }
-  let veto: any
+  let veto: VetoLike | null
   try {
     const { vetoOfProposal } = await import('./report.js')
-    veto = vetoOfProposal(storeScope, pending, { cwd, config })
-  } catch (err: any) {
+    veto = vetoOfProposal(storeScope, pending, { cwd, config } as Parameters<typeof vetoOfProposal>[2])
+  } catch (err) {
     // The report catches the same throw and records `not-evaluated`; `explain` is
     // where a person goes to find out *why*, so dying with a stack hint here is
     // the one answer it cannot give. This is still an answer: the kernel cannot
@@ -88,7 +213,7 @@ export async function explainProposal(scope: any, id: any, { cwd, home, config, 
       count: null,
       verdict: 'not-evaluated',
       veto: null,
-      error: String(err?.message ?? err).replace(/\s+/g, ' ').trim(),
+      error: String((err as { message?: unknown } | null | undefined)?.message ?? err).replace(/\s+/g, ' ').trim(),
     }
   }
   return {
@@ -102,7 +227,7 @@ export async function explainProposal(scope: any, id: any, { cwd, home, config, 
   }
 }
 
-export async function cmdExplain(flags: any, args: any, cwd: any) {
+export async function cmdExplain(flags: CliFlags, args: string[], cwd: string): Promise<void> {
   const ref = args[0]
   if (typeof ref !== 'string' || ref === '') {
     die('explain needs a refusal code (e.g. below-noise-floor) or a proposal id', 2)
@@ -113,15 +238,15 @@ export async function cmdExplain(flags: any, args: any, cwd: any) {
   const locale = resolveLocale(flags.locale)
 
   const code = knownCode(ref)
-  const warnings: any[] = []
-  let payload: any
+  const warnings: string[] = []
+  let payload: ExplainPayload
   if (code !== null) {
     // A code: what it means, and every time it happened in the window. The count
     // comes from the report rather than from a second scan, so "22 refusals" here
     // is the same 22 the funnel printed.
     const { buildReport } = await import('./report.js')
-    const report: any = buildReport(scope, { cwd, home, days: flags.days, config, locale })
-    const row = (report.gate.rejected.byCode ?? []).find((entry: any) => entry.code === code) ?? null
+    const report: ExplainReport = buildReport(scope, { cwd, home, days: flags.days, config, locale } as Parameters<typeof buildReport>[1])
+    const row = (report.gate.rejected.byCode ?? []).find((entry) => entry.code === code) ?? null
     // The category is the table's answer, not the report row's: a code that has
     // not fired in this window has no row, and defaulting it to `unknown` would
     // answer "no stable name" for a code with a perfectly stable one.
@@ -133,7 +258,7 @@ export async function cmdExplain(flags: any, args: any, cwd: any) {
       locale,
       code,
       category,
-      tone: (REFUSAL_CATEGORIES as any)[category]?.tone ?? 'unknown',
+      tone: REFUSAL_CATEGORIES[category]?.tone ?? 'unknown',
       label: categoryLabel(category, { locale }),
       advice: adviceFor(code, { locale }),
       count: row?.count ?? 0,
@@ -145,10 +270,10 @@ export async function cmdExplain(flags: any, args: any, cwd: any) {
       verdict: null,
       error: null,
       gaps: [],
-      warnings: [...new Set(warnings.concat(report.warnings.map((line: any) => String(line))))],
+      warnings: [...new Set(warnings.concat(report.warnings.map((line) => String(line))))],
     }
   } else {
-    const trace: any = buildTrace(scope, ref, { cwd, home, config, locale })
+    const trace: ExplainTrace = buildTrace(scope, ref, { cwd, home, config, locale } as Parameters<typeof buildTrace>[2])
     if (!trace.found) {
       die(
         `no refusal code and no proposal named ${ref}; try a code from \`nebis report\` ` +
@@ -156,7 +281,7 @@ export async function cmdExplain(flags: any, args: any, cwd: any) {
         2,
       )
     }
-    const explained: any = await explainProposal(scope, ref, { cwd, home, config, trace, locale })
+    const explained = await explainProposal(scope, ref, { cwd, home, config, trace, locale })
     if (explained.error) {
       trace.gaps = [explained.error, ...(trace.gaps ?? [])]
     }

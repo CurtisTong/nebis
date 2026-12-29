@@ -37,7 +37,7 @@ export const DOCKER_RESOURCE_LIMITS = {
   maxUlimit: 65536,
 }
 
-const DOCKER_SIZE_UNITS = {
+const DOCKER_SIZE_UNITS: Record<string, number> = {
   b: 1,
   k: 1024,
   kb: 1024,
@@ -53,17 +53,17 @@ const DOCKER_SIZE_UNITS = {
   tib: 1024 ** 4,
 }
 
-function parseDockerSize(value: any) {
+function parseDockerSize(value: string): number | null {
   const match = /^(\d+(?:\.\d+)?)([a-z]+)?$/i.exec(value)
   if (!match) return null
   const unit = (match[2] ?? 'b').toLowerCase()
-  const multiplier = (DOCKER_SIZE_UNITS as any)[unit]
+  const multiplier = DOCKER_SIZE_UNITS[unit]
   if (multiplier === undefined) return null
   const bytes = Number(match[1]) * multiplier
   return Number.isFinite(bytes) && bytes > 0 ? bytes : null
 }
 
-function dockerResourceArgError(name: any, value: any) {
+function dockerResourceArgError(name: string, value: string): string | null {
   const limits = DOCKER_RESOURCE_LIMITS
   if (name === '--cpus') {
     if (!/^(?:\d+(?:\.\d+)?|\.\d+)$/.test(value)) {
@@ -119,7 +119,7 @@ function dockerResourceArgError(name: any, value: any) {
   return null
 }
 
-function dockerArgValueOf(args: any, name: any) {
+function dockerArgValueOf(args: readonly string[], name: string): string | undefined {
   for (let index = 0; index < args.length; index += 1) {
     const raw = args[index]
     if (raw === name) return args[index + 1]
@@ -129,7 +129,7 @@ function dockerArgValueOf(args: any, name: any) {
 }
 
 /** Return an error message if `args` is not a valid allowlisted docker args list, or null. */
-export function dockerExtraArgError(args: any) {
+export function dockerExtraArgError(args: unknown): string | null {
   if (!Array.isArray(args) || args.length > 16) {
     return 'task.executor.args must be an array of at most 16 strings'
   }
@@ -138,8 +138,9 @@ export function dockerExtraArgError(args: any) {
       return `task.executor.args has an unusable entry: ${JSON.stringify(arg)}`
     }
   }
-  for (let index = 0; index < args.length; index += 1) {
-    const raw = args[index]
+  const list = args as string[]
+  for (let index = 0; index < list.length; index += 1) {
+    const raw = list[index]
     const equals = raw.indexOf('=')
     const name = equals > 0 ? raw.slice(0, equals) : raw
     const kind = DOCKER_EXTRA_ARGS.get(name)
@@ -152,15 +153,16 @@ export function dockerExtraArgError(args: any) {
       }
       continue
     }
-    let value: any
+    let value: string
     if (equals > 0) {
       if (equals === raw.length - 1) return `task.executor.args needs a value for ${name}`
       value = raw.slice(equals + 1)
     } else {
-      value = args[index + 1]
-      if (value === undefined || value === '' || value.startsWith('-')) {
+      const next = list[index + 1]
+      if (next === undefined || next === '' || next.startsWith('-')) {
         return `task.executor.args needs a value for ${name}`
       }
+      value = next
       index += 1
     }
     if (kind === 'bounded') {
@@ -168,8 +170,8 @@ export function dockerExtraArgError(args: any) {
       if (valueErr) return `task.executor.args ${valueErr}`
     }
   }
-  const memory = dockerArgValueOf(args, '--memory')
-  const swap = dockerArgValueOf(args, '--memory-swap')
+  const memory = dockerArgValueOf(list, '--memory')
+  const swap = dockerArgValueOf(list, '--memory-swap')
   if (memory !== undefined && swap !== undefined) {
     const memoryBytes = parseDockerSize(memory)
     const swapBytes = parseDockerSize(swap)
@@ -190,29 +192,32 @@ export function dockerExtraArgError(args: any) {
  * the old card could set `network: host` and the run did not record it, so they
  * are not isolated until re-run with a current kernel.
  */
-export function isolatedExecutor(executor: any) {
-  if (executor?.type !== 'docker') return false
-  if (executor.network !== 'none') return false
-  if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) return false
-  if (!['ro', 'snapshot'].includes(executor.mount)) return false
+export function isolatedExecutor(executor: unknown): boolean {
+  const record = executor as { type?: unknown; network?: unknown; args?: unknown; mount?: unknown } | null | undefined
+  if (record?.type !== 'docker') return false
+  if (record.network !== 'none') return false
+  if (!Array.isArray(record.args) || dockerExtraArgError(record.args)) return false
+  if (typeof record.mount !== 'string' || !['ro', 'snapshot'].includes(record.mount)) return false
   return true
 }
 
-export function digestPinned(executor: any) {
-  return executor?.type === 'docker' &&
-    typeof executor.image === 'string' && /@sha256:[a-f0-9]{64}$/i.test(executor.image)
+export function digestPinned(executor: unknown): boolean {
+  const record = executor as { type?: unknown; image?: unknown } | null | undefined
+  return record?.type === 'docker' &&
+    typeof record.image === 'string' && /@sha256:[a-f0-9]{64}$/i.test(record.image)
 }
 
-export function isolationLabel(executor: any) {
+export function isolationLabel(executor: unknown): string {
   if (!executor) return 'executor=unrecorded'
-  if (executor.type !== 'docker') return `executor=${executor.type ?? 'unrecorded'}`
-  if (executor.network !== 'none') {
-    return `executor=docker, network=${executor.network ?? 'unrecorded'}`
+  const record = executor as { type?: unknown; network?: unknown; args?: unknown; mount?: unknown }
+  if (record.type !== 'docker') return `executor=${record.type ?? 'unrecorded'}`
+  if (record.network !== 'none') {
+    return `executor=docker, network=${record.network ?? 'unrecorded'}`
   }
-  if (!Array.isArray(executor.args)) return 'executor=docker, args=unrecorded'
-  if (dockerExtraArgError(executor.args)) return 'executor=docker, args=unsafe'
-  if (!['ro', 'snapshot'].includes(executor.mount)) {
-    return `executor=docker, mount=${executor.mount ?? 'unrecorded'}`
+  if (!Array.isArray(record.args)) return 'executor=docker, args=unrecorded'
+  if (dockerExtraArgError(record.args)) return 'executor=docker, args=unsafe'
+  if (typeof record.mount !== 'string' || !['ro', 'snapshot'].includes(record.mount)) {
+    return `executor=docker, mount=${record.mount ?? 'unrecorded'}`
   }
   return 'executor=docker'
 }
@@ -221,22 +226,30 @@ export function isolationLabel(executor: any) {
  * Classify a recorded executor's isolation evidence level from its raw fields.
  * Gates must always derive this from `executor` rather than trusting a stored label.
  */
-export function evaluateReplayIsolation(executor: any, config: any = {}) {
+export interface ReplayIsolationResult {
+  level: 'invalid' | 'local' | 'container' | 'isolated'
+  isolated: boolean
+  digestPinned: boolean
+  reasons: string[]
+}
+
+export function evaluateReplayIsolation(executor: unknown, config: Record<string, unknown> = {}): ReplayIsolationResult {
   if (!executor || typeof executor !== 'object') {
     return { level: 'invalid', isolated: false, digestPinned: false, reasons: ['executor-unrecorded'] }
   }
-  if (executor.type === 'local') {
+  const record = executor as { type?: unknown; network?: unknown; args?: unknown; mount?: unknown }
+  if (record.type === 'local') {
     const reasons = config.REPLAY_REQUIRE_ISOLATION === true ? ['replay-not-isolated'] : []
     return { level: 'local', isolated: false, digestPinned: false, reasons }
   }
-  if (executor.type !== 'docker') {
-    return { level: 'invalid', isolated: false, digestPinned: false, reasons: [`unknown-executor(${executor.type})`] }
+  if (record.type !== 'docker') {
+    return { level: 'invalid', isolated: false, digestPinned: false, reasons: [`unknown-executor(${record.type})`] }
   }
-  const reasons: any[] = []
-  if (executor.network !== 'none') reasons.push(`network=${executor.network ?? 'unrecorded'}`)
-  if (!Array.isArray(executor.args) || dockerExtraArgError(executor.args)) reasons.push('args-unsafe')
-  if (!['ro', 'snapshot'].includes(executor.mount)) reasons.push(`mount=${executor.mount ?? 'unrecorded'}`)
-  const pinned = digestPinned(executor)
+  const reasons: string[] = []
+  if (record.network !== 'none') reasons.push(`network=${record.network ?? 'unrecorded'}`)
+  if (!Array.isArray(record.args) || dockerExtraArgError(record.args)) reasons.push('args-unsafe')
+  if (typeof record.mount !== 'string' || !['ro', 'snapshot'].includes(record.mount)) reasons.push(`mount=${record.mount ?? 'unrecorded'}`)
+  const pinned = digestPinned(record)
   if (config.REPLAY_REQUIRE_IMAGE_DIGEST === true && !pinned) reasons.push('image-digest-required')
   const strong = reasons.length === 0
   return {

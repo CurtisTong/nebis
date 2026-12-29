@@ -17,12 +17,81 @@ import { bodyHashOf, localPathIn } from './publish.js'
 import { evaluateMandatoryBudget } from './recall.js'
 import { findSecrets } from './secrets.js'
 import { diagnoseTeamSkills, reportBlocking } from './skill-trust.js'
-import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash, verifyTeamNodeSignature } from './team.js'
+import {
+  loadTeamNode,
+  readManifest,
+  readTeamSkills,
+  teamPolicyHash,
+  verifyTeamNodeSignature,
+  type TeamManifestData,
+  type TeamProblem,
+  type TeamSkill,
+} from './team.js'
+import type { CliFlags } from './types.js'
 import { oneLine } from './util.js'
 
 const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
 
-function isDirectory(value: any) {
+/** One validation finding, named by code, file and human detail. */
+export interface TeamValidationProblem {
+  code: string
+  file: string
+  detail: string
+}
+
+export interface ValidateTeamRepoInput {
+  dir?: string | null
+  trustedPolicyHash?: string | null
+  changed?: string[] | null
+  cwd?: string
+}
+
+export interface ValidateTeamPayload {
+  ok: boolean
+  dir: string
+  policyHash: string | null
+  trustedPolicyHash: string | null
+  checked: { pages: number; skills: number }
+  errors: TeamValidationProblem[]
+  warnings: TeamValidationProblem[]
+  skillTrust: unknown
+}
+
+export interface ValidateTeamResult {
+  ok: boolean
+  payload: ValidateTeamPayload
+}
+
+interface IndexedPage {
+  slug: string
+  meta: Record<string, unknown>
+  rel: string
+}
+
+interface ValidatePageInput {
+  page: IndexedPage
+  dir: string
+  assetsDir: string
+  manifest: TeamManifestData
+  currentPolicyHash: string
+  scoped: boolean
+  fullText: string
+}
+
+interface WalkedAssets {
+  pages: string[]
+  symlinks: string[]
+}
+
+interface SafeAssetTarget {
+  ok: boolean
+  full?: string
+  reason?: string
+  missing?: boolean
+  symlink?: boolean
+}
+
+function isDirectory(value: string): boolean {
   try {
     return fs.statSync(value).isDirectory()
   } catch {
@@ -30,7 +99,7 @@ function isDirectory(value: any) {
   }
 }
 
-function isFile(value: any) {
+function isFile(value: string): boolean {
   try {
     return fs.statSync(value).isFile()
   } catch {
@@ -38,15 +107,15 @@ function isFile(value: any) {
   }
 }
 
-function plainObject(value: any) {
+function plainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function expandHome(value: any, home: any = os.homedir()) {
+function expandHome(value: string, home: string = os.homedir()): string {
   return value.startsWith('~/') ? path.join(home, value.slice(2)) : value
 }
 
-function teamDirFromFlags(flags: any, cwd: any, env: any, home: any = os.homedir()) {
+function teamDirFromFlags(flags: CliFlags, cwd: string, env: NodeJS.ProcessEnv, home: string = os.homedir()): string {
   const raw =
     typeof flags.dir === 'string' && flags.dir.trim() !== ''
       ? flags.dir
@@ -56,24 +125,24 @@ function teamDirFromFlags(flags: any, cwd: any, env: any, home: any = os.homedir
   return path.resolve(cwd, expandHome(raw, home))
 }
 
-function relFile(root: any, file: any) {
+function relFile(root: string, file: string): string {
   if (typeof file !== 'string' || file === '') return file
   const rel = path.relative(root, file)
   return rel === '' || rel.startsWith('..') || path.isAbsolute(rel) ? file : rel.split(path.sep).join('/')
 }
 
-function err(code: any, file: any, detail: any) {
+function err(code: string, file: string, detail: string): TeamValidationProblem {
   return { code, file, detail }
 }
 
-function normalizeRel(value: any) {
+function normalizeRel(value: unknown): string {
   return String(value ?? '').replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/')
 }
 
-function parseFrontmatter(text: any) {
+function parseFrontmatter(text: unknown): { meta: Record<string, string>; body: string } | null {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
   if (!match) return null
-  const meta: any = {}
+  const meta: Record<string, string> = {}
   for (const line of match[1].split(/\r?\n/)) {
     const pair = /^([A-Za-z0-9_]+):\s*(.*)$/.exec(line)
     if (!pair) continue
@@ -95,7 +164,7 @@ function parseFrontmatter(text: any) {
 }
 
 /** Extract the knowledge body `renderBody` wrapped, for body hash recomputation. */
-export function extractKnowledgeText(pageText: any, kind: any) {
+export function extractKnowledgeText(pageText: unknown, kind: unknown): string | null {
   const parsed = parseFrontmatter(pageText)
   if (!parsed) return null
   let body = parsed.body.replace(/^\r?\n+/, '')
@@ -106,14 +175,14 @@ export function extractKnowledgeText(pageText: any, kind: any) {
   const lines = body.split(/\r?\n/)
   if (lines[0]?.startsWith('# ')) lines.shift()
   if (kind === 'skill') {
-    const heading = lines.findIndex((line: any) => line.trim() === '## Skill body')
+    const heading = lines.findIndex((line) => line.trim() === '## Skill body')
     if (heading < 0) return null
     let index = heading + 1
     while (index < lines.length && lines[index].trim() === '') index += 1
     const fenceMatch = /^(`{3,})markdown$/.exec(lines[index] ?? '')
     if (!fenceMatch) return null
     const fence = fenceMatch[1]
-    const content: any[] = []
+    const content: string[] = []
     for (index += 1; index < lines.length; index += 1) {
       if (lines[index] === fence) return content.join('\n')
       content.push(lines[index])
@@ -124,16 +193,16 @@ export function extractKnowledgeText(pageText: any, kind: any) {
   return lines.join('\n')
 }
 
-function safeAssetTarget(assetsDir: any, rel: any) {
+function safeAssetTarget(assetsDir: string, rel: string): SafeAssetTarget {
   if (!rel || rel.includes('\0') || path.posix.isAbsolute(rel)) return { ok: false, reason: 'escapes assets/' }
   const parts = rel.split('/')
-  if (parts.some((part: any) => part === '' || part === '.' || part === '..')) {
+  if (parts.some((part) => part === '' || part === '.' || part === '..')) {
     return { ok: false, reason: 'escapes assets/' }
   }
   let current = assetsDir
   for (let index = 0; index < parts.length; index += 1) {
     current = path.join(current, parts[index])
-    let stat: any
+    let stat: fs.Stats
     try {
       stat = fs.lstatSync(current)
     } catch {
@@ -150,7 +219,11 @@ function safeAssetTarget(assetsDir: any, rel: any) {
   return { ok: true, full }
 }
 
-function walkAssetMarkdown(assetsDir: any, current: any = assetsDir, found: any = { pages: [], symlinks: [] }) {
+function walkAssetMarkdown(
+  assetsDir: string,
+  current: string = assetsDir,
+  found: WalkedAssets = { pages: [], symlinks: [] },
+): WalkedAssets {
   if (!isDirectory(current)) return found
   for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
     const full = path.join(current, entry.name)
@@ -169,28 +242,36 @@ function walkAssetMarkdown(assetsDir: any, current: any = assetsDir, found: any 
   return found
 }
 
-const FIELD_RULES: Array<[string, (value: any) => boolean]> = [
-  ['title', (value: any) => typeof value === 'string' && value.trim() !== ''],
-  ['type', (value: any) => typeof value === 'string' && value.trim() !== ''],
-  ['project', (value: any) => typeof value === 'string' && value.trim() !== ''],
-  ['nebis_proposal', (value: any) => /^p-\d{8}-\d{3}$/.test(value)],
-  ['nebis_hash', (value: any) => /^[a-f0-9]{12}$/.test(value)],
-  ['nebis_kind', (value: any) => value === 'memory' || value === 'skill'],
-  ['nebis_project', (value: any) => /^[a-f0-9]{12}$/.test(value)],
-  ['nebis_policy_hash', (value: any) => /^[a-f0-9]{64}$/.test(value)],
-  ['nebis_auto_merged', (value: any) => value === 'true' || value === 'false'],
-  ['source', (value: any) => value === 'nebis'],
+const FIELD_RULES: Array<[string, (value: string) => boolean]> = [
+  ['title', (value: string) => typeof value === 'string' && value.trim() !== ''],
+  ['type', (value: string) => typeof value === 'string' && value.trim() !== ''],
+  ['project', (value: string) => typeof value === 'string' && value.trim() !== ''],
+  ['nebis_proposal', (value: string) => /^p-\d{8}-\d{3}$/.test(value)],
+  ['nebis_hash', (value: string) => /^[a-f0-9]{12}$/.test(value)],
+  ['nebis_kind', (value: string) => value === 'memory' || value === 'skill'],
+  ['nebis_project', (value: string) => /^[a-f0-9]{12}$/.test(value)],
+  ['nebis_policy_hash', (value: string) => /^[a-f0-9]{64}$/.test(value)],
+  ['nebis_auto_merged', (value: string) => value === 'true' || value === 'false'],
+  ['source', (value: string) => value === 'nebis'],
 ]
 
-function validatePage({ page, dir, assetsDir, manifest, currentPolicyHash, scoped, fullText }: any) {
-  const errors: any[] = []
+function validatePage({
+  page,
+  dir,
+  assetsDir,
+  manifest,
+  currentPolicyHash,
+  scoped,
+  fullText,
+}: ValidatePageInput): TeamValidationProblem[] {
+  const errors: TeamValidationProblem[] = []
   const file = `assets/${page.rel}`
   const parsed = parseFrontmatter(fullText)
   if (!parsed) {
     errors.push(err('frontmatter-missing', file, 'the asset page has no YAML frontmatter'))
     return errors
   }
-  const meta: any = parsed.meta
+  const meta: Record<string, string> = parsed.meta
   for (const [key, valid] of FIELD_RULES) {
     if (!(key in meta) || meta[key] === '') {
       errors.push(err('frontmatter-field-missing', file, `frontmatter is missing required field "${key}"`))
@@ -263,12 +344,17 @@ function validatePage({ page, dir, assetsDir, manifest, currentPolicyHash, scope
   return errors
 }
 
-export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null, cwd = process.cwd() }: any = {}) {
+export function validateTeamRepo({
+  dir,
+  trustedPolicyHash = null,
+  changed = null,
+  cwd = process.cwd(),
+}: ValidateTeamRepoInput = {}): ValidateTeamResult {
   const root = path.resolve(cwd, dir ?? '.')
-  const errors: any[] = []
+  const errors: TeamValidationProblem[] = []
   const hasTrusted = trustedPolicyHash !== null && trustedPolicyHash !== undefined
   const rawTrusted = hasTrusted ? String(trustedPolicyHash).trim() : null
-  let normalizedTrusted = null
+  let normalizedTrusted: string | null = null
   if (hasTrusted) {
     if (!/^[a-f0-9]{64}$/.test(rawTrusted!)) {
       errors.push(
@@ -314,7 +400,7 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
     }
   }
   let effectivePolicy = manifest.policy
-  let inheritedProblems: any[] = []
+  let inheritedProblems: TeamProblem[] = []
   if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
     const node = loadTeamNode(root)
     if (!node.usable) {
@@ -344,10 +430,10 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   const assetsDir = path.join(root, 'assets')
   const changedSet =
     Array.isArray(changed) && changed !== null
-      ? new Set(changed.map((entry: any) => normalizeRel(String(entry).trim())).filter(Boolean))
+      ? new Set(changed.map((entry) => normalizeRel(String(entry).trim())).filter(Boolean))
       : null
-  const indexed: any[] = []
-  const registered = new Set()
+  const indexed: IndexedPage[] = []
+  const registered = new Set<string>()
   const indexFile = path.join(assetsDir, 'index.json')
   if (fs.existsSync(assetsDir) && fs.lstatSync(assetsDir).isSymbolicLink()) {
     errors.push(err('index-symlink', 'assets', 'the assets directory may not be a symbolic link'))
@@ -356,17 +442,17 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   } else if (!isFile(indexFile)) {
     errors.push(err('index-missing', 'assets/index.json', 'the team repository has no assets/index.json'))
   } else {
-    let parsed = null
+    let parsed: unknown = null
     try {
       parsed = JSON.parse(fs.readFileSync(indexFile, 'utf8'))
-    } catch (readErr: any) {
-      errors.push(err('index-invalid', 'assets/index.json', `assets/index.json is not valid JSON (${readErr.message})`))
+    } catch (readErr) {
+      errors.push(err('index-invalid', 'assets/index.json', `assets/index.json is not valid JSON (${(readErr as Error).message})`))
     }
     if (parsed !== null) {
       if (!plainObject(parsed) || !plainObject(parsed.pages)) {
         errors.push(err('index-invalid', 'assets/index.json', 'assets/index.json must contain a "pages" object'))
       } else {
-        for (const [slug, meta] of Object.entries(parsed.pages) as Array<[string, any]>) {
+        for (const [slug, meta] of Object.entries(parsed.pages)) {
           if (!plainObject(meta) || typeof meta.file !== 'string' || meta.file.trim() === '') {
             errors.push(err('index-entry-invalid', 'assets/index.json', `page "${oneLine(slug)}" has no valid file entry`))
             continue
@@ -408,11 +494,12 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
   for (const page of indexed) {
     checkedPages += 1
     const file = `assets/${page.rel}`
-    let text: any
+    let text: string
     try {
       text = fs.readFileSync(path.join(assetsDir, ...page.rel.split('/')), 'utf8')
-    } catch (readErr: any) {
-      errors.push(err('index-target-missing', file, `the indexed asset page could not be read (${readErr.code ?? readErr.message})`))
+    } catch (readErr) {
+      const error = readErr as NodeJS.ErrnoException
+      errors.push(err('index-target-missing', file, `the indexed asset page could not be read (${error.code ?? error.message})`))
       continue
     }
     const scoped = changedSet === null || changedSet.has(file) || changedSet.has(page.rel)
@@ -429,15 +516,16 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
     )
   }
 
-  const skillProblems: any[] = []
-  const skillSourceProblems: any[] = [...inheritedProblems]
-  let loadedTeamSkills: any[] = []
+  const skillProblems: TeamProblem[] = []
+  const skillSourceProblems: TeamProblem[] = [...inheritedProblems]
+  let loadedTeamSkills: TeamSkill[] = []
   const skillsDir = path.join(root, 'skills')
   if (isDirectory(skillsDir)) {
     try {
       loadedTeamSkills = readTeamSkills(root, skillProblems, manifest.governed ?? {}, effectivePolicy)
-    } catch (skillErr: any) {
-      const detail = `the skills directory could not be validated (${skillErr.code ?? skillErr.message})`
+    } catch (skillErr) {
+      const error = skillErr as NodeJS.ErrnoException
+      const detail = `the skills directory could not be validated (${error.code ?? error.message})`
       errors.push(err('skill-unreadable', 'skills', detail))
       skillSourceProblems.push({ kind: 'skill-unreadable', file: skillsDir, detail })
     }
@@ -458,9 +546,9 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
         : 'not-required',
       problem: sigProblem,
     },
-  } as any)
+  })
   const blocking = reportBlocking(skillTrust)
-  const warnings = [...blocking.warnings]
+  const warnings: TeamValidationProblem[] = [...blocking.warnings]
   for (const skill of skillTrust.skills) {
     for (const reason of skill.reasons ?? []) {
       if (reason.code === 'skill-revoked') continue
@@ -473,8 +561,8 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
     }
   }
   const activeMandatory = loadedTeamSkills
-    .filter((skill: any) => skill.mandatory === true && skill.status !== 'deprecated')
-    .map((skill: any) => {
+    .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+    .map((skill) => {
       const line = JSON.stringify({
         scope: 'team',
         kind: tierOf(skill.text ?? '') ?? 'skill',
@@ -525,7 +613,7 @@ export function validateTeamRepo({ dir, trustedPolicyHash = null, changed = null
 
 const TEAM_FLAGS = new Set(['dir', 'json', 'locale', 'scope', 'trusted-policy-hash', 'changed', 'help', 'version'])
 
-export function cmdRemoteTeam(flags: any, args: any, cwd: any, env: any = process.env) {
+export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
   for (const [key, value] of Object.entries(flags)) {
     if (!TEAM_FLAGS.has(key) && value !== undefined && value !== false) {
       die(`--${key} is not for remote team`, 2)
@@ -541,13 +629,13 @@ export function cmdRemoteTeam(flags: any, args: any, cwd: any, env: any = proces
     if (!isDirectory(dir)) die(`team repository directory does not exist: ${dir}`, 1)
     const { manifest, problems } = readManifest(dir)
     if (manifest === null) {
-      die(`invalid team manifest: ${problems.map((item: any) => oneLine(item.detail)).join('; ')}`, 1)
+      die(`invalid team manifest: ${problems.map((item) => oneLine(item.detail)).join('; ')}`, 1)
     }
     let effectivePolicy = manifest.policy
     if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
       const node = loadTeamNode(dir)
       if (!node.usable) {
-        die(`invalid inherited team policy: ${node.problems.map((item: any) => oneLine(item.detail)).join('; ')}`, 1)
+        die(`invalid inherited team policy: ${node.problems.map((item) => oneLine(item.detail)).join('; ')}`, 1)
       }
       if (node.effectivePolicy) effectivePolicy = node.effectivePolicy
     }
@@ -565,8 +653,8 @@ export function cmdRemoteTeam(flags: any, args: any, cwd: any, env: any = proces
       changedRaw === undefined
         ? null
         : (Array.isArray(changedRaw) ? changedRaw : [changedRaw])
-            .flatMap((value: any) => String(value).split(','))
-            .map((value: any) => value.trim())
+            .flatMap((value) => String(value).split(','))
+            .map((value) => value.trim())
             .filter(Boolean)
     const result = validateTeamRepo({ dir, trustedPolicyHash: trusted, changed })
     const { payload } = result
@@ -575,14 +663,14 @@ export function cmdRemoteTeam(flags: any, args: any, cwd: any, env: any = proces
       : [
           `team repository invalid: ${payload.dir} (${payload.errors.length} error(s))`,
           ...payload.errors.map(
-            (item: any) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
+            (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
           ),
         ]
     if ((payload.warnings ?? []).length > 0) {
       lines.push(
         `warnings: ${payload.warnings.length} (heuristic static findings; default warn unless team policy sets policy.skills.staticFindings: block)`,
         ...payload.warnings.map(
-          (item: any) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
+          (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
         ),
       )
     }

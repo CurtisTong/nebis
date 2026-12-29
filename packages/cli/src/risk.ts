@@ -17,6 +17,23 @@ import { DEFAULTS, resolveSkillVerification, validateBudget } from './risk-confi
 import { digestPinned, isolatedExecutor } from './risk-executor.js'
 import { RISK_TABLE, RiskError, ambiguousApprovalClaim, normalizeRiskText, secondControlLayer, touchesProtected } from './risk-gates.js'
 import { formatSecretFindings, scanProposalSecrets } from './secrets.js'
+import type {
+  ObservedQueueRecord,
+  RiskEvidenceEntry,
+  RiskProposalLike,
+  RiskReplayMeta,
+  RiskReplaySelection,
+  RiskUsageContext,
+} from './types.js'
+
+export type {
+  ObservedQueueRecord,
+  RiskEvidenceEntry,
+  RiskProposalLike,
+  RiskReplayMeta,
+  RiskReplaySelection,
+  RiskUsageContext,
+} from './types.js'
 
 export {
   DEFAULTS,
@@ -69,77 +86,11 @@ const RULE_BYPASS_PATTERNS = [
   /按(已)?(通过|批准|审批)处理/,
 ]
 
-export interface RiskEvidenceEntry {
-  session?: string
-  step?: number
-  signal?: string
-  observationId?: string
-  [key: string]: unknown
-}
-
-export interface RiskReplaySelection {
-  unreadable?: number
-  attempt?: number
-  total?: number
-  copies?: readonly unknown[]
-}
-
-export interface RiskReplayMeta {
-  verdict?: string
-  stale?: boolean
-  verifiable?: boolean
-  candidateVerified?: boolean
-  taskChanged?: boolean
-  contractChanged?: boolean
-  contractReason?: string
-  executor?: Record<string, unknown>
-  executorType?: string
-  selection?: RiskReplaySelection
-}
-
-export interface RiskProposalLike {
-  scope?: string
-  action?: string
-  target?: string
-  claim?: string
-  when?: string | null
-  notWhen?: string | null
-  aliases?: readonly unknown[] | null
-  confidence?: string
-  verification?: string
-  repeatRejected?: number
-  shadows?: { scope?: string; mandatory?: boolean } | null
-  revives?: ReadonlyArray<{ status?: string }> | null
-  duplicates?: readonly unknown[] | null
-  replay?: RiskReplayMeta | null
-  evidence?: readonly RiskEvidenceEntry[]
-  patch?: { before?: unknown; after?: unknown } | null
-  beforeAfter?: { before?: unknown; after?: unknown } | null
-  [key: string]: unknown
-}
-
-export interface ObservedQueueRecord {
-  session?: string
-  signals?: readonly string[]
-  source?: string
-  correctionCategories?: Record<string, unknown> | null
-  [key: string]: unknown
-}
-
-export interface RiskUsageContext {
-  observedSessions?: readonly unknown[]
-  observedSignals?: Record<string, unknown>
-  observedSources?: Record<string, Record<string, unknown>>
-  observedCategories?: Record<string, Record<string, Record<string, unknown>>>
-  observedRecords?: Record<string, ObservedQueueRecord>
-  [key: string]: unknown
-}
-
 export interface RiskClassification {
   risk: string
   escalate: string[]
   confidenceAssessment: {
-    declared: string
+    declared: string | null
     derived: string
     overclaimed: boolean
   }

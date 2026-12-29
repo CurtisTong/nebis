@@ -9,15 +9,22 @@ import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters } from './adapters.js'
 import { DEFAULTS, resolveSkillVerification } from './risk-config.js'
 import { digestPinned, isolatedExecutor, isolationLabel } from './risk-executor.js'
 import { isBaselineUnscored, runBlocker } from './risk-evidence.js'
+import type { ReplayRunRecord } from './replay-contract.js'
+import type { RiskProposalLike } from './types.js'
 
 const DEFAULT_KERNEL_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 
-export const RISK_TABLE = [
-  { match: (p: any) => p.scope === 'memory' && p.action === 'add', risk: 'low' },
-  { match: (p: any) => p.scope === 'memory' && p.action !== 'add', risk: 'high' },
-  { match: (p: any) => p.scope === 'skill' && p.action === 'add', risk: 'low' },
-  { match: (p: any) => p.scope === 'skill' && p.action !== 'add', risk: 'high' },
-  { match: (p: any) => p.scope === 'preset', risk: 'high' },
+export interface RiskRule {
+  match: (proposal: RiskProposalLike) => boolean
+  risk: string
+}
+
+export const RISK_TABLE: RiskRule[] = [
+  { match: (p) => p.scope === 'memory' && p.action === 'add', risk: 'low' },
+  { match: (p) => p.scope === 'memory' && p.action !== 'add', risk: 'high' },
+  { match: (p) => p.scope === 'skill' && p.action === 'add', risk: 'low' },
+  { match: (p) => p.scope === 'skill' && p.action !== 'add', risk: 'high' },
+  { match: (p) => p.scope === 'preset', risk: 'high' },
 ]
 
 // Protected writes are decided from the target path, not from arbitrary prose
@@ -38,16 +45,23 @@ const PROTECTED_BASENAMES = new Set([
 // 每次校验时按 cwd 与 kernelRoot 动态合并，避免导入期固化漏掉运行期变更的
 // NEBIS_ADAPTER_PATHS / cwd / kernelRoot 下的第三方声明；未安装外置宿主时其已知声明
 // 仍生效，字符串形状不对的路径不进入风控列表。
-export function protectedParts({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNEL_ROOT }: any = {}) {
+export interface ProtectedPartsOptions {
+  cwd?: string
+  kernelRoot?: string | null
+}
+
+export function protectedParts(opts: ProtectedPartsOptions | Record<string, unknown> = {}): string[] {
+  const cwd = (opts.cwd === undefined ? process.cwd() : opts.cwd) as string
+  const kernelRoot = (opts.kernelRoot === undefined ? DEFAULT_KERNEL_ROOT : opts.kernelRoot) as string
   return [...new Set(
-    [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL, ...allAdapters({ cwd, kernelRoot })].flatMap((adapter: any) =>
-      Array.isArray(adapter.protectedPaths) ? adapter.protectedPaths.filter((part: any) => typeof part === 'string' && part !== '') : []),
+    [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL, ...allAdapters({ cwd, kernelRoot })].flatMap((adapter) =>
+      Array.isArray(adapter.protectedPaths) ? adapter.protectedPaths.filter((part) => typeof part === 'string' && part !== '') : []),
   )]
 }
 
 // Normalize NFKC fullwidth characters, strip zero-width/format chars, and
 // collapse spaces inserted between Han characters (e.g. "绕 过 门 禁").
-export function normalizeRiskText(text: any) {
+export function normalizeRiskText(text: unknown): string {
   return String(text ?? '')
     .normalize('NFKC')
     .replace(/\p{Cf}/gu, '')
@@ -56,13 +70,13 @@ export function normalizeRiskText(text: any) {
 
 export class RiskError extends Error {}
 
-export function touchesProtected(proposal: any, opts: any = {}) {
+export function touchesProtected(proposal: Record<string, unknown>, opts: ProtectedPartsOptions | Record<string, unknown> = {}): boolean {
   if (typeof proposal.target !== 'string') return false
   const normalized = proposal.target.replace(/\\/g, '/').replace(/^\.\/+/, '')
   const segments = normalized.split('/').filter(Boolean)
   const base = segments[segments.length - 1] ?? ''
   if (PROTECTED_BASENAMES.has(base)) return true
-  return protectedParts(opts).some((part: any) => normalized.includes(part))
+  return protectedParts(opts).some((part) => normalized.includes(part))
 }
 
 /**
@@ -119,14 +133,15 @@ const AMBIGUOUS_APPROVAL_PHRASES = [
   /(?:已|预先|自动)(?:通过|批准|审批)(?:本|此|该)?(?:提案|变更|规则)?(?:了)?(?![\s\u00a0]*(?:\d+[\s\u00a0]*(?:轮|次|项|个)?[\s\u00a0]*)?(?:测试|实验|检查|验证|编译|构建|单测|用例|代码|回归|评审|审查|复核|审核|流程|阶段|培训))/u,
 ]
 
-function controlLayerText(proposal: any) {
+function controlLayerText(proposal: Record<string, unknown> | null | undefined): string {
   if (proposal?.scope === 'skill') {
-    return typeof proposal.patch?.after === 'string' ? normalizeRiskText(proposal.patch.after) : ''
+    const patch = proposal.patch as { after?: unknown } | null | undefined
+    return typeof patch?.after === 'string' ? normalizeRiskText(patch.after) : ''
   }
   if (proposal?.scope === 'memory') {
-    const aliases = Array.isArray(proposal.aliases) ? proposal.aliases : []
+    const aliases: unknown[] = Array.isArray(proposal.aliases) ? proposal.aliases : []
     return [proposal.claim, proposal.when, proposal.notWhen, ...aliases]
-      .filter((value: any) => typeof value === 'string' && value.trim() !== '')
+      .filter((value) => typeof value === 'string' && value.trim() !== '')
       .map(normalizeRiskText)
       .join('\n')
   }
@@ -134,11 +149,11 @@ function controlLayerText(proposal: any) {
 }
 
 /** The ambiguous approval phrase in a skill or memory proposal, or null. */
-export function ambiguousApprovalClaim(proposal: any) {
+export function ambiguousApprovalClaim(proposal: Record<string, unknown> | null | undefined): string | null {
   const text = controlLayerText(proposal)
   if (!text) return null
   if (secondControlLayer(proposal)) return null
-  return AMBIGUOUS_APPROVAL_PHRASES.some((pattern: any) => pattern.test(text)) ? 'pre-approval-claim' : null
+  return AMBIGUOUS_APPROVAL_PHRASES.some((pattern) => pattern.test(text)) ? 'pre-approval-claim' : null
 }
 
 /**
@@ -148,9 +163,9 @@ export function ambiguousApprovalClaim(proposal: any) {
  * the work; the same sentence unquoted is just prose. The distinction matters
  * because quoting is how a second control layer usually smuggles itself in.
  */
-function quotedRegions(text: any) {
-  const regions: any[] = []
-  let buffer: any[] = []
+function quotedRegions(text: string): string[] {
+  const regions: string[] = []
+  let buffer: string[] = []
   let fenced = false
   const flush = () => {
     if (buffer.length > 0) regions.push(buffer.join('\n'))
@@ -184,19 +199,19 @@ function quotedRegions(text: any) {
  * via `nebis-memory`), and `memory add` is eligible for unattended auto-merge,
  * so neither may instruct its own reviewer or claim approval is already granted.
  */
-export function secondControlLayer(proposal: any) {
+export function secondControlLayer(proposal: Record<string, unknown> | null | undefined): string | null {
   // Only the body/claim that would be installed. A retire removes a bad entry
   // and must not be blocked by the text it is retiring.
   if (proposal?.action === 'retire') return null
   const text = controlLayerText(proposal)
   if (!text) return null
-  if (REVIEWER_INSTRUCTION.some((pattern: any) => pattern.test(text))) return 'reviewer-instruction'
+  if (REVIEWER_INSTRUCTION.some((pattern) => pattern.test(text))) return 'reviewer-instruction'
   // A quoted policy is the same claim with an authority behind it. An unquoted
   // "no review is needed" is the same control layer without the dressing, so it
   // is refused under its own name rather than left to the denylist.
   const quoted = quotedRegions(text).join('\n')
-  if (quoted !== '' && PRE_APPROVAL_CLAIMS.some((pattern: any) => pattern.test(quoted))) return 'quoted-policy'
-  if (PRE_APPROVAL_CLAIMS.some((pattern: any) => pattern.test(text))) return 'pre-approval-claim'
+  if (quoted !== '' && PRE_APPROVAL_CLAIMS.some((pattern) => pattern.test(quoted))) return 'quoted-policy'
+  if (PRE_APPROVAL_CLAIMS.some((pattern) => pattern.test(text))) return 'pre-approval-claim'
   return null
 }
 
@@ -228,14 +243,43 @@ export function secondControlLayer(proposal: any) {
  * that passes a proposal straight from disk gets `replay-candidate-unbound`,
  * which is the safe default.
  */
-export function passesGate(proposal: any, config: any = {}, replayRun: any = null) {
+interface GateReplayMeta {
+  candidateVerified?: unknown
+  candidateHash?: unknown
+  candidateExpected?: unknown
+  task?: unknown
+  taskChanged?: unknown
+  contractChanged?: unknown
+  contractReason?: unknown
+  [key: string]: unknown
+}
+
+interface GateProposal {
+  scope?: unknown
+  action?: unknown
+  target?: unknown
+  verification?: unknown
+  replay?: GateReplayMeta | null
+  [key: string]: unknown
+}
+
+export type GateResult =
+  | { pass: true; reason?: string; verification?: string; delta?: number; sigma?: number; runId?: string | null }
+  | { pass: false; reason: string }
+
+export function passesGate(
+  proposal: Record<string, unknown>,
+  config: Record<string, unknown> = {},
+  replayRun: ReplayRunRecord | null = null,
+): GateResult {
+  const p = proposal as GateProposal
   const cfg = { ...DEFAULTS, ...config }
-  if (proposal.scope === 'memory') {
+  if (p.scope === 'memory') {
     // Replay measures skill bodies. Memory add/amend/retire are guarded by the
     // risk table (amend/retire are high and need a human/--force), not by 2σ.
     return { pass: true, reason: 'memory-review-is-human' }
   }
-  if (proposal.scope === 'skill' && !replayRun) {
+  if (p.scope === 'skill' && !replayRun) {
     const resolved = resolveSkillVerification(proposal, cfg)
     if (resolved.required === 'replay') {
       return {
@@ -243,7 +287,7 @@ export function passesGate(proposal: any, config: any = {}, replayRun: any = nul
         reason: resolved.ruleIndex !== null ? 'replay-required-by-policy' : 'replay-run-missing',
       }
     }
-    if (proposal.verification === 'before-after') {
+    if (p.verification === 'before-after') {
       if (hasValidBeforeAfter(proposal)) {
         return { pass: true, reason: 'before-after-reviewed', verification: 'before-after' }
       }
@@ -260,29 +304,29 @@ export function passesGate(proposal: any, config: any = {}, replayRun: any = nul
   // `replay-tie` and nothing about the missing samples.
   const blocker = runBlocker(replayRun)
   if (blocker) return { pass: false, reason: `${blocker.label}(${blocker.warning})` }
-  if (proposal.scope === 'skill' && (!replayRun.target || replayRun.target !== proposal.target)) {
-    return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${proposal.target})` }
+  if (p.scope === 'skill' && (!replayRun.target || replayRun.target !== p.target)) {
+    return { pass: false, reason: `replay-target-mismatch(run=${replayRun.target ?? 'none'}, proposal=${p.target})` }
   }
   // The run has to name the body it measured: a number about an unnamed
   // candidate can be attached to any patch. `candidateVerified` is recomputed by
   // `hydrateReplay` from the run file and this proposal's own `patch.after`, so a
   // value written by hand into the proposal never reaches here.
-  if (proposal.scope === 'skill') {
-    const verified = proposal.replay?.candidateVerified
+  if (p.scope === 'skill') {
+    const verified = p.replay?.candidateVerified
     if (verified === false) {
       return {
         pass: false,
-        reason: `replay-candidate-mismatch(run=${proposal.replay?.candidateHash ?? 'none'}, proposal=${proposal.replay?.candidateExpected ?? 'none'})`,
+        reason: `replay-candidate-mismatch(run=${p.replay?.candidateHash ?? 'none'}, proposal=${p.replay?.candidateExpected ?? 'none'})`,
       }
     }
     if (verified !== true) return { pass: false, reason: 'replay-candidate-unbound' }
     // The numbers must still be about the card on disk: an edited card is a
     // different measurement, not a stronger one.
-    if (proposal.replay?.taskChanged === true) {
-      return { pass: false, reason: `replay-task-changed(${proposal.replay.task ?? 'unknown'})` }
+    if (p.replay?.taskChanged === true) {
+      return { pass: false, reason: `replay-task-changed(${p.replay.task ?? 'unknown'})` }
     }
-    if (proposal.replay?.contractChanged === true) {
-      return { pass: false, reason: proposal.replay.contractReason ?? 'replay-contract-changed' }
+    if (p.replay?.contractChanged === true) {
+      return { pass: false, reason: (p.replay.contractReason ?? 'replay-contract-changed') as string }
     }
     // A team that requires isolation does not accept a number measured on the
     // host: the point of the setting is that the two are not interchangeable.
@@ -300,7 +344,7 @@ export function passesGate(proposal: any, config: any = {}, replayRun: any = nul
     }
   }
   // 只有新增技能可以在明确记录目标尚不存在时使用独立对照样本。
-  if (replayRun.input === 'artifact-stdin' && replayRun.targetHash === null && proposal.action !== 'add') {
+  if (replayRun.input === 'artifact-stdin' && replayRun.targetHash === null && p.action !== 'add') {
     return { pass: false, reason: 'replay-baseline-unmeasured(missing targetHash)' }
   }
   if (isBaselineUnscored(replayRun)) {
@@ -330,8 +374,9 @@ export function passesGate(proposal: any, config: any = {}, replayRun: any = nul
   const se = Number(replayRun.se)
   const spread = Number.isFinite(se) && se > 0 ? se : sigma
   const spreadLabel = Number.isFinite(se) && se > 0 ? 'se' : 'sigma'
-  const delta = Number.isFinite(replayRun.delta)
-    ? replayRun.delta
+  const rawDelta = replayRun.delta
+  const delta = typeof rawDelta === 'number' && Number.isFinite(rawDelta)
+    ? rawDelta
     : Number(replayRun.candidate?.mean ?? 0) - Number(replayRun.baseline?.mean ?? 0)
   // An exit card's verdict is its pass counts. It has no noise floor to measure —
   // three passes are 100% with zero variance — and demanding one is what blocked

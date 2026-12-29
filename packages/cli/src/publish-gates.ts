@@ -3,15 +3,97 @@
  */
 import os from 'node:os'
 
-import { isAutoMergedProposal, knowledgeText } from './publish-render.js'
+import { isAutoMergedProposal, knowledgeText, type KnowledgeProposal } from './publish-render.js'
 import { digestPinned, isolatedExecutor } from './risk.js'
 import { findSecrets, scanProposalSecrets } from './secrets.js'
 import { readReplayRun } from './store.js'
-import { canonicalTeamPolicy, teamPolicyHash } from './team.js'
+import { canonicalTeamPolicy, teamPolicyHash, type TeamStateInput } from './team.js'
 import { oneLine, sha256 } from './util.js'
 
 /** One page of team knowledge is still a page; a claim that big is not a claim. */
 const MAX_BODY_BYTES = 64 * 1024
+
+/** The publish policy resolved from local config or the team manifest. */
+export interface PublishPolicy {
+  enabled: boolean
+  allowSkills: boolean
+  denyProjects: string[]
+  prefix: string
+  type: string
+  hash: string | null
+  policyHash: string | null
+  requireIsolation: boolean
+  requireImageDigest: boolean
+  autoMergeMemoryAdd: boolean
+  source: 'team' | 'local'
+  teamInvalid?: boolean
+  teamProblems?: unknown[]
+  teamInvalidReason?: string
+  teamRoot?: string
+  [key: string]: unknown
+}
+
+/** A project identity as the publish gates read it. */
+export interface EligibilityProject {
+  name?: string | null
+  id?: string
+  root?: string | null
+}
+
+/** Replay evidence for the skill a proposal cites. */
+export interface ReplayEvidence {
+  found: boolean
+  ageDays: number | null
+  retentionDays: number
+  runId: string | null
+  verdict: string | null
+  executor: ReplayExecutor | null
+  executorType: string | null
+  image: string | null
+  network: string | null
+  mount: string | null
+  [key: string]: unknown
+}
+
+export interface ReplayExecutor {
+  type?: unknown
+  image?: unknown
+  network?: unknown
+  mount?: unknown
+  args?: unknown
+  [key: string]: unknown
+}
+
+interface ReplayRecord {
+  executor?: unknown
+  executorType?: unknown
+  image?: unknown
+  network?: unknown
+  mount?: unknown
+  args?: unknown
+  runId?: unknown
+  finished?: unknown
+  started?: unknown
+  id?: unknown
+  verdict?: unknown
+  [key: string]: unknown
+}
+
+export interface EligibilityInput {
+  proposal?: KnowledgeProposal | null
+  policy: PublishPolicy
+  project?: EligibilityProject | null
+  storeScope?: string
+  text?: unknown
+  replay?: ReplayEvidence | null
+}
+
+export interface ReplayEvidenceInput {
+  proposal?: KnowledgeProposal | null
+  storeScope: string
+  cwd: string
+  config?: Record<string, unknown>
+}
 
 /**
  * The team's publish policy, read from the merged config.
@@ -22,11 +104,12 @@ const MAX_BODY_BYTES = 64 * 1024
  * policy hash it was published under, so "which rules allowed this" is
  * answerable from the job itself even after the config changes.
  */
-export function readPolicy(config: any = {}, teamState: any = null): any {
-  const state = teamState ?? config?.__teamState ?? null
+export function readPolicy(config: Record<string, unknown> = {}, teamState: TeamStateInput | null = null): PublishPolicy {
+  const rawState = teamState ?? config?.__teamState ?? null
+  const state = rawState as TeamStateInput | null
   if (state?.teamMode === true) {
     if (state.valid !== true) {
-      const result = {
+      const result: PublishPolicy = {
         enabled: false,
         allowSkills: false,
         denyProjects: [],
@@ -48,8 +131,8 @@ export function readPolicy(config: any = {}, teamState: any = null): any {
       return result
     }
     const policy = canonicalTeamPolicy(state.policy ?? {})
-    const hash = state.policyHash ?? teamPolicyHash(policy)
-    const result = {
+    const hash = (state.policyHash as string | null | undefined) ?? teamPolicyHash(policy)
+    const result: PublishPolicy = {
       enabled: policy.publish.enabled,
       allowSkills: policy.publish.allowSkills,
       denyProjects: [...policy.publish.denyProjects],
@@ -70,7 +153,7 @@ export function readPolicy(config: any = {}, teamState: any = null): any {
   const enabled = config.PUBLISH_ENABLED !== false
   const allowSkills = config.PUBLISH_ALLOW_SKILLS === true
   const denyProjects = Array.isArray(config.PUBLISH_DENY_PROJECTS)
-    ? config.PUBLISH_DENY_PROJECTS.map((name: any) => String(name).trim()).filter(Boolean)
+    ? config.PUBLISH_DENY_PROJECTS.map((name: unknown) => String(name).trim()).filter(Boolean)
     : []
   const prefix = /^[a-z0-9][a-z0-9-]*$/.test(String(config.PUBLISH_SLUG_PREFIX ?? ''))
     ? String(config.PUBLISH_SLUG_PREFIX)
@@ -118,32 +201,35 @@ export function readPolicy(config: any = {}, teamState: any = null): any {
  * still agree on the id.
  */
 
-export function teamProblemText(problems: any) {
-  const list = (Array.isArray(problems) ? problems : []).map((entry: any) =>
-    oneLine(String(entry?.detail ?? entry?.kind ?? entry ?? 'invalid team manifest')),
-  )
+export function teamProblemText(problems: unknown): string {
+  const list = (Array.isArray(problems) ? problems : []).map((entry: unknown) => {
+    const item = entry as { detail?: unknown; kind?: unknown } | null | undefined
+    return oneLine(String(item?.detail ?? item?.kind ?? entry ?? 'invalid team manifest'))
+  })
   return list.length > 0 ? list.join('; ') : 'invalid team manifest'
 }
 
-function replayExecutorOf(replay: any) {
-  if (replay?.executor && typeof replay.executor === 'object' && !Array.isArray(replay.executor)) {
-    return replay.executor
+function replayExecutorOf(replay: unknown): ReplayExecutor | null {
+  const record = replay as ReplayRecord | null | undefined
+  if (record?.executor && typeof record.executor === 'object' && !Array.isArray(record.executor)) {
+    return record.executor as ReplayExecutor
   }
-  if (replay && (replay.executorType !== undefined || replay.image !== undefined)) {
+  if (record && (record.executorType !== undefined || record.image !== undefined)) {
     return {
-      type: replay.executorType,
-      ...(replay.image !== undefined ? { image: replay.image } : {}),
-      ...(replay.network !== undefined ? { network: replay.network } : {}),
-      ...(replay.mount !== undefined ? { mount: replay.mount } : {}),
-      args: Array.isArray(replay.args) ? replay.args : [],
+      type: record.executorType,
+      ...(record.image !== undefined ? { image: record.image } : {}),
+      ...(record.network !== undefined ? { network: record.network } : {}),
+      ...(record.mount !== undefined ? { mount: record.mount } : {}),
+      args: Array.isArray(record.args) ? record.args : [],
     }
   }
   return null
 }
 
-function executorSummary(executor: any) {
+function executorSummary(executor: unknown): string {
   if (!executor || typeof executor !== 'object') return 'executor=unrecorded'
-  return `executor=${oneLine(executor.type ?? 'unrecorded')}, network=${oneLine(executor.network ?? 'unrecorded')}, mount=${oneLine(executor.mount ?? 'unrecorded')}`
+  const record = executor as ReplayExecutor
+  return `executor=${oneLine(record.type ?? 'unrecorded')}, network=${oneLine(record.network ?? 'unrecorded')}, mount=${oneLine(record.mount ?? 'unrecorded')}`
 }
 
 export function eligibilityOf({
@@ -153,8 +239,8 @@ export function eligibilityOf({
   storeScope = 'project',
   text = knowledgeText(proposal),
   replay = null,
-}: any) {
-  const reasons: any[] = []
+}: EligibilityInput): string[] {
+  const reasons: string[] = []
   if (policy.teamInvalid) reasons.push(`team-manifest-invalid(${teamProblemText(policy.teamProblems)})`)
   if (!policy.enabled) reasons.push('publishing-disabled(PUBLISH_ENABLED=false)')
   if (policy.source === 'team' && isAutoMergedProposal(proposal)) {
@@ -222,7 +308,7 @@ export function eligibilityOf({
   const secretKinds = [
     ...new Set([
       ...findSecrets(String(text ?? '')),
-      ...scanProposalSecrets(proposal).map((finding: any) => finding.kind),
+      ...scanProposalSecrets(proposal).map((finding) => finding.kind),
     ]),
   ]
   if (secretKinds.length > 0) reasons.push(`contains-secret(${secretKinds.join(', ')})`)
@@ -230,7 +316,7 @@ export function eligibilityOf({
 }
 
 /** A path that names this machine is not knowledge the team can use. */
-export function localPathIn(text: any) {
+export function localPathIn(text: unknown): string | null {
   const value = String(text ?? '')
   const home = os.homedir()
   if (home && home.length > 1 && value.includes(home)) return home
@@ -260,10 +346,10 @@ export function localPathIn(text: any) {
  * or null when it cannot say. `retentionDays`: the window `gc` prunes runs
  * against, so "too old to check" and "gone" are the same answer the store gives.
  */
-export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }: any) {
+export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }: ReplayEvidenceInput): ReplayEvidence {
   const retentionDays = Number(config.REPLAY_RETENTION_DAYS) > 0 ? Number(config.REPLAY_RETENTION_DAYS) : 90
-  const runId = proposal?.replay?.runId
-  let run = null
+  const runId = (proposal?.replay as ReplayRecord | null | undefined)?.runId
+  let run: unknown = null
   if (typeof runId === 'string' && runId !== '') {
     try {
       run = readReplayRun(storeScope, runId, { cwd })
@@ -273,15 +359,20 @@ export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }: any
       run = null
     }
   }
-  const when = run === null ? NaN : Date.parse(run.finished ?? run.started ?? '')
+  const runRecord = run as ReplayRecord | null
+  const when = run === null ? NaN : Date.parse((runRecord!.finished ?? runRecord!.started ?? '') as string)
   const executor =
-    run && run.executor && typeof run.executor === 'object' && !Array.isArray(run.executor) ? run.executor : null
+    runRecord && runRecord.executor && typeof runRecord.executor === 'object' && !Array.isArray(runRecord.executor)
+      ? (runRecord.executor as ReplayExecutor)
+      : null
+  const runRunId = runRecord?.id as string | null | undefined
+  const runVerdict = runRecord?.verdict
   return {
     found: run !== null,
     ageDays: Number.isFinite(when) ? Math.max(0, (Date.now() - when) / 86400000) : null,
     retentionDays,
-    runId: run?.id ?? (typeof runId === 'string' ? runId : null),
-    verdict: typeof run?.verdict === 'string' ? run.verdict : null,
+    runId: runRunId ?? (typeof runId === 'string' ? runId : null),
+    verdict: typeof runVerdict === 'string' ? runVerdict : null,
     executor,
     executorType: typeof executor?.type === 'string' ? executor.type : null,
     image: typeof executor?.image === 'string' ? executor.image : null,
@@ -289,4 +380,3 @@ export function replayEvidenceOf({ proposal, storeScope, cwd, config = {} }: any
     mount: typeof executor?.mount === 'string' ? executor.mount : null,
   }
 }
-

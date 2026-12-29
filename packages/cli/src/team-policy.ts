@@ -9,73 +9,220 @@ import { SKILL_NAME } from './validate.js'
 const WAIVABLE_STATIC_CODES = new Set(['bypass-phrase', 'second-control-layer'])
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
-function validDay(value: any) {
+/** One manifest problem, named by kind, file and human detail. */
+export interface TeamPolicyProblem {
+  kind: string
+  file: string
+  detail: string
+}
+
+/** The publish section of the canonical team policy. */
+export interface TeamPolicyPublish {
+  allowSkills: boolean
+  denyProjects: string[]
+  enabled: boolean
+  slugPrefix: string
+}
+
+/** The replay section of the canonical team policy. */
+export interface TeamPolicyReplay {
+  requireImageDigest: boolean
+  requireIsolation: boolean
+}
+
+/** One verification rule as stored in the canonical team policy. */
+export interface TeamVerificationRule {
+  match: Record<string, string>
+  require: unknown
+  [key: string]: unknown
+}
+
+/** One approved exemption from a waivable static finding. */
+export interface TeamSkillExemption {
+  skill: string
+  code: string
+  reason: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+  [key: string]: unknown
+}
+
+/** The skills section of the canonical team policy. */
+export interface TeamSkillPolicy {
+  requireDigest: boolean
+  requirePackageDigest?: boolean
+  requireMandatoryDigest: boolean
+  requireSignature?: boolean
+  trustedPublicKeys?: string[]
+  verification?: string
+  verificationRules?: TeamVerificationRule[]
+  staticFindings?: string
+  allowedSkills?: string[]
+  deniedSkills?: string[]
+  deniedPublicKeys?: string[]
+  exemptions?: TeamSkillExemption[]
+  [key: string]: unknown
+}
+
+/** The normalised team policy block, defaults filled and keys ordered. */
+export interface CanonicalTeamPolicy {
+  autoMergeMemoryAdd: boolean
+  publish: TeamPolicyPublish
+  replay: TeamPolicyReplay
+  skills?: TeamSkillPolicy
+  [key: string]: unknown
+}
+
+/** A team state as `applyTeamPolicy` and `readPolicy` read it. */
+export interface TeamStateInput {
+  teamMode?: unknown
+  valid?: unknown
+  root?: unknown
+  manifest?: unknown
+  policy?: unknown
+  effectivePolicy?: unknown
+  policyHash?: unknown
+  replayPolicyHash?: unknown
+  problems?: unknown
+  source?: unknown
+  team?: unknown
+  [key: string]: unknown
+}
+
+/** A policy layer offered to `detectPolicyConflicts`. */
+export interface PolicyLayerInput {
+  source?: string
+  version?: string | null
+  policy?: unknown
+  skills?: unknown
+  [key: string]: unknown
+}
+
+/** One skill as policy conflict detection reads it. */
+export interface PolicySkillEntry {
+  name: string
+  mandatory?: unknown
+  status?: unknown
+  sha256?: unknown
+  text?: unknown
+  [key: string]: unknown
+}
+
+/** One conflict found between mandatory policy layers. */
+export interface PolicyConflict {
+  kind: string
+  field?: string
+  skill?: string
+  sources: unknown[]
+  detail: string
+  [key: string]: unknown
+}
+
+/** One field resolved between mandatory policy layers. */
+export interface PolicyResolution {
+  field: string
+  resolvedBy: string
+  value: unknown
+  sources: unknown[]
+  [key: string]: unknown
+}
+
+export interface PolicyConflictReport {
+  ok: boolean
+  conflicts: PolicyConflict[]
+  resolved: PolicyResolution[]
+  merged: CanonicalTeamPolicy
+}
+
+export interface NormalizedPolicy {
+  policy: CanonicalTeamPolicy | null
+  problems: TeamPolicyProblem[]
+}
+
+interface PolicyValueEntry {
+  source: string
+  value: unknown
+}
+
+interface RawPolicyShape {
+  publish?: { slugPrefix?: unknown }
+  skills?: { verification?: unknown }
+}
+
+function validDay(value: unknown): boolean {
   if (typeof value !== 'string' || !DAY_RE.test(value)) return false
   const parsed = Date.parse(`${value}T00:00:00Z`)
   return Number.isFinite(parsed) && new Date(parsed).toISOString().slice(0, 10) === value
 }
 
-function cleanSkillNames(value: any): any {
+function cleanSkillNames(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   return [...new Set(
     value
-      .filter((entry: any) => typeof entry === 'string' && SKILL_NAME.test(entry.trim()))
-      .map((entry: any) => entry.trim()),
+      .filter((entry: unknown): entry is string => typeof entry === 'string' && SKILL_NAME.test(entry.trim()))
+      .map((entry) => entry.trim()),
   )].sort()
 }
 
-function cleanPublicKeys(value: any): any {
+function cleanPublicKeys(value: unknown): string[] | undefined {
   if (!Array.isArray(value)) return undefined
   return [...new Set(
     value
-      .filter((entry: any) => typeof entry === 'string' && entry.includes('BEGIN PUBLIC KEY'))
-      .map((entry: any) => entry.trim()),
+      .filter((entry: unknown): entry is string => typeof entry === 'string' && entry.includes('BEGIN PUBLIC KEY'))
+      .map((entry) => entry.trim()),
   )].sort()
 }
 
-function mergeSkillAllowlists(lists: any): any {
-  const declared = lists.filter((list: any) => Array.isArray(list))
+function mergeSkillAllowlists(lists: unknown[]): string[] | undefined {
+  const declared = lists.filter((list): list is string[] => Array.isArray(list))
   if (declared.length === 0) return undefined
   return declared
-    .map((list: any) => [...new Set(list)])
-    .reduce((acc: any, list: any) => acc.filter((name: any) => list.includes(name)))
+    .map((list) => [...new Set(list)])
+    .reduce((acc, list) => acc.filter((name) => list.includes(name)))
     .sort()
 }
 
-function mergeSkillDenylists(lists: any): any {
-  return [...new Set(lists.filter(Array.isArray).flat())].sort()
+function mergeSkillDenylists(lists: unknown[]): string[] {
+  const declared = lists.filter((list): list is string[] => Array.isArray(list))
+  return [...new Set(declared.flat())].sort()
 }
 
-function mergeExemptionLists(lists: any): any {
+function mergeExemptionLists(lists: unknown[]): TeamSkillExemption[] {
   if (lists.length === 0) return []
-  const maps = lists.map((list: any) =>
-    new Map((Array.isArray(list) ? list : []).map((entry: any) => [
-      `${entry.skill}\u0000${entry.code}`,
-      JSON.stringify(entry),
-    ])),
+  const maps = lists.map((list) =>
+    new Map((Array.isArray(list) ? list : []).map((entry: unknown) => {
+      const item = entry as { skill: string; code: string }
+      return [
+        `${item.skill}\u0000${item.code}`,
+        JSON.stringify(entry),
+      ] as const
+    })),
   )
-  const common: any[] = []
+  const common: TeamSkillExemption[] = []
   for (const [key, serialized] of maps[0]) {
-    if (maps.every((map: any) => map.get(key) === serialized)) common.push(JSON.parse(serialized))
+    if (maps.every((map) => map.get(key) === serialized)) common.push(JSON.parse(serialized) as TeamSkillExemption)
   }
-  return common.sort((a: any, b: any) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code))
+  return common.sort((a, b) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code))
 }
 
-function cleanExemptions(value: any): any {
+function cleanExemptions(value: unknown): TeamSkillExemption[] | undefined {
   if (!Array.isArray(value)) return undefined
-  const byKey = new Map()
+  const byKey = new Map<string, TeamSkillExemption>()
   for (const item of value) {
     if (!item || typeof item !== 'object' || Array.isArray(item)) continue
-    if (typeof item.skill !== 'string' || typeof item.code !== 'string') continue
-    const skill = item.skill.trim()
-    const code = item.code
+    const entry = item as Record<string, unknown>
+    if (typeof entry.skill !== 'string' || typeof entry.code !== 'string') continue
+    const skill = entry.skill.trim()
+    const code = entry.code
     if (!SKILL_NAME.test(skill) || !WAIVABLE_STATIC_CODES.has(code)) continue
-    const reason = typeof item.reason === 'string' ? item.reason.trim() : ''
-    const approvedBy = typeof item.approvedBy === 'string' ? item.approvedBy.trim() : ''
-    const approvedAt = typeof item.approvedAt === 'string' ? item.approvedAt : ''
-    const expiresAt = typeof item.expiresAt === 'string' ? item.expiresAt : ''
+    const reason = typeof entry.reason === 'string' ? entry.reason.trim() : ''
+    const approvedBy = typeof entry.approvedBy === 'string' ? entry.approvedBy.trim() : ''
+    const approvedAt = typeof entry.approvedAt === 'string' ? entry.approvedAt : ''
+    const expiresAt = typeof entry.expiresAt === 'string' ? entry.expiresAt : ''
     if (!reason || !approvedBy || !validDay(approvedAt) || !validDay(expiresAt) || expiresAt < approvedAt) continue
-    const ticket = typeof item.ticket === 'string' ? item.ticket.trim() : ''
+    const ticket = typeof entry.ticket === 'string' ? entry.ticket.trim() : ''
     const key = `${skill}\u0000${code}`
     if (byKey.has(key)) continue
     byKey.set(key, {
@@ -88,11 +235,11 @@ function cleanExemptions(value: any): any {
       ...(ticket ? { ticket } : {}),
     })
   }
-  return [...byKey.values()].sort((a: any, b: any) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code))
+  return [...byKey.values()].sort((a, b) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code))
 }
 
 export class TeamPolicyError extends Error {
-  constructor(message: any, options: any = undefined) {
+  constructor(message: string, options?: ErrorOptions) {
     super(message, options)
     this.name = 'TeamPolicyError'
   }
@@ -108,42 +255,42 @@ export class TeamPolicyError extends Error {
  *   `skills.verification`) or duplicate mandatory skills with differing digests
  *   fail closed (`ok: false`) with a structured `conflicts` report.
  */
-export function detectPolicyConflicts(layers: any[] = []): any {
-  const normalized = (Array.isArray(layers) ? layers : []).map((layer: any, index: any) => ({
+export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyConflictReport {
+  const normalized = (Array.isArray(layers) ? layers : []).map((layer, index) => ({
     source: layer?.source ?? `layer-${index + 1}`,
     version: layer?.version ?? null,
-    rawPolicy: layer?.policy ?? {},
+    rawPolicy: (layer?.policy ?? {}) as RawPolicyShape,
     policy: canonicalTeamPolicy(layer?.policy ?? {}),
-    skills: Array.isArray(layer?.skills) ? layer.skills : [],
+    skills: (Array.isArray(layer?.skills) ? layer.skills : []) as PolicySkillEntry[],
   }))
-  const conflicts: any[] = []
-  const resolved: any[] = []
+  const conflicts: PolicyConflict[] = []
+  const resolved: PolicyResolution[] = []
   if (normalized.length === 0) {
     return { ok: true, conflicts, resolved, merged: canonicalTeamPolicy({}) }
   }
 
   // Monotonic stricter-wins security switches
-  const requireIsolation = normalized.some((l: any) => l.policy.replay.requireIsolation === true)
-  const requireImageDigest = normalized.some((l: any) => l.policy.replay.requireImageDigest === true)
-  const autoMergeMemoryAdd = normalized.every((l: any) => l.policy.autoMergeMemoryAdd === true)
-  const publishEnabled = normalized.every((l: any) => l.policy.publish.enabled === true)
-  const allowSkills = normalized.every((l: any) => l.policy.publish.allowSkills === true)
-  const denyProjects = [...new Set(normalized.flatMap((l: any) => l.policy.publish.denyProjects))].sort()
-  const requireDigest = normalized.some((l: any) => l.policy.skills?.requireDigest === true)
-  const requirePackageDigest = normalized.some((l: any) => l.policy.skills?.requirePackageDigest === true)
-  const requireMandatoryDigest = normalized.some((l: any) => l.policy.skills?.requireMandatoryDigest === true)
-  const requireSignature = normalized.some((l: any) => l.policy.skills?.requireSignature === true)
-  const staticFindings = normalized.some((l: any) => l.policy.skills?.staticFindings === 'block') ? 'block' : undefined
-  const allowedSkills = mergeSkillAllowlists(normalized.map((l: any) => l.policy.skills?.allowedSkills))
-  const deniedSkillsMerged = mergeSkillDenylists(normalized.map((l: any) => l.policy.skills?.deniedSkills))
+  const requireIsolation = normalized.some((l) => l.policy.replay.requireIsolation === true)
+  const requireImageDigest = normalized.some((l) => l.policy.replay.requireImageDigest === true)
+  const autoMergeMemoryAdd = normalized.every((l) => l.policy.autoMergeMemoryAdd === true)
+  const publishEnabled = normalized.every((l) => l.policy.publish.enabled === true)
+  const allowSkills = normalized.every((l) => l.policy.publish.allowSkills === true)
+  const denyProjects = [...new Set(normalized.flatMap((l) => l.policy.publish.denyProjects))].sort()
+  const requireDigest = normalized.some((l) => l.policy.skills?.requireDigest === true)
+  const requirePackageDigest = normalized.some((l) => l.policy.skills?.requirePackageDigest === true)
+  const requireMandatoryDigest = normalized.some((l) => l.policy.skills?.requireMandatoryDigest === true)
+  const requireSignature = normalized.some((l) => l.policy.skills?.requireSignature === true)
+  const staticFindings = normalized.some((l) => l.policy.skills?.staticFindings === 'block') ? 'block' : undefined
+  const allowedSkills = mergeSkillAllowlists(normalized.map((l) => l.policy.skills?.allowedSkills))
+  const deniedSkillsMerged = mergeSkillDenylists(normalized.map((l) => l.policy.skills?.deniedSkills))
   const deniedSkills = deniedSkillsMerged.length > 0 ? deniedSkillsMerged : undefined
-  const deniedKeysMerged = mergeSkillDenylists(normalized.map((l: any) => l.policy.skills?.deniedPublicKeys))
+  const deniedKeysMerged = mergeSkillDenylists(normalized.map((l) => l.policy.skills?.deniedPublicKeys))
   const deniedPublicKeys = deniedKeysMerged.length > 0 ? deniedKeysMerged : undefined
-  const exemptionsMerged = mergeExemptionLists(normalized.map((l: any) => l.policy.skills?.exemptions))
+  const exemptionsMerged = mergeExemptionLists(normalized.map((l) => l.policy.skills?.exemptions))
   const exemptions = exemptionsMerged.length > 0 ? exemptionsMerged : undefined
 
-  const recordStrict = (field: any, values: any, winner: any) => {
-    const distinct = new Set(values.map((v: any) => v.value))
+  const recordStrict = (field: string, values: PolicyValueEntry[], winner: unknown) => {
+    const distinct = new Set(values.map((v) => v.value))
     if (distinct.size > 1) {
       resolved.push({
         field,
@@ -153,8 +300,8 @@ export function detectPolicyConflicts(layers: any[] = []): any {
       })
     }
   }
-  const recordMerged = (field: any, values: any, winner: any) => {
-    const distinct = new Set(values.map((v: any) => JSON.stringify(v.value ?? null)))
+  const recordMerged = (field: string, values: PolicyValueEntry[], winner: unknown) => {
+    const distinct = new Set(values.map((v) => JSON.stringify(v.value ?? null)))
     if (distinct.size > 1) {
       resolved.push({
         field,
@@ -164,42 +311,42 @@ export function detectPolicyConflicts(layers: any[] = []): any {
       })
     }
   }
-  recordStrict('replay.requireIsolation', normalized.map((l: any) => ({ source: l.source, value: l.policy.replay.requireIsolation })), requireIsolation)
-  recordStrict('replay.requireImageDigest', normalized.map((l: any) => ({ source: l.source, value: l.policy.replay.requireImageDigest })), requireImageDigest)
-  recordStrict('autoMergeMemoryAdd', normalized.map((l: any) => ({ source: l.source, value: l.policy.autoMergeMemoryAdd })), autoMergeMemoryAdd)
-  recordStrict('publish.enabled', normalized.map((l: any) => ({ source: l.source, value: l.policy.publish.enabled })), publishEnabled)
-  recordStrict('publish.allowSkills', normalized.map((l: any) => ({ source: l.source, value: l.policy.publish.allowSkills })), allowSkills)
+  recordStrict('replay.requireIsolation', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireIsolation })), requireIsolation)
+  recordStrict('replay.requireImageDigest', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireImageDigest })), requireImageDigest)
+  recordStrict('autoMergeMemoryAdd', normalized.map((l) => ({ source: l.source, value: l.policy.autoMergeMemoryAdd })), autoMergeMemoryAdd)
+  recordStrict('publish.enabled', normalized.map((l) => ({ source: l.source, value: l.policy.publish.enabled })), publishEnabled)
+  recordStrict('publish.allowSkills', normalized.map((l) => ({ source: l.source, value: l.policy.publish.allowSkills })), allowSkills)
   recordStrict(
     'skills.staticFindings',
-    normalized.map((l: any) => ({ source: l.source, value: l.policy.skills?.staticFindings ?? 'warn' })),
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.staticFindings ?? 'warn' })),
     staticFindings ?? 'warn',
   )
   recordMerged(
     'skills.allowedSkills',
-    normalized.map((l: any) => ({ source: l.source, value: l.policy.skills?.allowedSkills })),
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.allowedSkills })),
     allowedSkills,
   )
   recordMerged(
     'skills.deniedSkills',
-    normalized.map((l: any) => ({ source: l.source, value: l.policy.skills?.deniedSkills ?? [] })),
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.deniedSkills ?? [] })),
     deniedSkills ?? [],
   )
   recordMerged(
     'skills.deniedPublicKeys',
-    normalized.map((l: any) => ({ source: l.source, value: l.policy.skills?.deniedPublicKeys ?? [] })),
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.deniedPublicKeys ?? [] })),
     deniedPublicKeys ?? [],
   )
   recordMerged(
     'skills.exemptions',
-    normalized.map((l: any) => ({ source: l.source, value: l.policy.skills?.exemptions ?? [] })),
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.exemptions ?? [] })),
     exemptions ?? [],
   )
 
   // Non-ordered explicit fields: conflicting explicit values fail closed
   const explicitPrefixes = normalized
-    .filter((l: any) => typeof l.rawPolicy?.publish?.slugPrefix === 'string' && l.rawPolicy.publish.slugPrefix.trim() !== '')
-    .map((l: any) => ({ source: l.source, value: l.policy.publish.slugPrefix }))
-  const distinctPrefixes = [...new Set(explicitPrefixes.map((p: any) => p.value))]
+    .filter((l) => typeof l.rawPolicy?.publish?.slugPrefix === 'string' && l.rawPolicy.publish.slugPrefix.trim() !== '')
+    .map((l) => ({ source: l.source, value: l.policy.publish.slugPrefix }))
+  const distinctPrefixes = [...new Set(explicitPrefixes.map((p) => p.value))]
   if (distinctPrefixes.length > 1) {
     conflicts.push({
       kind: 'policy-field-conflict',
@@ -210,9 +357,9 @@ export function detectPolicyConflicts(layers: any[] = []): any {
   }
 
   const explicitVerifications = normalized
-    .filter((l: any) => typeof l.rawPolicy?.skills?.verification === 'string')
-    .map((l: any) => ({ source: l.source, value: l.policy.skills?.verification }))
-  const distinctVerifications = [...new Set(explicitVerifications.map((v: any) => v.value))]
+    .filter((l) => typeof l.rawPolicy?.skills?.verification === 'string')
+    .map((l) => ({ source: l.source, value: l.policy.skills?.verification }))
+  const distinctVerifications = [...new Set(explicitVerifications.map((v) => v.value))]
   if (distinctVerifications.length > 1) {
     conflicts.push({
       kind: 'policy-field-conflict',
@@ -223,18 +370,19 @@ export function detectPolicyConflicts(layers: any[] = []): any {
   }
 
   // Mandatory skill collisions with differing content digests fail closed
-  const mandatoryByName = new Map()
+  const mandatoryByName = new Map<string, Array<{ source: string; version: string | null; sha256: string | null }>>()
   for (const layer of normalized) {
     for (const skill of layer.skills) {
       if (!skill || skill.mandatory !== true || skill.status === 'deprecated') continue
-      const digest = skill.sha256 ?? (typeof skill.text === 'string' ? sha256(skill.text) : null)
+      const digest =
+        (skill.sha256 as string | null | undefined) ?? (typeof skill.text === 'string' ? sha256(skill.text) : null)
       const list = mandatoryByName.get(skill.name) ?? []
       list.push({ source: layer.source, version: layer.version, sha256: digest })
       mandatoryByName.set(skill.name, list)
     }
   }
   for (const [name, entries] of mandatoryByName) {
-    const digests = [...new Set(entries.map((e: any) => e.sha256).filter(Boolean))]
+    const digests = [...new Set(entries.map((e) => e.sha256).filter(Boolean))]
     if (digests.length > 1) {
       conflicts.push({
         kind: 'mandatory-skill-conflict',
@@ -274,11 +422,11 @@ export function detectPolicyConflicts(layers: any[] = []): any {
   return { ok: conflicts.length === 0, conflicts, resolved, merged }
 }
 
-function problem(kind: any, file: any, detail: any) {
+function problem(kind: string, file: string, detail: string): TeamPolicyProblem {
   return { kind, file, detail }
 }
 
-function plainObject(value: any) {
+function plainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
@@ -287,13 +435,13 @@ function plainObject(value: any) {
  * trimmed/deduplicated/sorted. The hash covers this structure only, never
  * operational fields such as `skills`, `version` or `publishedAt`.
  */
-export function canonicalTeamPolicy(policy: any = {}): any {
+export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
   const source = plainObject(policy) ? policy : {}
   const replay = plainObject(source.replay) ? source.replay : {}
   const publish = plainObject(source.publish) ? source.publish : {}
   const skills = plainObject(source.skills) ? source.skills : {}
   const denyProjects = Array.isArray(publish.denyProjects)
-    ? [...new Set(publish.denyProjects.map((name: any) => String(name).trim()).filter(Boolean))].sort()
+    ? [...new Set(publish.denyProjects.map((name: unknown) => String(name).trim()).filter(Boolean))].sort()
     : []
   const slugPrefix =
     typeof publish.slugPrefix === 'string' && /^[a-z0-9][a-z0-9-]*$/.test(publish.slugPrefix)
@@ -304,9 +452,11 @@ export function canonicalTeamPolicy(policy: any = {}): any {
   const requireMandatoryDigest = skills.requireMandatoryDigest === true
   const requireSignature = skills.requireSignature === true
   const trustedPublicKeys = Array.isArray(skills.trustedPublicKeys)
-    ? [...new Set(skills.trustedPublicKeys.filter((k: any) => typeof k === 'string' && k.includes('BEGIN PUBLIC KEY')).map((k: any) => k.trim()))].sort()
+    ? [...new Set(skills.trustedPublicKeys.filter((k: unknown): k is string => typeof k === 'string' && k.includes('BEGIN PUBLIC KEY')).map((k) => k.trim()))].sort()
     : undefined
-  const verification = ['before-after', 'replay'].includes(skills.verification) ? skills.verification : undefined
+  const verification = ['before-after', 'replay'].includes(skills.verification as string)
+    ? (skills.verification as string)
+    : undefined
   const staticFindings = skills.staticFindings === 'block' ? 'block' : undefined
   const allowedSkills = cleanSkillNames(skills.allowedSkills)
   const deniedSkillsList = cleanSkillNames(skills.deniedSkills)
@@ -317,12 +467,15 @@ export function canonicalTeamPolicy(policy: any = {}): any {
   const activeExemptions = exemptions && exemptions.length > 0 ? exemptions : undefined
   const verificationRules =
     Array.isArray(skills.verificationRules) && skills.verificationRules.length > 0 && !skillVerificationRulesError(skills.verificationRules)
-      ? skills.verificationRules.map((rule: any) => ({
-          match: Object.fromEntries(Object.entries(rule.match).sort(([a]: any, [b]: any) => a.localeCompare(b))),
-          require: rule.require,
-        }))
+      ? skills.verificationRules.map((rule: unknown) => {
+          const entry = rule as { match: Record<string, string>; require: unknown }
+          return {
+            match: Object.fromEntries(Object.entries(entry.match).sort(([a], [b]) => a.localeCompare(b))),
+            require: entry.require,
+          }
+        })
       : undefined
-  const canonical: any = {
+  const canonical: CanonicalTeamPolicy = {
     autoMergeMemoryAdd: source.autoMergeMemoryAdd === true,
     publish: {
       allowSkills: publish.allowSkills === true,
@@ -368,7 +521,7 @@ export function canonicalTeamPolicy(policy: any = {}): any {
 }
 
 /** The 64-hex SHA-256 of the canonical policy block. */
-export function teamPolicyHash(policy: any): string {
+export function teamPolicyHash(policy: unknown): string {
   return sha256(JSON.stringify(canonicalTeamPolicy(policy)))
 }
 
@@ -377,7 +530,7 @@ export function teamPolicyHash(policy: any): string {
  * (`replay.*` and `skills.verification*`), so changes to unrelated sections
  * such as `publish.*` do not falsely flag in-flight replay runs as drifted.
  */
-export function replayPolicyHash(policy: any): string {
+export function replayPolicyHash(policy: unknown): string {
   const canonical = canonicalTeamPolicy(policy)
   const slice = {
     replay: canonical.replay,
@@ -387,15 +540,15 @@ export function replayPolicyHash(policy: any): string {
   return sha256(JSON.stringify(slice))
 }
 
-export function normalizePolicy(raw: any, file: any): any {
-  const problems: any[] = []
-  const policy: any = canonicalTeamPolicy({})
+export function normalizePolicy(raw: unknown, file: string): NormalizedPolicy {
+  const problems: TeamPolicyProblem[] = []
+  const policy: CanonicalTeamPolicy = canonicalTeamPolicy({})
   if (raw === undefined) return { policy, problems }
   if (!plainObject(raw)) {
     problems.push(problem('manifest-policy', file, 'the team manifest "policy" must be a JSON object'))
     return { policy: null, problems }
   }
-  const checkKeys = (object: any, allowed: any, label: any) => {
+  const checkKeys = (object: Record<string, unknown>, allowed: readonly string[], label: string) => {
     for (const key of Object.keys(object)) {
       if (!allowed.includes(key)) {
         problems.push(problem('manifest-policy', file, `${label} has an unknown field ${JSON.stringify(key)}`))
@@ -415,7 +568,7 @@ export function normalizePolicy(raw: any, file: any): any {
       problems.push(problem('manifest-policy', file, 'policy.replay must be a JSON object'))
     } else {
       checkKeys(raw.replay, ['requireIsolation', 'requireImageDigest'], 'policy.replay')
-      for (const key of ['requireIsolation', 'requireImageDigest']) {
+      for (const key of ['requireIsolation', 'requireImageDigest'] as const) {
         if (raw.replay[key] === undefined) continue
         if (typeof raw.replay[key] !== 'boolean') {
           problems.push(problem('manifest-policy', file, `policy.replay.${key} must be true or false`))
@@ -430,7 +583,7 @@ export function normalizePolicy(raw: any, file: any): any {
       problems.push(problem('manifest-policy', file, 'policy.publish must be a JSON object'))
     } else {
       checkKeys(raw.publish, ['enabled', 'allowSkills', 'denyProjects', 'slugPrefix'], 'policy.publish')
-      for (const key of ['enabled', 'allowSkills']) {
+      for (const key of ['enabled', 'allowSkills'] as const) {
         if (raw.publish[key] === undefined) continue
         if (typeof raw.publish[key] !== 'boolean') {
           problems.push(problem('manifest-policy', file, `policy.publish.${key} must be true or false`))
@@ -442,7 +595,7 @@ export function normalizePolicy(raw: any, file: any): any {
         if (!Array.isArray(raw.publish.denyProjects)) {
           problems.push(problem('manifest-policy', file, 'policy.publish.denyProjects must be an array of project names'))
         } else {
-          const names: any[] = []
+          const names: string[] = []
           for (const entry of raw.publish.denyProjects) {
             if (typeof entry !== 'string' || entry.trim() === '') {
               problems.push(problem('manifest-policy', file, 'policy.publish.denyProjects must contain non-empty strings'))
@@ -477,8 +630,8 @@ export function normalizePolicy(raw: any, file: any): any {
         ],
         'policy.skills',
       )
-      const skillsPolicy: any = { requireDigest: false, requireMandatoryDigest: false }
-      for (const key of ['requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature']) {
+      const skillsPolicy: TeamSkillPolicy = { requireDigest: false, requireMandatoryDigest: false }
+      for (const key of ['requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature'] as const) {
         if (raw.skills[key] === undefined) continue
         if (typeof raw.skills[key] !== 'boolean') {
           problems.push(problem('manifest-policy', file, `policy.skills.${key} must be true or false`))
@@ -491,30 +644,30 @@ export function normalizePolicy(raw: any, file: any): any {
       if (raw.skills.trustedPublicKeys !== undefined) {
         if (
           !Array.isArray(raw.skills.trustedPublicKeys) ||
-          raw.skills.trustedPublicKeys.some((k: any) => typeof k !== 'string' || !k.includes('BEGIN PUBLIC KEY'))
+          raw.skills.trustedPublicKeys.some((k: unknown) => typeof k !== 'string' || !k.includes('BEGIN PUBLIC KEY'))
         ) {
           problems.push(problem('manifest-policy', file, 'policy.skills.trustedPublicKeys must be an array of PEM public keys'))
         } else if (raw.skills.trustedPublicKeys.length > 0) {
-          skillsPolicy.trustedPublicKeys = [...new Set(raw.skills.trustedPublicKeys.map((k: any) => k.trim()))].sort()
+          skillsPolicy.trustedPublicKeys = [...new Set(raw.skills.trustedPublicKeys.map((k: unknown) => (k as string).trim()))].sort()
         }
       }
       if (raw.skills.verification !== undefined) {
-        if (!['before-after', 'replay'].includes(raw.skills.verification)) {
+        if (!['before-after', 'replay'].includes(raw.skills.verification as string)) {
           problems.push(problem('manifest-policy', file, 'policy.skills.verification must be before-after or replay'))
         } else {
-          skillsPolicy.verification = raw.skills.verification
+          skillsPolicy.verification = raw.skills.verification as string
         }
       }
       if (raw.skills.verificationRules !== undefined) {
         const rulesErr = skillVerificationRulesError(raw.skills.verificationRules)
         if (rulesErr) {
           problems.push(problem('manifest-policy', file, `policy.skills.verificationRules ${rulesErr}`))
-        } else if (raw.skills.verificationRules.length > 0) {
-          skillsPolicy.verificationRules = raw.skills.verificationRules
+        } else if ((raw.skills.verificationRules as unknown[]).length > 0) {
+          skillsPolicy.verificationRules = raw.skills.verificationRules as TeamVerificationRule[]
         }
       }
       if (raw.skills.staticFindings !== undefined) {
-        if (!['warn', 'block'].includes(raw.skills.staticFindings)) {
+        if (!['warn', 'block'].includes(raw.skills.staticFindings as string)) {
           problems.push(problem('manifest-policy', file, 'policy.skills.staticFindings must be warn or block'))
         } else if (raw.skills.staticFindings === 'block') {
           skillsPolicy.staticFindings = 'block'
@@ -527,7 +680,7 @@ export function normalizePolicy(raw: any, file: any): any {
           problems.push(problem('manifest-policy', file, `policy.skills.${key} must be an array of at most 256 skill names`))
           continue
         }
-        let invalid = null
+        let invalid: unknown = null
         for (const entry of value) {
           if (typeof entry !== 'string' || !SKILL_NAME.test(entry.trim())) {
             invalid = entry
@@ -538,7 +691,7 @@ export function normalizePolicy(raw: any, file: any): any {
           problems.push(problem('manifest-policy', file, `policy.skills.${key} contains an invalid skill name: ${JSON.stringify(invalid)}`))
           continue
         }
-        const normalized = [...new Set(value.map((entry: any) => entry.trim()))].sort()
+        const normalized = [...new Set(value.map((entry: unknown) => (entry as string).trim()))].sort()
         if (key === 'allowedSkills') {
           // Present-but-empty is meaningful: no skill is allowed. Absence is
           // what means "no allowlist restriction".
@@ -551,11 +704,11 @@ export function normalizePolicy(raw: any, file: any): any {
         const value = raw.skills.deniedPublicKeys
         if (
           !Array.isArray(value) ||
-          value.some((k: any) => typeof k !== 'string' || !k.includes('BEGIN PUBLIC KEY'))
+          value.some((k: unknown) => typeof k !== 'string' || !k.includes('BEGIN PUBLIC KEY'))
         ) {
           problems.push(problem('manifest-policy', file, 'policy.skills.deniedPublicKeys must be an array of PEM public keys'))
         } else if (value.length > 0) {
-          skillsPolicy.deniedPublicKeys = [...new Set(value.map((k: any) => k.trim()))].sort()
+          skillsPolicy.deniedPublicKeys = [...new Set(value.map((k: unknown) => (k as string).trim()))].sort()
         }
       }
       if (raw.skills.exemptions !== undefined) {
@@ -563,8 +716,8 @@ export function normalizePolicy(raw: any, file: any): any {
         if (!Array.isArray(value) || value.length > 64) {
           problems.push(problem('manifest-policy', file, 'policy.skills.exemptions must be an array of at most 64 approval records'))
         } else if (value.length > 0) {
-          const seen = new Set()
-          const normalized: any[] = []
+          const seen = new Set<string>()
+          const normalized: TeamSkillExemption[] = []
           let entriesOk = true
           for (let index = 0; index < value.length; index += 1) {
             const entry = value[index]
@@ -613,11 +766,14 @@ export function normalizePolicy(raw: any, file: any): any {
             if (!validDay(entry.expiresAt)) {
               problems.push(problem('manifest-policy', file, `${label}.expiresAt must be a real YYYY-MM-DD calendar date`))
               entriesOk = false
-            } else if (validDay(entry.approvedAt) && entry.expiresAt < entry.approvedAt) {
+            } else if (
+              validDay(entry.approvedAt) &&
+              (entry.expiresAt as string) < (entry.approvedAt as string)
+            ) {
               problems.push(problem('manifest-policy', file, `${label}.expiresAt must not be earlier than approvedAt`))
               entriesOk = false
             }
-            let ticket: any
+            let ticket: string | undefined
             if (entry.ticket !== undefined) {
               ticket = typeof entry.ticket === 'string' ? entry.ticket.trim() : ''
               if (!ticket || ticket.length > 128 || /[\x00-\x1f\x7f]/.test(ticket)) {
@@ -635,19 +791,19 @@ export function normalizePolicy(raw: any, file: any): any {
             }
             if (entriesOk) {
               normalized.push({
-                skill,
-                code,
+                skill: skill as string,
+                code: code as string,
                 reason,
                 approvedBy,
-                approvedAt: entry.approvedAt,
-                expiresAt: entry.expiresAt,
+                approvedAt: entry.approvedAt as string,
+                expiresAt: entry.expiresAt as string,
                 ...(ticket !== undefined ? { ticket } : {}),
               })
             }
           }
           if (entriesOk && normalized.length > 0) {
             skillsPolicy.exemptions = normalized.sort(
-              (a: any, b: any) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code),
+              (a, b) => a.skill.localeCompare(b.skill) || a.code.localeCompare(b.code),
             )
           }
         }
@@ -681,9 +837,12 @@ export function normalizePolicy(raw: any, file: any): any {
  * An invalid team source forces the strictest values and marks the config so
  * callers can name the manifest failure instead of falling back to local rules.
  */
-export function applyTeamPolicy(config: any = {}, teamState: any = null): any {
+export function applyTeamPolicy(
+  config: Record<string, unknown> = {},
+  teamState: TeamStateInput | null = null,
+): Record<string, unknown> {
   if (!teamState || teamState.teamMode !== true) return config
-  const attach = (result: any) => {
+  const attach = (result: Record<string, unknown>) => {
     Object.defineProperty(result, '__teamState', { value: teamState, enumerable: false })
     return result
   }
@@ -742,10 +901,10 @@ export function applyTeamPolicy(config: any = {}, teamState: any = null): any {
  * monotonic intersection: a child team may tighten rules, never relax a
  * parent's security or governance restrictions.
  */
-export function mergeStrictTeamPolicy(parentPolicy: any, childPolicy: any): any {
+export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknown): CanonicalTeamPolicy {
   const p = canonicalTeamPolicy(parentPolicy)
   const c = canonicalTeamPolicy(childPolicy)
-  const merged: any = {
+  const merged: CanonicalTeamPolicy = {
     autoMergeMemoryAdd: p.autoMergeMemoryAdd && c.autoMergeMemoryAdd,
     publish: {
       allowSkills: p.publish.allowSkills && c.publish.allowSkills,
@@ -769,7 +928,7 @@ export function mergeStrictTeamPolicy(parentPolicy: any, childPolicy: any): any 
   // the other side's list (the parent's list still applies when the child adds
   // none).
   const trustedPublicKeys = (parentKeys.length > 0 && childKeys.length > 0
-    ? parentKeys.filter((key: any) => childKeys.includes(key))
+    ? parentKeys.filter((key) => childKeys.includes(key))
     : parentKeys.length > 0
       ? parentKeys
       : childKeys

@@ -9,12 +9,30 @@ import { discoverProjectRoot } from './scope.js'
 import { layout, memoryHash, readMemory, readUsage } from './store.js'
 import { sha256Bytes } from './util.js'
 import { SKILL_NAME } from './validate.js'
+import type { CliFlags } from './types.js'
 
-const object = (value: any) => value && typeof value === 'object' && !Array.isArray(value)
-const invalid = (): never => { throw new Error('Invalid stale baseline or unsafe project path') }
+interface BuildStaleOptions {
+  days?: number
+  now?: number
+  file?: string
+}
+
+interface LocalFile {
+  bytes: Buffer
+  mtime: number
+}
+
+interface StaleItem {
+  knowledgeId: string
+  reasons: string[]
+  lastUsed: string | null
+}
+
+const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+const invalid: () => never = () => { throw new Error('Invalid stale baseline or unsafe project path') }
 
 // 逐级检查，拒绝符号链接（包括断链）、特殊文件和越界路径。缺失文件单独报告。
-function localFile(root: any, name: any) {
+function localFile(root: string, name: string): LocalFile | null | undefined {
   const relative = path.relative(root, name)
   if (!relative || relative.split(path.sep).includes('..') || path.isAbsolute(relative)) invalid()
   let file = root
@@ -24,35 +42,38 @@ function localFile(root: any, name: any) {
     if (!stat) return null
     if (file === name) {
       if (!stat.isFile()) invalid()
-      return { bytes: fs.readFileSync(file, { flag: fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW } as any), mtime: stat.mtimeMs }
+      return { bytes: fs.readFileSync(file, { flag: (fs.constants.O_RDONLY | fs.constants.O_NOFOLLOW) as unknown as string }), mtime: stat.mtimeMs }
     }
     if (!stat.isDirectory()) invalid()
   }
 }
 
-function baselines(cwd: any, file: any) {
-  const items = new Map()
+function baselines(cwd: string, file: string | undefined): Map<string, string[]> {
+  const items = new Map<string, string[]>()
   if (file === undefined) return items
   const root = discoverProjectRoot(cwd)
-  function json(name: any) {
+  function json(name: string): unknown {
     const data = localFile(root, name)
     if (!data) invalid()
     return JSON.parse(data!.bytes.toString('utf8'))
   }
-  const input = json(path.resolve(fs.realpathSync(cwd), file))
-  if (!Array.isArray(input?.items)) invalid()
-  let manifest: any
+  const input = json(path.resolve(fs.realpathSync(cwd), file)) as { items?: unknown } | null | undefined
+  if (!input || !Array.isArray(input.items)) invalid()
+  let manifest: unknown
   for (const item of input.items) {
     if (!object(item) || typeof item.knowledgeId !== 'string' || !versionedId.test(item.knowledgeId) || items.has(item.knowledgeId)) invalid()
     const { dependencies = {}, files = {} } = item
     if (!object(dependencies) || !object(files) || !(Object.keys(dependencies).length + Object.keys(files).length)) invalid()
-    const reasons = new Set()
+    const reasons = new Set<string>()
     for (const [name, expected] of Object.entries(dependencies)) {
       if (!name || typeof expected !== 'string' || !expected.trim()) invalid()
       manifest ??= json(path.join(root, 'package.json'))
       if (!object(manifest)) invalid()
       const sections = ['dependencies', 'devDependencies', 'peerDependencies', 'optionalDependencies']
-      const versions = sections.flatMap((key: any) => object(manifest[key]) && Object.hasOwn(manifest[key], name) ? [manifest[key][name]] : [])
+      const versions = sections.flatMap((key) => {
+        const section = (manifest as Record<string, unknown>)[key]
+        return object(section) && Object.hasOwn(section, name) ? [section[name]] : []
+      })
       if (!versions.length) reasons.add('dependency-missing')
       else if (!versions.includes(expected)) reasons.add('dependency-changed')
     }
@@ -67,12 +88,12 @@ function baselines(cwd: any, file: any) {
   return items
 }
 
-export function buildStale(scope: any, cwd: any, { days = 30, now = Date.now(), file }: any = {}) {
+export function buildStale(scope: string, cwd: string, { days = 30, now = Date.now(), file }: BuildStaleOptions = {}) {
   const start = now - days * 86400000
   const window = { days, start: new Date(start).toISOString(), end: new Date(now).toISOString() }
-  const warnings = new Set()
+  const warnings = new Set<string>()
   const bases = baselines(cwd, file)
-  const reads = new Map()
+  const reads = new Map<string, number>()
   let complete = true
   for (const row of readUsage(scope, { cwd, onError: () => { complete = false } })) {
     if (row?.scope !== scope || isFixture(row)) continue
@@ -81,9 +102,9 @@ export function buildStale(scope: any, cwd: any, { days = 30, now = Date.now(), 
     if (versionedId.test(id) && ts <= now && ts > (reads.get(id) ?? -Infinity)) reads.set(id, ts)
   }
   if (!complete) warnings.add('Incomplete usage history. Inactivity check skipped.')
-  const items: any[] = []
+  const items: StaleItem[] = []
   let checked = 0
-  function check(knowledgeId: any, created: any, expired: any) {
+  function check(knowledgeId: string, created: number, expired: boolean): void {
     if (!versionedId.test(knowledgeId)) return
     checked++
     const reasons = bases.get(knowledgeId) ?? []
@@ -110,25 +131,25 @@ export function buildStale(scope: any, cwd: any, { days = 30, now = Date.now(), 
     }
   }
   if (bases.size) warnings.add('Some baselines did not match a current knowledge version.')
-  items.sort((a: any, b: any) => a.knowledgeId.localeCompare(b.knowledgeId))
+  items.sort((a, b) => a.knowledgeId.localeCompare(b.knowledgeId))
   const note = 'Review only. Inactivity means no recorded use of this version in the window. No knowledge was changed.'
   return { scope, window, checked, total: items.length, items, warnings: [...warnings], note }
 }
 
-export function cmdStale(flags: any, args: any, cwd: any) {
+export function cmdStale(flags: CliFlags, args: string[], cwd: string): void {
   if (args.length || flags.write || flags.rollback) die('stale is read-only and takes no positional arguments', 2)
   const scope = resolvedScope(flags, cwd)
   const days = Number(flags.days ?? 30)
   assertDays(days, 'stale')
   const zh = resolveLocale(flags.locale) === 'zh'
-  let report: any
+  let report: ReturnType<typeof buildStale>
   try { report = buildStale(scope, cwd, { days, file: flags.file }) }
   catch { die(zh ? '无法安全读取复核数据，请核对项目路径和基准格式。' : 'Cannot read stale data. Check project paths and baseline format.', 2) }
-  const labels: any = { expired: '已过有效期', inactive: '近期无使用记录', 'file-changed': '文件已变更', 'file-missing': '文件缺失',
+  const labels: Record<string, string> = { expired: '已过有效期', inactive: '近期无使用记录', 'file-changed': '文件已变更', 'file-missing': '文件缺失',
     'dependency-changed': '依赖声明已变更', 'dependency-missing': '依赖声明缺失' }
   const lines = [zh ? `过期复核（${scope}，近 ${days} 天）${report.total}/${report.checked}` : `Stale review (${scope}, last ${days}d) · ${report.total}/${report.checked}`]
-  for (const item of report.items) lines.push(`${item.knowledgeId}  ${item.reasons.map((r: any) => zh ? labels[r] : r).join(', ')}  ${item.lastUsed ?? '—'}`)
-  const warnings: any = {
+  for (const item of report.items) lines.push(`${item.knowledgeId}  ${item.reasons.map((r) => zh ? labels[r] : r).join(', ')}  ${item.lastUsed ?? '—'}`)
+  const warnings: Record<string, string> = {
     'Incomplete usage history. Inactivity check skipped.': '使用记录不完整，已跳过闲置检查。',
     'Unreadable memory data.': '无法读取记忆数据。',
     'Skipped unreadable or linked skill.': '已跳过无法读取或通过符号链接引入的技能。',

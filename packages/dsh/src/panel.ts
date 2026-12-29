@@ -27,6 +27,9 @@ import {
   runKernelJson,
   watchStore,
 } from './panel-kernel.js'
+import type { KernelRunner, StoreWatcher } from './panel-kernel.js'
+import type { Reflector } from './reflection.js'
+import type { ShortcutResult } from './shortcuts.js'
 import {
   ACTIONS,
   json,
@@ -53,6 +56,102 @@ export {
   safeRef,
   sameOrigin,
   watchStore,
+}
+
+/** One browser request as the panel routes see it. */
+export interface PanelRequest {
+  headers?: { get: (name: string) => string | null }
+  url?: unknown
+  json?: () => Promise<unknown>
+}
+
+/** Inputs for the panel, injected so tests need no Host, browser or real store. */
+export interface PanelOptions {
+  scope?: string
+  root?: string | null
+  run?: KernelRunner | null
+  runFeedback?: KernelRunner
+  taskProject?: string | null
+  readReceipt?: () => unknown
+  environment?: () => string | null
+  watch?: typeof watchStore
+  resolveRoot?: (() => Promise<string | null>) | null
+  debounceMs?: number
+  stateFile?: string | null
+  reflector?: Reflector | null
+  now?: () => number
+  ledger?: string | null
+}
+
+interface Ticket<T> {
+  locale: string | null
+  promise: Promise<T> | null
+}
+
+interface ReportSuccess {
+  ok: true
+  value: unknown
+  revision: number
+  ms?: number
+  cached?: boolean
+  targetRevision?: number
+  throttled?: boolean
+  stale?: boolean
+}
+
+interface ReportFailure {
+  ok: false
+  error: string
+  code: number | null
+  revision: number
+  ms: number
+  locale: string | null
+  throttled?: boolean
+}
+
+type ReportAnswer = ReportSuccess | ReportFailure
+
+interface AssetsSuccess {
+  ok: true
+  value: unknown
+  revision: number
+  ms?: number
+  cached?: boolean
+}
+
+interface AssetsFailure {
+  ok: false
+  error: string
+  code: number | null
+  revision: number
+  ms: number
+}
+
+type AssetsAnswer = AssetsSuccess | AssetsFailure
+
+interface PanelSuccess {
+  ok: true
+  value: unknown
+  ms?: number
+}
+
+interface PanelFailure {
+  ok: false
+  error: string
+  code: number | null
+  ms?: number
+}
+
+type PanelAnswer = PanelSuccess | PanelFailure
+
+type TeamAnswer =
+  | { ok: true; value: { configured: false } | { configured: true; file: string; ledger: unknown } }
+  | { ok: false; error: string; code: null }
+
+interface ActionInput {
+  action?: unknown
+  id?: unknown
+  reason?: unknown
 }
 
 /** 浏览器端共享的路由白名单。 */
@@ -104,21 +203,21 @@ export function createPanel({
   // `nebis.ledger` document (`nebis-ledger merge --out`). Null is the normal
   // state — a team is a thing a team decides to have, not a default.
   ledger = null,
-}: any = {}) {
-  let revision: any = 1
-  let storeRoot: any = root
-  let disposed: any = false
-  let watcher: any = null
-  let debounce: any = null
-  let lastError: any = null
-  let reportCache: any = null
-  let reportInflight: any = null
-  let lastSpawnAt: any = -Infinity
-  let lastFailure: any = null
-  let resolving: any = null
-  let tracesInFlight: any = 0
-  let assetsCache: any = null
-  let assetsInflight: any = null
+}: PanelOptions = {}) {
+  let revision = 1
+  let storeRoot: string | null = root
+  let disposed = false
+  let watcher: StoreWatcher | null = null
+  let debounce: ReturnType<typeof setTimeout> | null = null
+  let lastError: string | null = null
+  let reportCache: { key: string; revision: number; locale: string | null; value: unknown } | null = null
+  let reportInflight: Ticket<ReportAnswer> | null = null
+  let lastSpawnAt = -Infinity
+  let lastFailure: ReportFailure | null = null
+  let resolving: Promise<void> | null = null
+  let tracesInFlight = 0
+  let assetsCache: { key: string; revision: number; locale: string | null; value: unknown } | null = null
+  let assetsInflight: Ticket<AssetsAnswer> | null = null
 
   const kernel = run ?? runKernelJson({ scope })
   // A client that reloads twice in a second must not fork two kernels; a report
@@ -138,10 +237,10 @@ export function createPanel({
     debounce.unref?.()
   }
 
-  let lastAttachAt: any = -Infinity
-  let watcherGeneration: any = 0
+  let lastAttachAt = -Infinity
+  let watcherGeneration = 0
   const attachRetryMs = 10000
-  const attach = (dir: any) => {
+  const attach = (dir: string) => {
     // A watcher must not outlive the effect that owns it. Resolution is
     // asynchronous, so an unload that lands mid-resolution would otherwise attach
     // one *after* disposal — a handle nothing will close until the Host exits.
@@ -155,11 +254,12 @@ export function createPanel({
     watcher?.close()
     watcher = null
     const generation = ++watcherGeneration
-    let handle: any = null
+    let handle: StoreWatcher | null = null
     try {
       handle = watch(dir, () => bump(), {
-        onError: (err: any) => {
-          lastError = `the store watcher stopped (${err?.code ?? err?.message ?? 'unknown'}); retrying`
+        onError: (err: unknown) => {
+          const detail = err as { code?: unknown; message?: unknown } | null | undefined
+          lastError = `the store watcher stopped (${detail?.code ?? detail?.message ?? 'unknown'}); retrying`
           // The failed store still owns live fs.watch handles; clearing the
           // reference without closing them leaked them and let their late
           // callbacks clear a newer watcher.
@@ -177,8 +277,9 @@ export function createPanel({
       } else {
         lastError = null
       }
-    } catch (err: any) {
-      lastError = `could not watch ${dir}: ${err?.code ?? err?.message ?? 'unknown'}`
+    } catch (err: unknown) {
+      const detail = err as { code?: unknown; message?: unknown } | null | undefined
+      lastError = `could not watch ${dir}: ${detail?.code ?? detail?.message ?? 'unknown'}`
       try { handle?.close?.() } catch { /* already closed */ }
       if (watcherGeneration === generation) watcher = null
     }
@@ -227,6 +328,14 @@ export function createPanel({
   }
 
   const shortcuts = createShortcuts({ run: kernel, scope, runFeedback, taskProject, readReceipt, now })
+  const shortcutDispatch: Record<string, (...args: unknown[]) => Promise<ShortcutResult<unknown>>> = {
+    governInspect: (ids) => shortcuts.governInspect(ids),
+    governPreview: (decision) => shortcuts.governPreview(decision),
+    corrections: () => shortcuts.corrections(),
+    correctionPreview: (decision) => shortcuts.correctionPreview(decision),
+    correctionConfirm: (token) => shortcuts.correctionConfirm(token),
+    knowledge: () => shortcuts.knowledge(),
+  }
   const assistant = createAssistant({
     run: kernel, scope, shortcuts, stateFile, reflector, now, environment,
     due,
@@ -258,7 +367,7 @@ export function createPanel({
    * switches language, so the cache holding the other language never reaches
    * a reader.
    */
-  const report = async (locale: any = null) => {
+  const report = async (locale: string | null = null): Promise<ReportAnswer> => {
     void ensureRoot()
     const key = `${revision}|${locale ?? ''}`
     if (reportCache !== null && reportCache.key === key) {
@@ -267,7 +376,7 @@ export function createPanel({
     // A read already in flight answers the same question. A read in flight for
     // *another* language does not: handing its document to this reader would be
     // the one way the cache's other language could reach a page.
-    if (reportInflight !== null && reportInflight.locale === locale) return reportInflight.promise
+    if (reportInflight !== null && reportInflight.locale === locale) return reportInflight.promise!
     // The gap protects a *failing* kernel as much as a healthy one: with no cache
     // to answer from, answering every request spawned a process per request — a
     // broken install (`nebis` off PATH) forked one per poll, forever.
@@ -300,9 +409,9 @@ export function createPanel({
     const at = revision
     // The ticket is assigned before the read starts, so a read that settles
     // synchronously clears the slot it actually took rather than a later one.
-    const ticket: any = { locale, promise: null }
+    const ticket: Ticket<ReportAnswer> = { locale, promise: null }
     reportInflight = ticket
-    ticket.promise = (async () => {
+    ticket.promise = (async (): Promise<ReportAnswer> => {
       try {
         const result = await kernel(locale === null ? ['report'] : ['report', '--locale', locale])
         if (result.ok) {
@@ -313,14 +422,15 @@ export function createPanel({
           void ensureRoot()
           return { ok: true, value: result.value, revision: at, ms: result.ms }
         }
-        lastError = result.error ?? 'report failed'
-        lastFailure = { ok: false, error: lastError, code: result.code ?? null, revision: at, ms: result.ms, locale }
+        const error = result.error ?? 'report failed'
+        lastError = error
+        lastFailure = { ok: false, error, code: result.code ?? null, revision: at, ms: result.ms, locale }
         return lastFailure
       } finally {
         if (reportInflight === ticket) reportInflight = null
       }
     })()
-    return ticket.promise
+    return ticket.promise!
   }
 
   /**
@@ -332,17 +442,17 @@ export function createPanel({
    * cannot fork a kernel per tick. A failure is not cached; the page records
    * the attempt and asks again only when the revision or language changes.
    */
-  const assets = async (locale: any = null) => {
+  const assets = async (locale: string | null = null): Promise<AssetsAnswer> => {
     void ensureRoot()
     const key = `${revision}|${locale ?? ''}`
     if (assetsCache !== null && assetsCache.key === key) {
       return { ok: true, value: assetsCache.value, revision, cached: true }
     }
-    if (assetsInflight !== null && assetsInflight.locale === locale) return assetsInflight.promise
+    if (assetsInflight !== null && assetsInflight.locale === locale) return assetsInflight.promise!
     const at = revision
-    const ticket: any = { locale, promise: null }
+    const ticket: Ticket<AssetsAnswer> = { locale, promise: null }
     assetsInflight = ticket
-    ticket.promise = (async () => {
+    ticket.promise = (async (): Promise<AssetsAnswer> => {
       try {
         const result = await kernel(locale === null ? ['ui'] : ['ui', '--locale', locale])
         if (result.ok) {
@@ -354,7 +464,7 @@ export function createPanel({
         if (assetsInflight === ticket) assetsInflight = null
       }
     })()
-    return ticket.promise
+    return ticket.promise!
   }
 
   /**
@@ -364,7 +474,7 @@ export function createPanel({
    * never passes `--force`, never accepts a path, and never merges: the
    * proposal it creates still goes through the ordinary review gate.
    */
-  const capture = async (input: any, locale: any = null) => {
+  const capture = async (input: unknown, locale: string | null = null): Promise<PanelAnswer> => {
     const entry = safeCaptureInput(input)
     if (entry === null) return { ok: false, error: 'invalid capture', code: 400 }
     const args = ['import', '--draft', '--write']
@@ -380,7 +490,7 @@ export function createPanel({
     return { ok: false, error: result.error ?? 'the capture could not be saved', code: result.code ?? null, ms: result.ms }
   }
 
-  const trace = async (ref: any, locale: any = null) => {
+  const trace = async (ref: unknown, locale: string | null = null): Promise<PanelAnswer> => {
     const safe = safeRef(ref)
     if (safe === null) return { ok: false, error: 'ref is not a proposal id, a skill name or a session id', code: 400 }
     // A trace is a kernel spawn, so a client that keeps asking must not keep
@@ -407,7 +517,7 @@ export function createPanel({
    * body that would be written is in it, because that body is what is being
    * approved.
    */
-  const proposal = async (id: any, locale: any = null) => {
+  const proposal = async (id: unknown, locale: string | null = null): Promise<PanelAnswer> => {
     const safe = safeProposalId(id)
     if (safe === null) return { ok: false, error: 'id is not a proposal id', code: 400 }
     const result = await kernel(
@@ -425,7 +535,7 @@ export function createPanel({
    * `nebis explain <id>`, which asks the same judge `proposal accept` does. The
    * page asks for it when the reader asks, because it is a spawn.
    */
-  const explain = async (id: any, locale: any = null) => {
+  const explain = async (id: unknown, locale: string | null = null): Promise<PanelAnswer> => {
     const safe = safeProposalId(id)
     if (safe === null) return { ok: false, error: 'id is not a proposal id', code: 400 }
     const result = await kernel(
@@ -449,21 +559,22 @@ export function createPanel({
    * is handed over, because a page that rendered any JSON as a team account
    * would show a wrong number as confidently as a right one.
    */
-  const team = async () => {
+  const team = async (): Promise<TeamAnswer> => {
     if (ledger === null) return { ok: true, value: { configured: false } }
-    let text: any
+    let text: string
     try {
       text = fs.readFileSync(ledger, 'utf8')
-    } catch (err: any) {
-      return { ok: false, error: `could not read the team ledger (${err.code ?? err.message}): ${ledger}`, code: null }
+    } catch (err: unknown) {
+      const detail = err as { code?: unknown; message?: unknown }
+      return { ok: false, error: `could not read the team ledger (${detail.code ?? detail.message}): ${ledger}`, code: null }
     }
-    let parsed: any
+    let parsed: unknown
     try {
       parsed = JSON.parse(text)
-    } catch (err: any) {
-      return { ok: false, error: `the team ledger is not valid JSON (${err.message}): ${ledger}`, code: null }
+    } catch (err: unknown) {
+      return { ok: false, error: `the team ledger is not valid JSON (${(err as { message?: unknown }).message}): ${ledger}`, code: null }
     }
-    if (parsed === null || typeof parsed !== 'object' || parsed.format !== LEDGER_FORMAT) {
+    if (parsed === null || typeof parsed !== 'object' || (parsed as { format?: unknown }).format !== LEDGER_FORMAT) {
       return { ok: false, error: `not a ${LEDGER_FORMAT} document: ${ledger}`, code: null }
     }
     return { ok: true, value: { configured: true, file: ledger, ledger: parsed } }
@@ -480,7 +591,7 @@ export function createPanel({
    * The argv is assembled here from an allow-list and two fenced values, so
    * nothing the browser sends can become an option of its own.
    */
-  const action = async ({ action: verb, id, reason }: any, locale: any = null) => {
+  const action = async ({ action: verb, id, reason }: ActionInput, locale: string | null = null): Promise<PanelAnswer> => {
     const safeAction_ = safeAction(verb)
     if (safeAction_ === null) return { ok: false, error: 'action must be accept or reject', code: 400 }
     const safe = safeProposalId(id)
@@ -498,7 +609,10 @@ export function createPanel({
       // The store moved, so the page has something new to show. The watcher will
       // notice on its own; bumping here makes the next poll see it at once.
       revision += 1
-      if (safeAction_ === 'accept') assistant.accepted(safe, result.value, reportCache?.value?.gate?.pending?.rows?.find((row: any) => row.id === safe))
+      if (safeAction_ === 'accept') {
+        const pendingRows = (reportCache?.value as { gate?: { pending?: { rows?: unknown[] } } } | null | undefined)?.gate?.pending?.rows
+        assistant.accepted(safe, result.value, pendingRows?.find((row) => (row as { id?: unknown }).id === safe))
+      }
       return { ok: true, value: result.value, ms: result.ms }
     }
     // A refusal from the kernel is an answer, not a failure of the page: the
@@ -544,14 +658,14 @@ export function createPanel({
         // The report route reads the body's language, because the sentences in
         // the document are written in the reader's language: a Chinese interface
         // should not have to read an English sentence beside every refusal.
-        [PANEL_ROUTES.report]: async (request: any) => {
+        [PANEL_ROUTES.report]: async (request: PanelRequest) => {
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           return json(await report(safeLocale(body?.locale)))
         },
         // The same asset document the standalone page is built from. Read-only,
         // one language per answer, and keyed by revision on the host side.
-        [PANEL_ROUTES.assets]: async (request: any) => {
+        [PANEL_ROUTES.assets]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
@@ -560,7 +674,7 @@ export function createPanel({
         },
         // A capture only ever becomes a pending proposal. `--force` is not in
         // the argv and the document is fenced by `safeCaptureInput` above.
-        [PANEL_ROUTES.capture]: async (request: any) => {
+        [PANEL_ROUTES.capture]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           if (!/^application\/json(?:\s*;|$)/i.test(request?.headers?.get('content-type') ?? '')) {
             return json({ ok: false, error: 'JSON required', code: 415 }, 415)
@@ -570,14 +684,14 @@ export function createPanel({
           const answer = await capture(body, safeLocale(body?.locale))
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : answer.code === 403 ? 403 : 200)
         },
-        [PANEL_ROUTES.trace]: async (request: any) => {
+        [PANEL_ROUTES.trace]: async (request: PanelRequest) => {
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           const answer = await trace(body?.ref, safeLocale(body?.locale))
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
         },
         // The summary a human approves, and the two actions that can follow it.
-        [PANEL_ROUTES.proposal]: async (request: any) => {
+        [PANEL_ROUTES.proposal]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
@@ -585,29 +699,29 @@ export function createPanel({
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
         },
         // The same fence as `proposal`: one proposal id, read-only, same origin.
-        [PANEL_ROUTES.explain]: async (request: any) => {
+        [PANEL_ROUTES.explain]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)
           const answer = await explain(body?.id, safeLocale(body?.locale))
           return json(answer, answer.ok ? 200 : answer.code === 400 ? 400 : 200)
         },
-        [PANEL_ROUTES.team]: async (request: any) => {
+        [PANEL_ROUTES.team]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const answer = await team()
           return json(answer)
         },
-        [PANEL_ROUTES.shortcut]: async (request: any) => {
+        [PANEL_ROUTES.shortcut]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           if (!/^application\/json(?:\s*;|$)/i.test(request?.headers?.get('content-type') ?? '')) {
             return json({ ok: false, error: 'JSON required', code: 415 }, 415)
           }
-          const body = await readBody(request)
+          const body = (await readBody(request)) as Record<string, unknown>
           const locale = safeLocale(body?.locale) ?? 'en'
           try {
             switch (body?.op) {
               case 'correctionSuggest':
-                if (body.confirmed !== true || Object.keys(body).some((key: any) => !['op', 'locale', 'confirmed', 'context'].includes(key))) {
+                if (body.confirmed !== true || Object.keys(body).some((key) => !['op', 'locale', 'confirmed', 'context'].includes(key))) {
                   return json({ ok: false, errorKey: 'quick.unavailable' }, 400)
                 }
                 return json(await assistant.suggest({ context: body.context, confirmed: true }))
@@ -618,19 +732,20 @@ export function createPanel({
               case 'correctionPreview':
               case 'correctionConfirm':
               case 'knowledge': {
-                const fields = body.op === 'governInspect' ? ['ids']
-                  : ['governPreview', 'correctionPreview'].includes(body.op) ? ['decision']
-                    : ['correctionConfirm', 'governConfirm'].includes(body.op) ? ['token'] : []
-                if (Object.keys(body).some((key: any) => !['op', 'locale', ...fields].includes(key)) ||
+                const op = body.op as string
+                const fields = op === 'governInspect' ? ['ids']
+                  : ['governPreview', 'correctionPreview'].includes(op) ? ['decision']
+                    : ['correctionConfirm', 'governConfirm'].includes(op) ? ['token'] : []
+                if (Object.keys(body).some((key) => !['op', 'locale', ...fields].includes(key)) ||
                     (body.locale != null && !safeLocale(body.locale))) {
                   return json({ ok: false, error: 'Invalid shortcut arguments', code: 400 }, 400)
                 }
-                const answer = body.op === 'governConfirm' ? await assistant.govern(body.token)
-                  : await (shortcuts as any)[body.op](...fields.map((key: any) => body[key]))
-                if (answer.ok && ['correctionConfirm', 'governConfirm'].includes(body.op)) revision += 1
+                const answer = op === 'governConfirm' ? await assistant.govern(body.token)
+                  : await shortcutDispatch[op](...fields.map((key) => body[key]))
+                if (answer.ok && ['correctionConfirm', 'governConfirm'].includes(op)) revision += 1
                 // 不把旧内核帮助、文件路径或错误输出传给任务与知识面板。
-                if (!answer.ok) return json({ ok: false, errorKey: body.op.startsWith('govern') ? 'gov.staleReview'
-                  : body.op === 'correctionPreview' ? 'quick.failed' : fields.length ? 'task.stale' : 'quick.unavailable' })
+                if (!answer.ok) return json({ ok: false, errorKey: op.startsWith('govern') ? 'gov.staleReview'
+                  : op === 'correctionPreview' ? 'quick.failed' : fields.length ? 'task.stale' : 'quick.unavailable' })
                 return json(answer)
               }
               case 'today': return json(await shortcuts.today(locale))
@@ -644,11 +759,11 @@ export function createPanel({
               case 'reflect': return json(await assistant.reflect())
               default: return json({ ok: false, error: 'unknown shortcut', code: 400 }, 400)
             }
-          } catch (error: any) {
-            return json({ ok: false, error: String(error.message ?? error).slice(0, 400) })
+          } catch (error: unknown) {
+            return json({ ok: false, error: String((error as { message?: unknown }).message ?? error).slice(0, 400) })
           }
         },
-        [PANEL_ROUTES.action]: async (request: any) => {
+        [PANEL_ROUTES.action]: async (request: PanelRequest) => {
           if (!sameOrigin(request)) return json({ ok: false, error: 'this route is same-origin only', code: 403 }, 403)
           const body = await readBody(request)
           if (body === null) return json({ ok: false, error: 'body is not JSON', code: 400 }, 400)

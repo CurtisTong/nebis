@@ -45,6 +45,17 @@ import path from 'node:path'
 
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, recallCapabilities } from './adapters-catalog.js'
 export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION } from './adapters-catalog.js'
+import type {
+  Adapter,
+  AdapterCapabilities,
+  AdapterMcpConfig,
+  AdapterPack,
+  RecallCapability,
+  SupportLevelName,
+  VerificationEvidenceEntry,
+  VerificationLevels,
+} from './adapters-catalog.js'
+export type { Adapter, AdapterCapabilities, AdapterMcpConfig, AdapterPack, VerificationLevels } from './adapters-catalog.js'
 
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
@@ -59,7 +70,7 @@ const MANIFEST = 'nebis-adapter.json'
 // KNOWN_EXTERNAL 的声明是内核的兜底：已安装的清单可以补齐字段，但旧版本清单
 // 缺少的字段不会因此丢失。
 
-function readIf(p: any) {
+function readIf(p: string): string | null {
   try {
     return fs.readFileSync(p, 'utf8')
   } catch {
@@ -67,7 +78,7 @@ function readIf(p: any) {
   }
 }
 
-function isDirectory(p: any) {
+function isDirectory(p: string): boolean {
   try {
     return fs.statSync(p).isDirectory()
   } catch {
@@ -75,15 +86,124 @@ function isDirectory(p: any) {
   }
 }
 
-function readJsonIf(p: any) {
+function readJsonIf<T = unknown>(p: string): T | null {
   const text = readIf(p)
   if (text === null) return null
   try {
-    return JSON.parse(text)
+    return JSON.parse(text) as T
   } catch {
     return null
   }
 }
+
+interface AdapterManifest {
+  id?: string
+  label?: string
+  supportLevel?: string
+  tier?: string | null
+  mechanism?: string
+  translator?: string
+  capabilities?: AdapterCapabilities
+  resume?: string
+  projectFiles?: unknown
+  homeFiles?: unknown
+  projectDirs?: unknown
+  homeDirs?: unknown
+  wire?: Adapter['wire']
+  exportTargets?: Adapter['exportTargets']
+  mcpConfig?: AdapterMcpConfig
+  pack?: AdapterPack
+  notes?: string[]
+  protectedPaths?: unknown
+  [key: string]: unknown
+}
+
+interface PackageJsonLike {
+  name?: string
+  version?: string
+}
+
+interface McpConfigEntry {
+  scope: string
+  path: string
+  configured: boolean
+  command: string | null
+  args: string[] | null
+  commandExists: boolean | null
+  problem: string | null
+}
+
+export interface McpConfigSummary {
+  configured: boolean
+  server: string
+  path: string | null
+  command: string | null
+  args: string[] | null
+  commandExists: boolean | null
+  problem: string | null
+  entries: Array<{ scope: string; path: string; configured: boolean; commandExists: boolean | null; problem: string | null }>
+}
+
+export interface McpConfigInspection {
+  summary: McpConfigSummary
+  entries: McpConfigEntry[]
+}
+
+export interface AdapterInspection {
+  id: string
+  label: string
+  supportLevel: string
+  supportLabel: string
+  supportLabelZh: string
+  tier?: string
+  mechanism: string
+  autoRecall: { supported: boolean; event: string | null; optIn: string | null; gap: string | null }
+  source: string
+  packageName: string | undefined
+  packageVersion?: string
+  status: string
+  files: Array<{ path: string; kind: string; exists: boolean; configured: boolean }>
+  notes: string[]
+  resume: string | null
+  verification: VerificationLevels
+  verifiedOn: string | null
+  testedVersion: string | null
+  testedAt: string | null
+  supportEvidence: VerificationEvidenceEntry[]
+  gaps: string[]
+  verified: number
+  mcp?: McpConfigSummary
+}
+
+interface ZcodeHookHandler {
+  type?: unknown
+  enabled?: unknown
+  command?: string
+}
+
+interface ZcodeHookGroup {
+  enabled?: unknown
+  matcher?: unknown
+  hooks?: ZcodeHookHandler[]
+}
+
+interface ZcodeHooksConfig {
+  enabled?: unknown
+  events?: Record<string, ZcodeHookGroup[]>
+}
+
+interface MeasuredVerification {
+  tier: string | null
+  supportLevel: string
+  levels: VerificationLevels
+  testedVersion: string | null
+  testedAt: string | null
+  verifiedOn: string | null
+  evidence?: VerificationEvidenceEntry[]
+  gaps: string[]
+}
+
+const LEVELS = ['schema', 'runtime', 'events', 'e2e'] as const
 
 /* ------------------------------------------------------------ discovery */
 
@@ -104,15 +224,15 @@ function readJsonIf(p: any) {
  * Order is precedence: NEBIS_ADAPTERS > NEBIS_ADAPTER_PATHS > roots walked up
  * from cwd > the kernel's own install root. First manifest for an id wins.
  */
-function envRoots(value: any) {
-  const roots: any[] = []
+function envRoots(value: unknown): string[] {
+  const roots: string[] = []
   for (const dir of String(value ?? '').split(path.delimiter)) {
     if (dir.trim()) roots.push(path.resolve(dir))
   }
   return roots
 }
 
-function nodeModulesRoots(cwd: any, kernelRoot: any) {
+function nodeModulesRoots(cwd: string, kernelRoot: string | null): string[] {
   const roots = new Set<string>()
   for (const dir of envRoots(process.env.NEBIS_ADAPTERS)) roots.add(dir)
   // Host-declared roots come before anything derived from cwd, because the
@@ -137,13 +257,13 @@ function nodeModulesRoots(cwd: any, kernelRoot: any) {
 }
 
 /** Read every manifest reachable from the given node_modules roots. */
-export function discoverExternal({ cwd = process.cwd(), kernelRoot = null }: any = {}) {
-  const found: any[] = []
-  const seen = new Set()
+export function discoverExternal({ cwd = process.cwd(), kernelRoot = null }: { cwd?: string; kernelRoot?: string | null } = {}): Adapter[] {
+  const found: Adapter[] = []
+  const seen = new Set<string>()
 
   for (const nm of nodeModulesRoots(cwd, kernelRoot)) {
     if (!fs.existsSync(nm)) continue
-    const candidates: any[] = []
+    const candidates: string[] = []
 
     const scopeDir = path.join(nm, '@nebis')
     if (fs.existsSync(scopeDir)) {
@@ -158,7 +278,7 @@ export function discoverExternal({ cwd = process.cwd(), kernelRoot = null }: any
     for (const dir of candidates) {
       const manifestPath = path.join(dir, MANIFEST)
       if (!fs.existsSync(manifestPath)) continue
-      const manifest = readJsonIf(manifestPath)
+      const manifest = readJsonIf<AdapterManifest>(manifestPath)
       if (!manifest?.id || seen.has(manifest.id)) continue
       seen.add(manifest.id)
       found.push({
@@ -168,38 +288,38 @@ export function discoverExternal({ cwd = process.cwd(), kernelRoot = null }: any
         packageDir: dir,
         // manifests carry paths as arrays of strings; the kernel wants resolvers
         projectFiles: Array.isArray(manifest.projectFiles)
-          ? (cwd: any) => manifest.projectFiles.map((p: any) => path.join(cwd, p))
+          ? (cwd: string) => (manifest.projectFiles as string[]).map((p) => path.join(cwd, p))
           : undefined,
         homeFiles: Array.isArray(manifest.homeFiles)
-          ? (home: any) => manifest.homeFiles.map((p: any) => path.join(home, p))
+          ? (home: string) => (manifest.homeFiles as string[]).map((p) => path.join(home, p))
           : undefined,
         projectDirs: Array.isArray(manifest.projectDirs)
-          ? (cwd: any) => manifest.projectDirs.map((p: any) => path.join(cwd, p))
+          ? (cwd: string) => (manifest.projectDirs as string[]).map((p) => path.join(cwd, p))
           : undefined,
         homeDirs: Array.isArray(manifest.homeDirs)
-          ? (home: any) => manifest.homeDirs.map((p: any) => path.join(home, p))
+          ? (home: string) => (manifest.homeDirs as string[]).map((p) => path.join(home, p))
           : undefined,
-        packageName: readJsonIf(path.join(dir, 'package.json'))?.name ?? path.basename(dir),
-        packageVersion: readJsonIf(path.join(dir, 'package.json'))?.version ?? null,
-      })
+        packageName: readJsonIf<PackageJsonLike>(path.join(dir, 'package.json'))?.name ?? path.basename(dir),
+        packageVersion: readJsonIf<PackageJsonLike>(path.join(dir, 'package.json'))?.version ?? null,
+      } as Adapter)
     }
   }
   return found
 }
 
 /** All adapters this installation can see: builtin, then known-external, then third-party. */
-export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: any = {}) {
+export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: { cwd?: string; kernelRoot?: string | null } = {}): Adapter[] {
   const discovered = discoverExternal({ cwd, kernelRoot })
-  const byId = new Map(discovered.map((a: any) => [a.id, a]))
+  const byId = new Map(discovered.map((a) => [a.id, a]))
 
-  const builtin = BUILTIN_ADAPTERS.filter((a: any) => !byId.has(a.id)).map((a: any) => ({
+  const builtin = BUILTIN_ADAPTERS.filter((a) => !byId.has(a.id)).map((a) => ({
     ...a,
     source: 'builtin',
     packageName: '@nebis/cli',
-    packageVersion: readJsonIf(path.join(kernelRoot ?? '', 'package.json'))?.version ?? null,
+    packageVersion: readJsonIf<PackageJsonLike>(path.join(kernelRoot ?? '', 'package.json'))?.version ?? null,
   }))
 
-  const known = KNOWN_EXTERNAL.map((stub: any) => {
+  const known = KNOWN_EXTERNAL.map((stub) => {
     const installed = byId.get(stub.id)
     if (installed) {
       const declared = installed.capabilities && typeof installed.capabilities === 'object' ? installed.capabilities : {}
@@ -209,8 +329,8 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: any = {}
         supportLevel: installed.supportLevel ?? stub.supportLevel,
         capabilities: { ...stub.capabilities, ...declared },
         protectedPaths: [...new Set([
-          ...(Array.isArray(stub.protectedPaths) ? stub.protectedPaths : []),
-          ...(Array.isArray(installed.protectedPaths) ? installed.protectedPaths : []),
+          ...(Array.isArray(stub.protectedPaths) ? stub.protectedPaths as string[] : []),
+          ...(Array.isArray(installed.protectedPaths) ? installed.protectedPaths as string[] : []),
         ])],
         // 内核注册表保留导出目录：旧版已安装清单未声明该字段时也不丢。
         exportTargets: installed.exportTargets ?? stub.exportTargets,
@@ -221,17 +341,17 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: any = {}
     return { ...stub, source: 'external-missing', packageVersion: null, installed: false }
   })
 
-  const knownIds = new Set(KNOWN_EXTERNAL.map((a: any) => a.id))
-  const builtinIds = new Set(BUILTIN_ADAPTERS.map((a: any) => a.id))
+  const knownIds = new Set(KNOWN_EXTERNAL.map((a) => a.id))
+  const builtinIds = new Set(BUILTIN_ADAPTERS.map((a) => a.id))
   const thirdParty = discovered
-    .filter((a: any) => !knownIds.has(a.id) && !builtinIds.has(a.id))
-    .map((a: any) => ({ ...a, source: 'third-party' }))
+    .filter((a) => !knownIds.has(a.id) && !builtinIds.has(a.id))
+    .map((a) => ({ ...a, source: 'third-party' }))
 
   return [...builtin, ...known, ...thirdParty]
 }
 
-export function getAdapter(id: any, opts: any = {}) {
-  return allAdapters(opts).find((a: any) => a.id === id || a.label === id) ?? null
+export function getAdapter(id: string, opts: { cwd?: string; kernelRoot?: string | null } = {}): Adapter | null {
+  return allAdapters(opts).find((a) => a.id === id || a.label === id) ?? null
 }
 
 /**
@@ -239,20 +359,23 @@ export function getAdapter(id: any, opts: any = {}) {
  * 记录自带的 source 优先；老记录没有该字段时回退到 adapter 声明的 mechanism。
  * 未知 id 保持历史上的 native-hook 默认值。
  */
-export function observationSource(row: any, mechanisms: any) {
+export function observationSource(
+  row: { source?: unknown; tool?: unknown } | null | undefined,
+  mechanisms: { get?(key: string): unknown } | null | undefined,
+) {
   if (row?.source === 'plugin' || row?.source === 'native-hook' || row?.source === 'agent' || row?.source === 'human') {
     return row.source
   }
-  return mechanisms?.get?.(row?.tool) === 'plugin' ? 'plugin' : 'native-hook'
+  return mechanisms?.get?.(row?.tool as string) === 'plugin' ? 'plugin' : 'native-hook'
 }
 
 /* ------------------------------------------------------------- inspect */
 
-function plainObject(value: any) {
+function plainObject(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
 }
 
-function inspectMcpConfig(adapter: any, { cwd, home }: any) {
+function inspectMcpConfig(adapter: Adapter, { cwd, home }: { cwd: string; home: string }): McpConfigInspection {
   const config = adapter.mcpConfig ?? {}
   const serversPath = Array.isArray(config.serversPath) && config.serversPath.length > 0
     ? config.serversPath
@@ -261,11 +384,11 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
   const locations = [
     { scope: 'project', path: config.project?.(cwd) ?? null },
     { scope: 'user', path: config.user?.(home) ?? null },
-  ].filter((location: any) => typeof location.path === 'string' && location.path)
-  const entries: any[] = []
+  ].filter((location): location is { scope: string; path: string } => typeof location.path === 'string' && Boolean(location.path))
+  const entries: McpConfigEntry[] = []
   for (const { scope, path: file } of locations) {
     if (!fs.existsSync(file)) continue
-    const entry: any = {
+    const entry: McpConfigEntry = {
       scope,
       path: file,
       configured: false,
@@ -274,20 +397,20 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
       commandExists: null,
       problem: null,
     }
-    let text: any
+    let text: string
     try {
       text = fs.readFileSync(file, 'utf8')
-    } catch (err: any) {
-      entry.problem = `cannot read config: ${err.message}`
+    } catch (err) {
+      entry.problem = `cannot read config: ${(err as Error).message}`
       entries.push(entry)
       continue
     }
-    let parsed: any = {}
+    let parsed: unknown = {}
     if (text.trim() !== '') {
       try {
         parsed = JSON.parse(text)
-      } catch (err: any) {
-        entry.problem = `invalid JSON: ${err.message}`
+      } catch (err) {
+        entry.problem = `invalid JSON: ${(err as Error).message}`
         entries.push(entry)
         continue
       }
@@ -297,8 +420,8 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
       entries.push(entry)
       continue
     }
-    let container = parsed
-    let badContainer = null
+    let container: unknown = parsed
+    let badContainer: string | null = null
     let missingContainer = false
     for (const segment of serversPath) {
       if (!plainObject(container) || !(segment in container)) {
@@ -316,32 +439,33 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
       entries.push(entry)
       continue
     }
-    if (missingContainer || !container || !(serverName in container)) {
+    if (missingContainer || !container || !(serverName in (container as object))) {
       entries.push(entry)
       continue
     }
-    const raw = container[serverName]
+    const raw: unknown = (container as Record<string, unknown>)[serverName]
     if (!plainObject(raw)) {
       entry.problem = `${serversPath.join('.')}.${serverName} must be an object`
       entries.push(entry)
       continue
     }
-    if (typeof raw.command !== 'string' || raw.command.trim() === '') {
+    const rawCommand = raw.command
+    if (typeof rawCommand !== 'string' || rawCommand.trim() === '') {
       entry.problem = `${serversPath.join('.')}.${serverName}.command must be a non-empty string`
       entries.push(entry)
       continue
     }
-    if (raw.args !== undefined && (!Array.isArray(raw.args) || !raw.args.every((arg: any) => typeof arg === 'string'))) {
+    if (raw.args !== undefined && (!Array.isArray(raw.args) || !raw.args.every((arg: unknown) => typeof arg === 'string'))) {
       entry.problem = `${serversPath.join('.')}.${serverName}.args must be an array of strings`
       entries.push(entry)
       continue
     }
-    entry.command = raw.command
+    entry.command = rawCommand
     entry.args = Array.isArray(raw.args) ? raw.args : []
-    if (path.isAbsolute(raw.command)) {
-      entry.commandExists = fs.existsSync(raw.command)
+    if (path.isAbsolute(rawCommand)) {
+      entry.commandExists = fs.existsSync(rawCommand)
       if (!entry.commandExists) {
-        entry.problem = `command does not exist: ${raw.command}`
+        entry.problem = `command does not exist: ${rawCommand}`
         entries.push(entry)
         continue
       }
@@ -351,8 +475,8 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
     entry.configured = true
     entries.push(entry)
   }
-  const primary = entries.find((entry: any) => entry.configured && entry.problem === null) ?? null
-  const firstProblem = entries.find((entry: any) => entry.problem !== null)?.problem ?? null
+  const primary = entries.find((entry) => entry.configured && entry.problem === null) ?? null
+  const firstProblem = entries.find((entry) => entry.problem !== null)?.problem ?? null
   return {
     summary: {
       configured: primary !== null,
@@ -362,7 +486,7 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
       args: primary?.args ? primary.args.slice() : null,
       commandExists: primary ? primary.commandExists : null,
       problem: primary ? null : firstProblem,
-      entries: entries.map(({ scope, path: file, configured, commandExists, problem }: any) => ({
+      entries: entries.map(({ scope, path: file, configured, commandExists, problem }) => ({
         scope,
         path: file,
         configured,
@@ -374,11 +498,11 @@ function inspectMcpConfig(adapter: any, { cwd, home }: any) {
   }
 }
 
-export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir() }: any = {}) {
+export function inspect(adapter: Adapter, { cwd = process.cwd(), home = os.homedir() }: { cwd?: string; home?: string } = {}): AdapterInspection {
   const mcpConfig = adapter.mechanism === 'mcp' || adapter.mcpConfig
     ? inspectMcpConfig(adapter, { cwd, home })
     : null
-  const mcpEntries = new Map((mcpConfig?.entries ?? []).map((entry: any) => [entry.path, entry]))
+  const mcpEntries = new Map((mcpConfig?.entries ?? []).map((entry) => [entry.path, entry]))
   const files = [
     ...(adapter.projectFiles?.(cwd) ?? []),
     ...(adapter.homeFiles?.(home) ?? []),
@@ -388,7 +512,7 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
     ...(adapter.homeDirs?.(home) ?? []),
   ]
   const seen = [
-    ...files.map((p: any) => {
+    ...files.map((p) => {
       const text = readIf(p)
       if (mcpConfig) {
         const entry = mcpEntries.get(p)
@@ -396,23 +520,23 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
       }
       return { path: p, kind: 'file', exists: text !== null, configured: text !== null && text.includes(HOOK_MARKER) }
     }),
-    ...dirs.map((p: any) => {
+    ...dirs.map((p) => {
       const exists = isDirectory(p)
       return { path: p, kind: 'dir', exists, configured: exists }
     }),
   ]
 
-  let status: any
+  let status: string
   if (mcpConfig) {
     if (mcpConfig.summary.configured) status = 'configured'
     else if (mcpConfig.summary.entries.length > 0) {
-      status = mcpConfig.summary.entries.some((entry: any) => entry.problem !== null)
+      status = mcpConfig.summary.entries.some((entry) => entry.problem !== null)
         ? 'mcp-config-invalid'
         : 'present-but-unconfigured'
     } else if (adapter.source === 'external-missing') status = 'plugin-not-installed'
     else status = 'absent'
-  } else if (seen.some((s: any) => s.configured)) status = 'configured'
-  else if (seen.some((s: any) => s.exists)) status = 'present-but-unconfigured'
+  } else if (seen.some((s) => s.configured)) status = 'configured'
+  else if (seen.some((s) => s.exists)) status = 'present-but-unconfigured'
   else if (adapter.source === 'external-missing') status = 'plugin-not-installed'
   else if (adapter.mechanism === 'plugin') status = 'plugin-installed-unconfigured'
   else status = 'absent'
@@ -421,16 +545,16 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
   // Absent both, the honest answer is "nothing verified" — a tier alone reads as
   // a promise the kernel has not checked.
   // 完整事件组合已在桌面运行时验证。只有 Stop 的旧安装仍按原有能力报告。
-  const desktop = adapter.id === 'zcode' && files.some((file: any) => {
-    const hooks = readJsonIf(file)?.hooks
-    return hooks?.enabled === true && ['UserPromptSubmit', 'PostToolUseFailure', 'Stop'].every((name: any) => {
+  const desktop = adapter.id === 'zcode' && files.some((file) => {
+    const hooks = readJsonIf<{ hooks?: ZcodeHooksConfig }>(file)?.hooks
+    return hooks?.enabled === true && ['UserPromptSubmit', 'PostToolUseFailure', 'Stop'].every((name) => {
       const groups = hooks.events?.[name]
-      return Array.isArray(groups) && groups.some((group: any) => group?.enabled !== false && !group?.matcher &&
-        Array.isArray(group?.hooks) && group.hooks.some((h: any) => h?.type === 'command' && h.enabled !== false &&
-          /nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+hook\s+--tool\s+zcode\b/.test(h.command)))
+      return Array.isArray(groups) && groups.some((group) => group?.enabled !== false && !group?.matcher &&
+        Array.isArray(group?.hooks) && group.hooks.some((h) => h?.type === 'command' && h.enabled !== false &&
+          /nebis(?:\.mjs|\.cmd|\.exe)?['"]?\s+hook\s+--tool\s+zcode\b/.test(h.command as string)))
     })
   })
-  const measured = desktop ? {
+  const measured: MeasuredVerification | null = desktop ? {
     tier: 'T0*',
     supportLevel: 'verified-auxiliary',
     levels: { schema: true, runtime: true, events: true, e2e: true },
@@ -438,9 +562,9 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
     testedAt: '2026-12-21',
     verifiedOn: 'ZCode 4.2.0 (0.18.4 desktop surface, isolated user hooks and loopback model stub)',
     gaps: ['Project hooks require a separate trust review. Verification describes this event combination, not local activation.'],
-  } : (VERIFICATION as any)[adapter.id] ?? null
+  } : VERIFICATION[adapter.id] ?? null
   const declared = measured ? measured.levels : adapter.verification
-  const verification: any = {
+  const verification: VerificationLevels = {
     schema: declared?.schema === true,
     runtime: declared?.runtime === true,
     events: declared?.events === true,
@@ -455,18 +579,18 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
     gaps.push('this adapter declares no verification; nothing here has been exercised on this machine')
   } else {
     // A level that is false needs a reason, or "not verified" reads as "fine".
-    for (const level of ['schema', 'runtime', 'events', 'e2e']) {
-      if (!verification[level] && !gaps.some((gap: any) => gap.toLowerCase().includes(level))) {
+    for (const level of LEVELS) {
+      if (!verification[level] && !gaps.some((gap) => gap.toLowerCase().includes(level))) {
         gaps.push(`${level}: not verified`)
       }
     }
   }
 
-  const recall = Object.hasOwn(recallCapabilities, adapter.id) ? (recallCapabilities as any)[adapter.id] : { gap: 'No confirmed task hook.' }
+  const recall: RecallCapability = Object.hasOwn(recallCapabilities, adapter.id) ? recallCapabilities[adapter.id] : { gap: 'No confirmed task hook.' }
   const supportLevel = measured?.supportLevel ?? adapter.supportLevel ?? 'unverified'
-  const support = (SUPPORT_LEVELS as any)[supportLevel] ?? SUPPORT_LEVELS.unverified
+  const support = SUPPORT_LEVELS[supportLevel as SupportLevelName] ?? SUPPORT_LEVELS.unverified
   const supportEvidence = Array.isArray(measured?.evidence)
-    ? measured.evidence.map((entry: any) => ({ ...entry }))
+    ? measured.evidence.map((entry) => ({ ...entry }))
     : []
   return {
     id: adapter.id,
@@ -474,12 +598,12 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
     supportLevel,
     supportLabel: support.label,
     supportLabelZh: support.labelZh,
-    tier: adapter.tier,
-    mechanism: adapter.mechanism,
+    tier: adapter.tier as string | undefined,
+    mechanism: adapter.mechanism as string,
     autoRecall: { supported: Boolean(recall.event), event: recall.event ?? null, optIn: recall.optIn ?? null, gap: recall.gap ?? null },
-    source: adapter.source,
+    source: adapter.source as string,
     packageName: adapter.packageName,
-    packageVersion: adapter.packageVersion,
+    packageVersion: adapter.packageVersion as string | undefined,
     status,
     files: seen,
     notes: adapter.notes ?? [],
@@ -492,18 +616,18 @@ export function inspect(adapter: any, { cwd = process.cwd(), home = os.homedir()
     gaps,
     // How many of the four levels hold. `4/4` and `1/4` are the numbers a reader
     // compares; the booleans are what a script branches on.
-    verified: ['schema', 'runtime', 'events', 'e2e'].filter((level: any) => verification[level]).length,
+    verified: LEVELS.filter((level) => verification[level]).length,
     ...(mcpConfig ? { mcp: mcpConfig.summary } : {}),
   }
 }
 
 /** `✓✓✓·` — the four levels in the order they imply each other. */
-export function verificationBadge(verification: any) {
-  return ['schema', 'runtime', 'events', 'e2e']
-    .map((level: any) => (verification?.[level] === true ? '\u2713' : '\u00b7'))
+export function verificationBadge(verification: Partial<VerificationLevels> | null | undefined): string {
+  return LEVELS
+    .map((level) => (verification?.[level] === true ? '\u2713' : '\u00b7'))
     .join('')
 }
 
-export function inspectAll(opts: any = {}) {
-  return allAdapters(opts).map((a: any) => inspect(a, opts))
+export function inspectAll(opts: { cwd?: string; kernelRoot?: string | null } = {}): AdapterInspection[] {
+  return allAdapters(opts).map((a) => inspect(a, opts))
 }

@@ -21,7 +21,7 @@
  * `nebis replay run` prints that warning before it executes anything.
  */
 
-import { spawnSync } from 'node:child_process'
+import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -42,11 +42,18 @@ import {
   isSecretName,
   replayTaskHash,
   verifyReplayContract,
+  type NormalizedReplayTask,
+  type ReplayCommandResult,
+  type ReplayRunRecord,
+  type ReplaySampleResult,
+  type ReplayScoreOutcome,
+  type ReplayTask,
+  type ReplayTaskSide,
 } from './replay-contract.js'
 import { evaluateSemanticScore, validateSemanticScore } from './replay-semantic.js'
 import { copySnapshot, normalizeSnapshotSpec } from './replay-snapshot.js'
-import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, resolveExecutor } from './replay-docker.js'
-import { assertDockerAvailable, resolveEffectiveReplayPolicy } from './replay-policy.js'
+import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, type ResolvedExecutor } from './replay-docker.js'
+import { assertDockerAvailable, resolveEffectiveReplayPolicy, type DockerProbe } from './replay-policy.js'
 import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf } from './replay-stats.js'
 
 export { ReplayError } from './replay-error.js'
@@ -57,10 +64,11 @@ export * from './replay-docker.js'
 export * from './replay-policy.js'
 export * from './replay-stats.js'
 
-export function validateReplayTask(task: any, id: any) {
-  if (!task || typeof task !== 'object' || Array.isArray(task)) {
+export function validateReplayTask(input: unknown, id: unknown): NormalizedReplayTask {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
     throw new ReplayError('replay task must be a JSON object')
   }
+  const task = input as ReplayTask
   if (typeof task.id !== 'string' || task.id !== id) {
     throw new ReplayError(`task file id ${JSON.stringify(task.id)} does not match ${id}`)
   }
@@ -69,8 +77,9 @@ export function validateReplayTask(task: any, id: any) {
   }
   try {
     assertSkillName(task.target)
-  } catch (err: any) {
-    throw new ReplayError(err.message)
+  } catch (err) {
+    const failure = err as Error
+    throw new ReplayError(failure.message)
   }
   if (!task.baseline || typeof task.baseline !== 'object' || typeof task.baseline.cmd !== 'string' || task.baseline.cmd.trim() === '') {
     throw new ReplayError('replay task needs baseline.cmd')
@@ -176,7 +185,7 @@ export function validateReplayTask(task: any, id: any) {
     if (!exec || typeof exec !== 'object' || Array.isArray(exec)) {
       throw new ReplayError('task.executor must be an object')
     }
-    if (!['local', 'docker'].includes(exec.type)) {
+    if (typeof exec.type !== 'string' || !['local', 'docker'].includes(exec.type)) {
       throw new ReplayError(`unknown task.executor.type: ${JSON.stringify(exec.type)} (expected local or docker)`)
     }
     if (exec.type === 'docker') {
@@ -187,10 +196,10 @@ export function validateReplayTask(task: any, id: any) {
           `task.executor.image must be an image reference like node:22-alpine (got ${JSON.stringify(exec.image)})`,
         )
       }
-      if (exec.network !== undefined && !['none', 'bridge', 'host'].includes(exec.network)) {
+      if (exec.network !== undefined && (typeof exec.network !== 'string' || !['none', 'bridge', 'host'].includes(exec.network))) {
         throw new ReplayError('task.executor.network must be none, bridge or host')
       }
-      if (exec.mount !== undefined && !['ro', 'snapshot', 'rw'].includes(exec.mount)) {
+      if (exec.mount !== undefined && (typeof exec.mount !== 'string' || !['ro', 'snapshot', 'rw'].includes(exec.mount))) {
         throw new ReplayError('task.executor.mount must be ro, snapshot or rw')
       }
       if (exec.args !== undefined) {
@@ -236,10 +245,10 @@ export function validateReplayTask(task: any, id: any) {
       }
     }
   }
-  return { ...task, score: { ...(task.score ?? {}), type } }
+  return { ...task, score: { ...(task.score ?? {}), type } } as NormalizedReplayTask
 }
 
-function scoreOf(task: any, result: any, inputDigest: any) {
+function scoreOf(task: NormalizedReplayTask, result: ReplayCommandResult, inputDigest: string | undefined): ReplayScoreOutcome {
   // A command that never really ran cannot be scored. Without this, an
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
   // clean measurement with sigma 0.
@@ -284,7 +293,7 @@ function scoreOf(task: any, result: any, inputDigest: any) {
     }
     const line = String(result.stdout ?? '')
       .split('\n')
-      .filter((entry: any) => entry.trim() !== '')
+      .filter((entry) => entry.trim() !== '')
       .pop()
     const value = Number(line)
     if (!line || !Number.isFinite(value)) return { score: 0, parseError: true }
@@ -321,9 +330,20 @@ const SHELL =
     ? { file: process.env.ComSpec || 'cmd.exe', args: ['/d', '/s', '/c'] }
     : { file: '/bin/sh', args: ['-c'] }
 
-export function runCommand(cmd: any, { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input }: any) {
+export interface RunCommandOptions {
+  cwd: string
+  timeoutMs: number
+  env?: NodeJS.ProcessEnv
+  executor?: ResolvedExecutor
+  input?: string | Buffer
+}
+
+export function runCommand(
+  cmd: string,
+  { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input }: RunCommandOptions,
+): ReplayCommandResult {
   const started = Date.now()
-  let result: any
+  let result: SpawnSyncReturns<string>
   const containerName =
     executor.type === 'docker'
       ? `nebis-replay-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
@@ -358,13 +378,14 @@ export function runCommand(cmd: any, { cwd, timeoutMs, env = process.env, execut
       // `--env NAME` finds the value without it appearing in the arguments.
       env,
     })
-  } catch (err: any) {
+  } catch (err) {
+    const failure = err as NodeJS.ErrnoException
     return {
       exit: null,
       signal: null,
       timedOut: false,
-      spawnError: err.code ?? 'EUNKNOWN',
-      error: err.message,
+      spawnError: failure.code ?? 'EUNKNOWN',
+      error: failure.message,
       durationMs: Date.now() - started,
       stdout: '',
     }
@@ -376,7 +397,7 @@ export function runCommand(cmd: any, { cwd, timeoutMs, env = process.env, execut
     executor.type === 'docker' && typeof result.stderr === 'string' && result.stderr.trim() !== ''
       ? String(result.stderr).trim().split('\n').slice(-1)[0].slice(0, 300)
       : null
-  const errorCode = result.error?.code ?? null
+  const errorCode = (result.error as NodeJS.ErrnoException | undefined)?.code ?? null
   // When `docker run` times out, killing the CLI process does NOT stop the
   // detached container or background child processes inside it. Force-remove
   // the named container so no orphan process survives the replay run.
@@ -408,7 +429,25 @@ export function runCommand(cmd: any, { cwd, timeoutMs, env = process.env, execut
 }
 
 
-export function runReplay(task: any, { cwd, runs, parentEnv = process.env, config = {}, checkDocker = false, dockerProbe }: any = {}) {
+export interface RunReplayOptions {
+  cwd: string
+  runs?: number
+  parentEnv?: NodeJS.ProcessEnv
+  config?: Record<string, unknown>
+  checkDocker?: boolean
+  dockerProbe?: DockerProbe
+}
+
+interface ReplayArtifact {
+  bytes: Buffer
+  digest: string
+  hash: string
+}
+
+export function runReplay(
+  task: NormalizedReplayTask,
+  { cwd, runs, parentEnv = process.env, config = {}, checkDocker = false, dockerProbe }: RunReplayOptions = {} as RunReplayOptions,
+): ReplayRunRecord {
   const base = fs.realpathSync(path.resolve(cwd))
   const taskCwd = resolveReplayPath(base, task.cwd ?? '.', 'task.cwd')
   const baselineCwd = resolveReplayPath(base, task.baseline.cwd ?? task.cwd ?? '.', 'baseline.cwd')
@@ -421,14 +460,16 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
   // 两份正文都在执行前读取，路径相对项目根目录。所有轮次使用同一份字节快照。
   const paired = task.input === 'artifact-stdin'
   if (paired && baselineCwd !== candidateCwd) throw new ReplayError('artifact-stdin requires the same cwd')
-  const readArtifact = (side: any) => {
-    const artifact = resolveReplayPath(base, task[side].artifact, `${side}.artifact`)
-    let bytes: any
+  const readArtifact = (side: 'baseline' | 'candidate'): ReplayArtifact => {
+    const sideTask = task[side] as ReplayTaskSide
+    const artifact = resolveReplayPath(base, sideTask.artifact, `${side}.artifact`)
+    let bytes: Buffer
     try {
       if (paired && !fs.statSync(artifact).isFile()) throw new Error('not a regular file')
       bytes = fs.readFileSync(artifact)
-    } catch (err: any) {
-      throw new ReplayError(`${side} artifact could not be read: ${artifact} (${err.code ?? err.message})`)
+    } catch (err) {
+      const failure = err as NodeJS.ErrnoException
+      throw new ReplayError(`${side} artifact could not be read: ${artifact} (${failure.code ?? failure.message})`)
     }
     if (paired && !bytes.toString('utf8').trim()) throw new ReplayError(`${side} artifact is empty: ${artifact}`)
     const digest = sha256Bytes(bytes)
@@ -449,8 +490,8 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
     assertDockerAvailable(dockerProbe)
   }
 
-  const runOne = (cmd: any, runCwd: any, artifact: any) => {
-    const run = (effectiveExecutor: any) => {
+  const runOne = (cmd: string, runCwd: string, artifact: ReplayArtifact | null): ReplaySampleResult => {
+    const run = (effectiveExecutor: ResolvedExecutor): ReplaySampleResult => {
       const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor: effectiveExecutor, input: artifact?.bytes })
       return { ...command, ...scoreOf(task, command, artifact?.digest) }
     }
@@ -473,9 +514,9 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
   // Interleaved, not "all baseline then all candidate": a machine that gets
   // busier or a cache that warms between the two blocks shows up as a difference
   // between the variants. Running them in turn gives any drift to both sides.
-  const baselineResults: any[] = []
-  const candidateResults: any[] = []
-  const order: any[] = []
+  const baselineResults: ReplaySampleResult[] = []
+  const candidateResults: ReplaySampleResult[] = []
+  const order: string[] = []
   for (let i = 0; i < totalRuns; i += 1) {
     baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
     order.push('baseline')
@@ -488,17 +529,19 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
   // reader to guess why the task never improves.
   // Only runs that actually executed can have a parse problem; a run that never
   // ran is already reported below, and counting it twice says nothing new.
-  const failedRuns = [...baselineResults, ...candidateResults].filter((entry: any) => entry.runError)
+  const failedRuns = [...baselineResults, ...candidateResults].filter(
+    (entry): entry is ReplaySampleResult & { runError: string } => Boolean(entry.runError),
+  )
   const parseErrors =
-    baselineResults.filter((entry: any) => entry.parseError && !entry.runError).length +
-    candidateResults.filter((entry: any) => entry.parseError && !entry.runError).length
-  const warnings: any[] = []
+    baselineResults.filter((entry) => entry.parseError && !entry.runError).length +
+    candidateResults.filter((entry) => entry.parseError && !entry.runError).length
+  const warnings: string[] = []
   if (failedRuns.length > 0) {
     // A failing command is not a command that never ran. Both are unusable as
     // measurements, but the reader has to fix different things: a missing binary
     // versus a command that exits non-zero and prints a number anyway. The gate
     // reads the prefix, so the two get their own warning and their own reason.
-    const describe = (code: any) => {
+    const describe = (code: string): string => {
       if (code === 'ENOBUFS') return 'output exceeded the 8 MiB capture limit'
       if (code === 'ETIMEDOUT') return 'timed out'
       // Exit 127 through a shell is "no such command", not a kernel failure: say
@@ -515,10 +558,10 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
       }
       return `could not be executed (${code})`
     }
-    const countOf = (codes: any) => failedRuns.filter((entry: any) => codes.includes(entry.runError)).length
-    const codes = [...new Set(failedRuns.map((entry: any) => entry.runError))]
-    const failed = codes.filter((code: any) => code === 'artifact-digest-mismatch' || /^(non-zero-exit|terminated-by-signal|checker-exit)\(/.test(code))
-    const dead = codes.filter((code: any) => !failed.includes(code))
+    const countOf = (codes: readonly string[]) => failedRuns.filter((entry) => codes.includes(entry.runError)).length
+    const codes = [...new Set(failedRuns.map((entry) => entry.runError))]
+    const failed = codes.filter((code) => code === 'artifact-digest-mismatch' || /^(non-zero-exit|terminated-by-signal|checker-exit)\(/.test(code))
+    const dead = codes.filter((code) => !failed.includes(code))
     if (dead.length > 0) {
       warnings.push(
         `command-did-not-run(${countOf(dead)}/${totalRuns * 2} runs): ${dead.map(describe).join('; ')}`,
@@ -546,8 +589,8 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
     )
   }
 
-  const baselineStats = stats(baselineResults.map((entry: any) => entry.score))
-  const candidateStats = stats(candidateResults.map((entry: any) => entry.score))
+  const baselineStats = stats(baselineResults.map((entry) => entry.score))
+  const candidateStats = stats(candidateResults.map((entry) => entry.score))
   const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
   const delta = candidateStats.mean - baselineStats.mean
   // What the difference is measured against for a `number` card: its own
@@ -560,9 +603,9 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
   // task unable to pass the gate. `number` cards use the standard error.
   const isBinarySemantic = task.score.type === 'semantic' && (task.score.mode ?? 'binary') === 'binary'
   const isRatioSemantic = task.score.type === 'semantic' && task.score.mode === 'ratio'
-  const baselinePasses = baselineResults.filter((entry: any) => entry.score === 1).length
-  const candidatePasses = candidateResults.filter((entry: any) => entry.score === 1).length
-  let verdict: any
+  const baselinePasses = baselineResults.filter((entry) => entry.score === 1).length
+  const candidatePasses = candidateResults.filter((entry) => entry.score === 1).length
+  let verdict: string
   if (task.score.type === 'exit' || isBinarySemantic) {
     verdict = exitVerdict(baselinePasses, candidatePasses, totalRuns)
   } else if (isRatioSemantic && se === 0) {
@@ -579,7 +622,7 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
 
   const executorRecord = {
     type: executor.type,
-    ...(executor.image ? { image: executor.image } : {}),
+    ...(executor.type === 'docker' && executor.image ? { image: executor.image } : {}),
     ...(executor.type === 'docker' ? {
       network: executor.network,
       args: executor.args ?? [],
@@ -597,17 +640,18 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
 
   // NEBIS-017: distinguish requested sample count from actual executed/succeeded/failed/timedOut/skipped counts.
   const allSampleResults = [...baselineResults, ...candidateResults]
-  const runsTimedOut = allSampleResults.filter((entry: any) => entry.timedOut === true).length
-  const runsExecuted = allSampleResults.filter((entry: any) => entry.timedOut === true || !entry.spawnError).length
+  const runsTimedOut = allSampleResults.filter((entry) => entry.timedOut === true).length
+  const runsExecuted = allSampleResults.filter((entry) => entry.timedOut === true || !entry.spawnError).length
   const runsSucceeded = allSampleResults.filter(
-    (entry: any) => !entry.timedOut && !entry.spawnError && !entry.runError && !entry.parseError,
+    (entry) => !entry.timedOut && !entry.spawnError && !entry.runError && !entry.parseError,
   ).length
   const runsFailed = allSampleResults.filter(
-    (entry: any) => !entry.timedOut && Boolean(entry.spawnError || entry.runError || entry.parseError),
+    (entry) => !entry.timedOut && Boolean(entry.spawnError || entry.runError || entry.parseError),
   ).length
   const runsSkipped = Math.max(0, totalRuns * 2 - runsExecuted)
 
-  const run: any = {
+  const teamState = config?.__teamState as { policyHash?: unknown; replayPolicyHash?: unknown } | null | undefined
+  const run: ReplayRunRecord = {
     runs: totalRuns,
     runsRequested: task.runs ?? totalRuns,
     runsExecuted,
@@ -649,8 +693,8 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
       digestPinned: isolation.digestPinned,
       environmentHash: envHash,
       effectivePolicyHash,
-      ...(typeof config?.__teamState?.policyHash === 'string' ? { policyHash: config.__teamState.policyHash } : {}),
-      ...(typeof config?.__teamState?.replayPolicyHash === 'string' ? { replayPolicyHash: config.__teamState.replayPolicyHash } : {}),
+      ...(typeof teamState?.policyHash === 'string' ? { policyHash: teamState.policyHash } : {}),
+      ...(typeof teamState?.replayPolicyHash === 'string' ? { replayPolicyHash: teamState.replayPolicyHash } : {}),
     },
     // Only an exit card has passes; `mean` is the pass rate for those, and the
     // counts are what the verdict was actually made of.
@@ -660,7 +704,7 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
       cwd: baselineCwd,
       ...baselineStats,
       results: baselineResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: any) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: ReplaySampleResult) => ({
           ...(inputHash ? { inputHash } : {}),
           ...(semantic ? { semantic } : {}),
           exit,
@@ -679,7 +723,7 @@ export function runReplay(task: any, { cwd, runs, parentEnv = process.env, confi
       cwd: candidateCwd,
       ...candidateStats,
       results: candidateResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: any) => ({
+        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: ReplaySampleResult) => ({
           ...(inputHash ? { inputHash } : {}),
           ...(semantic ? { semantic } : {}),
           exit,

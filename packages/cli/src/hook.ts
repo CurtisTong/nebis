@@ -11,6 +11,7 @@ import {
 import { anonymousSession, billingOf, hostIdDigest, measurements } from './record.js'
 import { sha256, shortSessionId } from './util.js'
 import { isHostInjectedRef } from './views.js'
+import type { BillingRecord, NormalizedSignal, TranscriptCorrectionRow, TranscriptUsageRow } from './record.js'
 
 export {
   CORRECTION_PATTERNS,
@@ -30,7 +31,179 @@ const SECRET_ASSIGNMENT_RE = /(?<![A-Za-z0-9_])([A-Za-z0-9_]*(?:KEY|TOKEN|SECRET
 const HOME_PATH_RE = /\/(?:Users|home)\/[^/\s]+/g
 const WINDOWS_HOME_RE = /\b[A-Za-z]:[\\/]Users[\\/][^\\/\s]+/gi
 
-function refSnippet(value: any, max: any = MAX_REF_SNIPPET_CHARS) {
+/** Per-category counts for one record's S2 signal. */
+interface CorrectionCategories {
+  explicit: number
+  instruction: number
+  preference: number
+  negation: number
+  candidate: number
+  [key: string]: number
+}
+
+/** Token accounting fields found on hook payloads and transcript entries. */
+interface HookUsage {
+  input_tokens?: unknown
+  output_tokens?: unknown
+  input?: unknown
+  output?: unknown
+  cache_read_input_tokens?: unknown
+  cache_creation_input_tokens?: unknown
+  cacheRead?: unknown
+  cacheWrite?: unknown
+  inputIncludesCache?: unknown
+  inputTokens?: unknown
+  outputTokens?: unknown
+  cacheReadInputTokens?: unknown
+  cacheCreationInputTokens?: unknown
+  [key: string]: unknown
+}
+
+interface HookMessage {
+  role?: unknown
+  content?: unknown
+  id?: unknown
+  model?: unknown
+  provider?: unknown
+  usage?: HookUsage
+  timestamp?: unknown
+  taskId?: unknown
+  task_id?: unknown
+  turnId?: unknown
+  turn_id?: unknown
+  requestId?: unknown
+  [key: string]: unknown
+}
+
+/** One JSON object from a hook payload or transcript; fields are untrusted. */
+interface HookEntry {
+  type?: unknown
+  role?: unknown
+  message?: HookMessage
+  content?: unknown
+  payload?: { content?: unknown; [key: string]: unknown }
+  text?: unknown
+  timestamp?: unknown
+  ts?: unknown
+  taskId?: unknown
+  task_id?: unknown
+  turnId?: unknown
+  turn_id?: unknown
+  isMeta?: unknown
+  isCompactSummary?: unknown
+  modelUsage?: Record<string, HookUsage>
+  requestId?: unknown
+  request_id?: unknown
+  error?: unknown
+  is_error?: unknown
+  toolUseResult?: { is_error?: unknown; error?: unknown; [key: string]: unknown }
+  level?: unknown
+  subtype?: unknown
+  output?: unknown
+  id?: unknown
+  name?: unknown
+  exitCode?: unknown
+  exit_code?: unknown
+  isError?: unknown
+  status?: unknown
+  info?: { total_token_usage?: { input_tokens?: unknown; output_tokens?: unknown; [key: string]: unknown }; [key: string]: unknown }
+  provider?: unknown
+  model?: unknown
+  usage?: HookUsage
+  accepted?: unknown
+  humanMinutes?: unknown
+  billing?: unknown
+  transcript_path?: unknown
+  transcriptPath?: unknown
+  conversation_path?: unknown
+  conversationPath?: unknown
+  event?: { transcript_path?: unknown; [key: string]: unknown }
+  session_id?: unknown
+  sessionId?: unknown
+  session?: unknown
+  conversation_id?: unknown
+  cwd?: unknown
+  prompt?: unknown
+  hook_event_name?: unknown
+  hookEventName?: unknown
+  is_interrupt?: unknown
+  isInterrupt?: unknown
+  tool_name?: unknown
+  toolName?: unknown
+  [key: string]: unknown
+}
+
+/** Session/cwd fields every translator emits. */
+interface BaseRecordFields {
+  session: string
+  cwd: string
+  payloadCwd?: string
+}
+
+/** The record fields a translator emits; `normalize` fills in the rest. */
+export interface HookTranslation extends BaseRecordFields {
+  outcome: string
+  signals: NormalizedSignal[]
+  artifacts?: { files_written: number }
+  tokens?: { in: number; out: number }
+  claude?: { usage: TranscriptUsageRow[]; corrections: TranscriptCorrectionRow[] }
+  billing?: BillingRecord
+  requestId?: string
+  requestHash?: string
+  accepted?: boolean
+  humanMinutes?: number
+  taskHash?: string
+  turn?: string
+  [key: string]: unknown
+}
+
+/** Billing/request fields `measurements` reports for a hook payload. */
+interface HookMeasurements {
+  billing?: BillingRecord
+  requestId?: string
+  accepted?: boolean
+  humanMinutes?: number
+  taskHash?: string
+  turn?: string
+  requestHash?: string
+}
+
+interface PayloadUsage {
+  billing?: unknown
+  requestId?: unknown
+}
+
+interface ClaudeUsageSummary {
+  billing?: BillingRecord
+  requestId?: unknown
+}
+
+interface ClaudeAccumulator {
+  explicit?: TranscriptCorrectionRow[]
+  errors: number
+  corrections: number
+  writes: number
+  errorRefs: string[]
+  correctionRefs: string[]
+  correctionCategories: CorrectionCategories
+  tokens: { in: number; out: number }
+  singleRequestId?: unknown
+  usage?: TranscriptUsageRow[]
+}
+
+interface GenericAccumulator {
+  errors: number
+  corrections: number
+  writes: number
+  errorRefs: string[]
+  correctionRefs: string[]
+  correctionCategories: CorrectionCategories
+  tokens: { in: number; out: number }
+}
+
+type Translator = (raw: HookEntry, opts: { tool: string; cwd: string }) => HookTranslation | null
+
+function refSnippet(value: unknown, max: number = MAX_REF_SNIPPET_CHARS) {
   if (typeof value !== 'string') return ''
   const cleaned = value
     .replace(/[\x00-\x1f\x7f\u2028\u2029]+/g, ' ')
@@ -47,12 +220,15 @@ function refSnippet(value: any, max: any = MAX_REF_SNIPPET_CHARS) {
   return cleaned.length <= max ? cleaned : `${cleaned.slice(0, max - 1)}…`
 }
 
-function firstErrorText(content: any) {
+function firstErrorText(content: unknown) {
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
     for (const part of content) {
       if (typeof part === 'string' && part.trim()) return part
-      if (part && typeof part === 'object' && typeof part.text === 'string' && part.text.trim()) return part.text
+      if (part && typeof part === 'object') {
+        const text = (part as { text?: unknown }).text
+        if (typeof text === 'string' && text.trim()) return text
+      }
     }
   }
   return ''
@@ -77,11 +253,11 @@ function firstErrorText(content: any) {
  * No network, no model calls, no writes.
  */
 
-const WRITE_TOOLS = new Set(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
+const WRITE_TOOLS = new Set<unknown>(['Write', 'Edit', 'MultiEdit', 'NotebookEdit'])
 
 
 /** Counts per category, for one record's S2 signal. */
-function emptyCategories() {
+function emptyCategories(): CorrectionCategories {
   return { explicit: 0, instruction: 0, preference: 0, negation: 0, candidate: 0 }
 }
 
@@ -90,7 +266,7 @@ function emptyCategories() {
  * `{ text, truncated }`: the caller must know whether it saw the whole session,
  * because a clean tail proves nothing about the head it never read.
  */
-function readTranscript(file: any) {
+function readTranscript(file: string): { text: string; truncated: boolean } | null {
   try {
     const stat = fs.statSync(file)
     if (!stat.isFile()) return null
@@ -115,8 +291,8 @@ function readTranscript(file: any) {
   }
 }
 
-function parseLines(text: any, onInvalid: any = undefined) {
-  const entries: any[] = []
+function parseLines(text: unknown, onInvalid: (() => void) | undefined = undefined): HookEntry[] {
+  const entries: HookEntry[] = []
   for (const line of String(text ?? '').split('\n')) {
     if (!line.trim()) continue
     try {
@@ -131,22 +307,28 @@ function parseLines(text: any, onInvalid: any = undefined) {
 
 // Claude uses `text`, Codex uses `input_text` / `output_text`, and Codex wraps
 // the whole message in `payload`. Missing either hid every Codex signal.
-const TEXT_BLOCK_TYPES = new Set(['text', 'input_text', 'output_text'])
+const TEXT_BLOCK_TYPES = new Set<unknown>(['text', 'input_text', 'output_text'])
 
-function textBlocks(entry: any) {
-  const texts: any[] = []
-  const content = entry?.message?.content ?? entry?.content ?? entry?.payload?.content
+function textBlocks(entry: unknown): string[] {
+  const texts: string[] = []
+  const node = (entry ?? {}) as {
+    message?: { content?: unknown }
+    content?: unknown
+    payload?: { content?: unknown }
+    text?: unknown
+  }
+  const content = node.message?.content ?? node.content ?? node.payload?.content
   if (typeof content === 'string') texts.push(content)
   else if (Array.isArray(content)) {
-    for (const block of content) {
-      if (TEXT_BLOCK_TYPES.has(block?.type) && typeof block.text === 'string') texts.push(block.text)
+    for (const block of content as Array<{ type?: unknown; text?: unknown } | null | undefined>) {
+      if (block && TEXT_BLOCK_TYPES.has(block.type) && typeof block.text === 'string') texts.push(block.text)
     }
   }
-  if (typeof entry?.text === 'string') texts.push(entry.text)
+  if (typeof node.text === 'string') texts.push(node.text)
   return texts
 }
 
-const USER_ROLES = new Set(['user'])
+const USER_ROLES = new Set<unknown>(['user'])
 
 /**
  * A transcript that holds only the assistant's final message — which is all
@@ -154,10 +336,10 @@ const USER_ROLES = new Set(['user'])
  * went well. Counting it as `success` is the same overclaim as trusting a
  * truncated read.
  */
-function hasSessionEvidence(entries: any) {
+function hasSessionEvidence(entries: HookEntry[]): boolean {
   let found = false
   for (const entry of entries) {
-    walkGeneric(entry, (node: any) => {
+    walkGeneric(entry, (node) => {
       if (found) return
       if (USER_ROLES.has(node.role) || TOOL_OUTPUT_TYPES.has(node.type)) found = true
     })
@@ -165,7 +347,7 @@ function hasSessionEvidence(entries: any) {
   return found
 }
 
-const TOOL_OUTPUT_TYPES = new Set([
+const TOOL_OUTPUT_TYPES = new Set<unknown>([
   'custom_tool_call_output',
   'function_call_output',
   'local_shell_call_output',
@@ -177,11 +359,11 @@ const TOOL_OUTPUT_TYPES = new Set([
  * `{"exit_code":7,...}`. That number is in a string, so walking the JSON tree
  * never sees it — a session full of failing commands looked clean.
  */
-function toolOutputExitFailure(node: any) {
+function toolOutputExitFailure(node: HookEntry): boolean {
   if (!TOOL_OUTPUT_TYPES.has(node?.type)) return false
-  const blocks = Array.isArray(node.output) ? node.output : Array.isArray(node.content) ? node.content : []
+  const blocks: unknown[] = Array.isArray(node.output) ? node.output : Array.isArray(node.content) ? node.content : []
   for (const block of blocks) {
-    const text = typeof block === 'string' ? block : block?.text
+    const text = typeof block === 'string' ? block : (block as { text?: unknown } | null | undefined)?.text
     if (typeof text !== 'string') continue
     const trimmed = text.trim()
     if (!trimmed.startsWith('{')) continue
@@ -197,8 +379,14 @@ function toolOutputExitFailure(node: any) {
   return false
 }
 
-function makeSignals(errors: any, corrections: any, errorRefs: any, correctionRefs: any, categories: any = null) {
-  const signals: any[] = []
+function makeSignals(
+  errors: number,
+  corrections: number,
+  errorRefs: string[],
+  correctionRefs: string[],
+  categories: Record<string, number> | null = null,
+): NormalizedSignal[] {
+  const signals: NormalizedSignal[] = []
   if (errors > 0) {
     signals.push({ type: 'S1', name: 'tool_error', count: Math.min(errors, 99), refs: errorRefs.slice(0, MAX_SIGNAL_REFS) })
   }
@@ -210,7 +398,7 @@ function makeSignals(errors: any, corrections: any, errorRefs: any, correctionRe
       refs: correctionRefs.slice(0, MAX_SIGNAL_REFS),
       // Why it was counted, not only that it was: `explicit` means the user
       // rejected work the agent had done; the others are weaker evidence.
-      ...(categories && Object.values(categories).some((n: any) => n > 0) ? { categories } : {}),
+      ...(categories && Object.values(categories).some((n) => n > 0) ? { categories } : {}),
     })
   }
   return signals
@@ -222,12 +410,16 @@ function makeSignals(errors: any, corrections: any, errorRefs: any, correctionRe
  * correction made one "不对，重做" look like two. Corrections are identified by
  * their text, not by how many copies of it the transcript happens to contain.
  */
-function normalizeCorrection(text: any) {
+function normalizeCorrection(text: unknown): string {
   return String(text).replace(/\s+/g, ' ').trim().toLowerCase()
 }
 
 // Claude 的 input_tokens 已排除缓存读写，不能再减一次。
-function nativeBilling(raw: any, provider: any = raw.provider, model: any = raw.model) {
+function nativeBilling(
+  raw: { usage?: HookUsage; provider?: unknown; model?: unknown },
+  provider: unknown = raw.provider,
+  model: unknown = raw.model,
+) {
   const u = raw.usage
   return billingOf({
     provider, model,
@@ -239,7 +431,7 @@ function nativeBilling(raw: any, provider: any = raw.provider, model: any = raw.
 }
 
 // 只保留可核对的时间和标识摘要。缺少消息时间时不能借用 SessionEnd 的时间。
-function messageLink(entry: any) {
+function messageLink(entry: HookEntry): { ts: string | null; task?: string; turn?: string } {
   const stamp = entry.timestamp ?? entry.ts ?? entry.message?.timestamp
   const parsed = typeof stamp === 'string' && /T.*(?:Z|[+-]\d\d:\d\d)$/i.test(stamp) ? Date.parse(stamp) : NaN
   const task = hostIdDigest(entry.taskId ?? entry.task_id ?? entry.message?.taskId ?? entry.message?.task_id)
@@ -248,10 +440,10 @@ function messageLink(entry: any) {
 }
 
 // 同一请求可拆成多条助手消息。按请求或消息 ID 取最后一份快照，不按文本或用量猜重复。
-function claudeUsage(entries: any, acc: any, provider: any, incomplete: any) {
-  const calls = new Map<any, any>()
-  const models = new Set<string>()
-  let snapshot: any
+function claudeUsage(entries: HookEntry[], acc: ClaudeAccumulator, provider: unknown, incomplete: boolean | undefined): ClaudeUsageSummary {
+  const calls = new Map<unknown, { requestId: unknown; message: HookMessage; entry: HookEntry }>()
+  const models = new Set<unknown>()
+  let snapshot: Record<string, HookUsage> | undefined
   for (const entry of entries) {
     if (entry.isMeta || entry.isCompactSummary || entry.type === 'api-request-blob') continue
     if (entry.type === 'cost-state') {
@@ -276,29 +468,29 @@ function claudeUsage(entries: any, acc: any, provider: any, incomplete: any) {
   if (incomplete) return {}
   // 只有原始请求号能标识重投，不能使用明细里补出的消息 ID 或位置摘要。
   if (messages.length === 1) acc.singleRequestId = messages[0].requestId
-  acc.usage = messages.map(({ entry, message, requestId }: any, index: any) => {
+  acc.usage = messages.map(({ entry, message, requestId }, index) => {
     const id = requestId || message.id
     const billing = nativeBilling(message, message.provider ?? provider)
     return {
       ...messageLink(entry),
       requestId: sha256(typeof id === 'string' && id.trim() ? id : `position:${index}`),
-      tokens: { in: message.usage?.input_tokens, out: message.usage?.output_tokens },
+      tokens: { in: message.usage?.input_tokens as number, out: message.usage?.output_tokens as number },
       ...(billing && { billing }),
     }
   })
   if (models.size !== 1) return {}
   const [model] = models
-  let billing: any
+  let billing: BillingRecord | null | undefined
   if (messages.length) {
-    const total: any = { provider, model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
+    const total = { provider, model, input: 0, output: 0, cacheRead: 0, cacheWrite: 0 }
     for (const { message } of messages) {
       const part = nativeBilling(message, message.provider ?? provider)
       if (!part || part.provider !== provider) return {}
-      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) total[key] += (part as any)[key]
+      for (const key of ['input', 'output', 'cacheRead', 'cacheWrite'] as const) total[key] += part[key]
     }
     billing = billingOf(total)
   } else if (snapshot) {
-    const u: any = snapshot[model]
+    const u = snapshot[model as string]
     billing = billingOf({ provider, model, input: u?.inputTokens, output: u?.outputTokens,
       cacheRead: u?.cacheReadInputTokens, cacheWrite: u?.cacheCreationInputTokens })
   }
@@ -306,17 +498,17 @@ function claudeUsage(entries: any, acc: any, provider: any, incomplete: any) {
   return { billing, requestId: messages.length === 1 ? messages[0].requestId : undefined }
 }
 
-function hookMeasurements(raw: any, usage: any) {
+function hookMeasurements(raw: HookEntry, usage: PayloadUsage | ClaudeUsageSummary): HookMeasurements {
   const { requestId, ...fields } = measurements({ ...usage, accepted: raw.accepted, humanMinutes: raw.humanMinutes })
   return requestId ? { ...fields, requestHash: requestId } : fields
 }
 
-function payloadUsage(raw: any) {
+function payloadUsage(raw: HookEntry): PayloadUsage {
   return { billing: raw.billing ?? nativeBilling(raw), requestId: raw.requestId ?? raw.request_id }
 }
 
-function claudeAccumulator(entries: any[]) {
-  const acc: any = {
+function claudeAccumulator(entries: HookEntry[]): ClaudeAccumulator {
+  const acc: ClaudeAccumulator = {
     explicit: [],
     errors: 0,
     corrections: 0,
@@ -326,14 +518,14 @@ function claudeAccumulator(entries: any[]) {
     correctionCategories: emptyCategories(),
     tokens: { in: 0, out: 0 },
   }
-  const seenCorrections = new Set()
-  const toolNames = new Map()
+  const seenCorrections = new Set<string>()
+  const toolNames = new Map<string, unknown>()
   // A user message is feedback only if something the agent did came before it.
   // The opening message of a session is the request: "don't touch the shared
   // DTO" used to be filed as the user correcting work that had not happened yet.
   let sawAgentAction = false
 
-  entries.forEach((entry: any, index: any) => {
+  entries.forEach((entry, index) => {
     if (!entry || typeof entry !== 'object') return
     // System reminders and compact summaries are injected as user messages.
     // They are not corrections and must not feed S2.
@@ -346,7 +538,7 @@ function claudeAccumulator(entries: any[]) {
     if (entry.type === 'cost-state' && entry.modelUsage && typeof entry.modelUsage === 'object') {
       let input = 0
       let output = 0
-      for (const usage of Object.values(entry.modelUsage) as any[]) {
+      for (const usage of Object.values(entry.modelUsage)) {
         input += Number(usage?.inputTokens) || 0
         output += Number(usage?.outputTokens) || 0
       }
@@ -362,7 +554,14 @@ function claudeAccumulator(entries: any[]) {
     let hadToolResult = false
     let errorDetail = ''
     if (Array.isArray(content)) {
-      for (const block of content) {
+      for (const block of content as Array<{
+        type?: unknown
+        id?: unknown
+        name?: unknown
+        is_error?: unknown
+        tool_use_id?: unknown
+        content?: unknown
+      } | null | undefined>) {
         if (block?.type === 'tool_use') {
           if (typeof block.id === 'string' && typeof block.name === 'string') toolNames.set(block.id, block.name)
           if (WRITE_TOOLS.has(block.name)) acc.writes += 1
@@ -422,7 +621,7 @@ function claudeAccumulator(entries: any[]) {
         acc.correctionRefs.push(snippet ? `${ref}: ${snippet}` : ref)
         const category = correctionCategory(text)
         if (category) acc.correctionCategories[category] += 1
-        if (category === 'explicit') acc.explicit.push(link)
+        if (category === 'explicit') acc.explicit!.push(link)
       }
     }
   })
@@ -430,7 +629,12 @@ function claudeAccumulator(entries: any[]) {
   return acc
 }
 
-function walkGeneric(value: any, visit: any, seen: any = new WeakSet(), depth: any = 0) {
+function walkGeneric(
+  value: unknown,
+  visit: (node: HookEntry) => void,
+  seen: WeakSet<object> = new WeakSet(),
+  depth: number = 0,
+): void {
   if (value == null || depth > 8) return
   if (Array.isArray(value)) {
     for (const item of value) walkGeneric(item, visit, seen, depth + 1)
@@ -439,14 +643,14 @@ function walkGeneric(value: any, visit: any, seen: any = new WeakSet(), depth: a
   if (typeof value !== 'object') return
   if (seen.has(value)) return
   seen.add(value)
-  visit(value)
-  for (const item of Object.values(value)) walkGeneric(item, visit, seen, depth + 1)
+  visit(value as HookEntry)
+  for (const item of Object.values(value as Record<string, unknown>)) walkGeneric(item, visit, seen, depth + 1)
 }
 
 // Codex writes the same failure twice: once as a model-facing `response_item`
 // (`custom_tool_call_output`) and once as a UI `event_msg` item
 // (`CommandExecution`). Counting both made one failing command look like two.
-const DUPLICATE_EVENT_ITEM_TYPES = new Set([
+const DUPLICATE_EVENT_ITEM_TYPES = new Set<unknown>([
   'CommandExecution',
   'FileChange',
   'McpToolCall',
@@ -454,8 +658,8 @@ const DUPLICATE_EVENT_ITEM_TYPES = new Set([
   'WebSearch',
 ])
 
-function genericAccumulator(root: any) {
-  const acc: any = {
+function genericAccumulator(root: unknown): GenericAccumulator {
+  const acc: GenericAccumulator = {
     errors: 0,
     corrections: 0,
     writes: 0,
@@ -464,13 +668,13 @@ function genericAccumulator(root: any) {
     correctionCategories: emptyCategories(),
     tokens: { in: 0, out: 0 },
   }
-  const seenCorrections = new Set()
-  const toolNames = new Map()
+  const seenCorrections = new Set<string>()
+  const toolNames = new Map<string, unknown>()
   let index = 0
   let sawAgentAction = false
   const seenUsers = new WeakSet()
 
-  walkGeneric(root, (node: any) => {
+  walkGeneric(root, (node) => {
     index += 1
     if (node.role === 'assistant' || node.type === 'assistant' || TOOL_OUTPUT_TYPES.has(node.type)) {
       sawAgentAction = true
@@ -529,7 +733,7 @@ function genericAccumulator(root: any) {
   return acc
 }
 
-function baseRecord(raw: any, tool: any, cwd: any, transcriptRequestId: any = undefined) {
+function baseRecord(raw: HookEntry, tool: string, cwd: string, transcriptRequestId: unknown = undefined): BaseRecordFields {
   const given = raw.session_id ?? raw.sessionId ?? raw.session ?? raw.conversation_id
   // NEBIS-013: never allow hook payload `raw.cwd` to override trusted runtime `cwd`.
   const payloadCwd = typeof raw.cwd === 'string' && raw.cwd.trim() !== '' ? raw.cwd : null
@@ -538,7 +742,7 @@ function baseRecord(raw: any, tool: any, cwd: any, transcriptRequestId: any = un
   return { session, cwd, ...(payloadCwd && payloadCwd !== cwd ? { payloadCwd } : {}) }
 }
 
-function transcriptPathOf(raw: any) {
+function transcriptPathOf(raw: HookEntry): unknown {
   return (
     raw.transcript_path ??
     raw.transcriptPath ??
@@ -550,12 +754,12 @@ function transcriptPathOf(raw: any) {
 }
 
 // 提交提示和工具失败直接来自宿主事件，不从事件携带的转录或工具参数再次推断。
-function zcodeSignal(raw: any, base: any) {
-  const digest = (value: any) => sha256(normalizeCorrection(value)).slice(0, 16)
+function zcodeSignal(raw: HookEntry, base: BaseRecordFields): HookTranslation | null {
+  const digest = (value: unknown) => sha256(normalizeCorrection(value)).slice(0, 16)
   const event = raw.hook_event_name ?? raw.hookEventName
   if (event === 'UserPromptSubmit') {
     const prompt = raw.prompt
-    if (!looksLikeCorrection(prompt) || correctionCategory(prompt) !== 'explicit') return null
+    if (typeof prompt !== 'string' || !looksLikeCorrection(prompt) || correctionCategory(prompt) !== 'explicit') return null
     if (isHostInjectedRef(prompt.trim()) || /^<(?:system-reminder|tool_result|local-command-stdout)\b/i.test(prompt.trim())) return null
     const detail = prompt.replace(/不对|错了|还是不行|重做|\b(?:wrong|redo)\b/gi, '')
     const label = isTemporaryCorrection(prompt) ? 'temporary' : 'explicit'
@@ -575,7 +779,7 @@ function zcodeSignal(raw: any, base: any) {
  * unknown descriptor. `measurePayload` additionally records the raw billing /
  * request fields for hosts whose own hook events carry them.
  */
-function translateGeneric(raw: any, { tool, cwd, measurePayload = false }: any) {
+function translateGeneric(raw: HookEntry, { tool, cwd, measurePayload = false }: { tool: string; cwd: string; measurePayload?: boolean }): HookTranslation {
   const transcriptPath = transcriptPathOf(raw)
   const base = baseRecord(raw, tool, cwd)
   const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
@@ -600,21 +804,21 @@ function translateGeneric(raw: any, { tool, cwd, measurePayload = false }: any) 
 
 // Events the zcode translator reads as a standalone signal instead of scanning
 // the transcript.
-const ZCODE_SIGNAL_EVENTS = new Set(['UserPromptSubmit', 'PostToolUseFailure'])
+const ZCODE_SIGNAL_EVENTS = new Set<unknown>(['UserPromptSubmit', 'PostToolUseFailure'])
 
-function translateZcode(raw: any, { tool, cwd }: any) {
+function translateZcode(raw: HookEntry, { tool, cwd }: { tool: string; cwd: string }): HookTranslation | null {
   const event = raw.hook_event_name ?? raw.hookEventName
   if (ZCODE_SIGNAL_EVENTS.has(event)) return zcodeSignal(raw, baseRecord(raw, tool, cwd))
   return translateGeneric(raw, { tool, cwd, measurePayload: true })
 }
 
-function translateClaude(raw: any, { tool, cwd }: any) {
+function translateClaude(raw: HookEntry, { tool, cwd }: { tool: string; cwd: string }): HookTranslation {
   const event = raw.hook_event_name ?? raw.hookEventName
   const transcriptPath = transcriptPathOf(raw)
   const read = typeof transcriptPath === 'string' ? readTranscript(transcriptPath) : null
   let incomplete = read?.truncated
   const entries = read === null ? [] : parseLines(read.text, () => { incomplete = true })
-  const acc: any =
+  const acc: ClaudeAccumulator =
     entries.length > 0
       ? claudeAccumulator(entries)
       : {
@@ -642,7 +846,7 @@ function translateClaude(raw: any, { tool, cwd }: any) {
     ...baseRecord(raw, tool, cwd, event === 'SessionEnd' ? acc.singleRequestId : undefined),
     ...hookMeasurements(raw, usage),
     ...(!incomplete && (acc.usage?.length || acc.explicit?.length) && {
-      claude: { usage: acc.usage, corrections: acc.explicit },
+      claude: { usage: acc.usage!, corrections: acc.explicit! },
     }),
     // A truncated read proves nothing about the part it skipped: a clean tail is
     // not a clean session, so do not claim success from it.
@@ -656,21 +860,21 @@ function translateClaude(raw: any, { tool, cwd }: any) {
 // Translator names are declared by adapter descriptors in adapters.mjs. The
 // registry is keyed by that name, never by the host id, so a third-party
 // manifest can choose a translator (or inherit `generic` when it declares none).
-const TRANSLATORS = { claude: translateClaude, zcode: translateZcode, generic: translateGeneric }
+const TRANSLATORS: Record<string, Translator> = { claude: translateClaude, zcode: translateZcode, generic: translateGeneric }
 
 /**
  * The translator name an adapter descriptor declares. A descriptor without the
  * field, or with a name this kernel does not implement, stays on `generic`.
  */
-export function translatorFor(tool: any, { cwd = process.cwd(), kernelRoot = null }: any = {}) {
+export function translatorFor(tool: string, { cwd = process.cwd(), kernelRoot = null }: { cwd?: string; kernelRoot?: string | null } = {}): string {
   const declared = getAdapter(tool, { cwd, kernelRoot })?.translator
   return typeof declared === 'string' && Object.hasOwn(TRANSLATORS, declared) ? declared : 'generic'
 }
 
-export function translateHook(raw: any, { tool = 'unknown', cwd = process.cwd(), kernelRoot = null }: any = {}) {
+export function translateHook(raw: unknown, { tool = 'unknown', cwd = process.cwd(), kernelRoot = null }: { tool?: string; cwd?: string; kernelRoot?: string | null } = {}): HookTranslation | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
     throw new TypeError('hook payload must be a JSON object')
   }
 
-  return (TRANSLATORS as any)[translatorFor(tool, { cwd, kernelRoot })](raw, { tool, cwd })
+  return TRANSLATORS[translatorFor(tool, { cwd, kernelRoot })](raw as HookEntry, { tool, cwd })
 }

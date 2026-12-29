@@ -9,7 +9,6 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { MAX_SKILL_BYTES, skillFileIssues } from './inspect-shared.js'
 import { buildAdmissionResult } from './admission-result.js'
 import { localPathIn } from './publish-gates.js'
 import { hasRuleBypassText, secondControlLayer } from './risk.js'
@@ -17,11 +16,259 @@ import { findSecrets } from './secrets.js'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.js'
 import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash } from './team.js'
 import { verifyTeamNodeSignature } from './team-signature.js'
-import { oneLine, sha256 } from './util.js'
+import { conflictMarker, oneLine, sha256 } from './util.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
+import type { TeamManifestData, TeamNode, TeamProblem, TeamRevoked, TeamSkill } from './team.js'
+import type { CanonicalTeamPolicy, TeamSkillExemption } from './team-policy.js'
+import type { SignatureProblem } from './team-signature.js'
 
 export const TRUST_SCHEMA = 1
 export const ADMISSIONS = Object.freeze(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
+
+/**
+ * Skills the kernel should not hand to an agent.
+ *
+ * The proposal path caps a body at 256 KiB; a skill that predates that cap (or
+ * was written by hand) can still be enormous or not even be text. Neither is a
+ * skill an agent can use, and both are invisible from `skills`, which only
+ * lists names.
+ */
+export const MAX_SKILL_BYTES = 256 * 1024
+
+export type SkillFileProblem = 'no-skill-md' | 'oversized' | 'not-utf8' | 'bad-frontmatter'
+
+export interface SkillFileIssue {
+  scope: string
+  name: string
+  bytes: number
+  problem: SkillFileProblem
+  detail: string
+}
+
+export function skillFileIssues(cwd: string, { home }: { home?: string } = {}): SkillFileIssue[] {
+  const issues: SkillFileIssue[] = []
+  const opts = home === undefined ? { cwd } : { cwd, home }
+  for (const scope of ['project', 'user', 'builtin']) {
+    // A directory with no SKILL.md is not a skill, but leaving it unreported
+    // means a hand-created one (or an interrupted write) is invisible.
+    for (const name of orphanSkillDirs(scope, opts)) {
+      issues.push({ scope, name, bytes: 0, problem: 'no-skill-md', detail: 'no SKILL.md in this directory' })
+    }
+    for (const name of listSkills(scope, opts)) {
+      const file = path.join(skillDir(scope, name, opts), 'SKILL.md')
+      let bytes: Buffer
+      try {
+        bytes = fs.readFileSync(file)
+      } catch {
+        continue
+      }
+      // `detail` is the sentence the text view prints, carried in the JSON so the
+      // machine-readable view says the same thing instead of only encoding it in
+      // `problem: "not-utf8"`.
+      const entry = { scope, name, bytes: bytes.length }
+      // One problem per skill: a 300 KiB non-UTF-8 body is reported by its size
+      // and encoding, not three times over. The listing prints one line each.
+      if (bytes.length > MAX_SKILL_BYTES) {
+        issues.push({ ...entry, problem: 'oversized', detail: `${bytes.length} bytes (limit ${MAX_SKILL_BYTES})` })
+        continue
+      }
+      let decoded: string | null = null
+      try {
+        decoded = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
+      } catch {
+        decoded = null
+      }
+      if (decoded === null) {
+        issues.push({ ...entry, problem: 'not-utf8', detail: 'not valid UTF-8' })
+        continue
+      }
+      // A conflict is one problem with a file and a line number, reported by
+      // `defects.mergeConflicts`; listing the same merge here as an unusable
+      // skill too would count one file twice and hide which is the cause.
+      if (conflictMarker(decoded, { skipFenced: true }) > 0) continue
+
+      // A SKILL.md that loads as text but has no usable frontmatter is just as
+      // unusable to the agent as one that is not UTF-8 — and it used to pass here
+      // and then be *exported*, so `.agents/skills/<name>` pointed at a skill no
+      // host would load. `assertSkillFrontmatter` guards every write; this is the
+      // read-side check for a file that got in another way (hand-written, copied,
+      // or written before the rule existed).
+      try {
+        assertSkillFrontmatter(decoded, { expectedName: name, label: `${name} SKILL.md` })
+      } catch (err) {
+        // Only a validation refusal is a content problem. A `ReferenceError` here
+        // once got recorded as `bad-frontmatter` for every skill in the store,
+        // because the import was missing and the catch was wide.
+        if (!(err instanceof ValidationError)) throw err
+        issues.push({ ...entry, problem: 'bad-frontmatter', detail: err.message })
+      }
+    }
+  }
+  return issues
+}
+
+/** One normalized problem on a skill or its source. */
+export interface SkillTrustProblem {
+  code: string
+  file: string
+  detail: string
+  [key: string]: unknown
+}
+
+/** A heuristic finding that does not identify the file it came from. */
+export interface StaticFinding {
+  code: string
+  severity: string
+  source: string
+  detail: string
+  file?: string
+}
+
+export interface SkillDeclarationField {
+  name: string
+  syntax: string
+  mapping: string
+}
+
+export interface SkillDeclarations {
+  status: string
+  fields: SkillDeclarationField[]
+  reasons: SkillTrustProblem[]
+}
+
+export interface SkillTrustChecks {
+  releaseSignature: string
+  digest: string
+  policy: string
+  frontmatter: string
+  staticFindings: StaticFinding[]
+  runtimeConformance: string
+  [key: string]: unknown
+}
+
+export interface SkillExemptionRecord {
+  code: string
+  status: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+  reason: string
+}
+
+export type SkillTrustSkill = {
+  skill: string
+  scope: string
+  path: string
+  status: string
+  admission: string
+  checks: SkillTrustChecks
+  declarations: { status: string; fields: SkillDeclarationField[] }
+  exemptions: SkillExemptionRecord[]
+  skillSha256?: string | null
+  packageDigest?: string | null
+  packageCoverage?: string
+  packageFiles?: number
+  reasons: SkillTrustProblem[]
+  [key: string]: unknown
+}
+
+export interface SkillTrustSource {
+  kind: string
+  root: string
+  manifestId: string | null
+  manifestVersion: string | null
+  policyHash: string | null
+  usable: boolean
+  signatureKeyId: string | null
+  problems: SkillTrustProblem[]
+  [key: string]: unknown
+}
+
+export interface SkillTrustSummary {
+  total: number
+  admitted: number
+  denied: number
+  excluded: number
+  unknown: number
+  notApplicable: number
+  withStaticFindings: number
+  [key: string]: unknown
+}
+
+export interface SkillTrustReport {
+  schema: number
+  scope: string
+  ok: boolean
+  source: SkillTrustSource
+  summary: SkillTrustSummary
+  skills: SkillTrustSkill[]
+  admissionResult?: unknown
+  [key: string]: unknown
+}
+
+export interface BlockingWarning {
+  code: string
+  file: string
+  detail: string
+}
+
+export interface BlockingConclusion {
+  ok: boolean
+  deniedSkills: string[]
+  unknownSkills: string[]
+  blockingReasons: string[]
+  warnings: BlockingWarning[]
+}
+
+export interface SkillTrustViewLike {
+  team?: SkillTrustReport | null
+  local?: SkillTrustReport[]
+}
+
+interface ProblemLike {
+  kind?: string
+  code?: string
+  file?: unknown
+  detail?: unknown
+}
+
+interface TeamNodeLike {
+  effectivePolicy?: CanonicalTeamPolicy | null
+  problems?: TeamProblem[]
+  skills?: TeamSkill[]
+  revoked?: TeamRevoked[]
+}
+
+export interface DiagnoseTeamSkillsOptions {
+  root?: string
+  /** Pre-loaded manifest; `undefined` loads it from `root`. Team-layer data, narrowed below. */
+  manifest?: unknown
+  effectivePolicy?: unknown
+  sourceProblems?: TeamProblem[]
+  loadedSkills?: TeamSkill[]
+  skillProblems?: TeamProblem[]
+  node?: unknown
+  signature?: { status?: string; problem?: SignatureProblem | null } | null
+  home?: string
+  env?: NodeJS.ProcessEnv
+  now?: number
+}
+
+export interface DiagnoseLocalSkillsOptions {
+  cwd?: string
+  home?: string
+  scopes?: string[]
+}
+
+interface AdmissionInput {
+  status: string
+  reasons: SkillTrustProblem[]
+  checks: SkillTrustChecks
+  manifestKnown: boolean
+  sigStatus: string
+  policyUnknown: boolean
+}
 
 const KNOWN_FIELDS = new Set([
   'name', 'description', 'tier', 'tags', 'aliases', 'keywords',
@@ -46,7 +293,7 @@ const HARD_REASON_CODES = new Set([
   'no-skill-md', 'oversized', 'not-utf8', 'bad-frontmatter',
 ])
 
-function isDirectory(value: any) {
+function isDirectory(value: string) {
   try {
     return fs.statSync(value).isDirectory()
   } catch {
@@ -54,25 +301,25 @@ function isDirectory(value: any) {
   }
 }
 
-function relFile(root: any, file: any) {
-  if (typeof file !== 'string' || file === '') return file
+function relFile(root: string, file: unknown): string {
+  if (typeof file !== 'string' || file === '') return file as string
   const rel = path.relative(root, file)
   return rel === '' || rel.startsWith('..') || path.isAbsolute(rel)
     ? file
     : rel.split(path.sep).join('/')
 }
 
-function problemOf(item: any, root: any) {
+function problemOf(item: ProblemLike, root: string): SkillTrustProblem {
   return {
-    code: item.kind ?? item.code,
-    file: relFile(root, item.file) ?? item.code,
-    detail: item.detail,
+    code: (item.kind ?? item.code) as string,
+    file: relFile(root, item.file) ?? (item.code as string),
+    detail: item.detail as string,
   }
 }
 
-function dedupeProblems(list: any) {
-  const seen = new Set<any>()
-  const out: any[] = []
+function dedupeProblems(list: SkillTrustProblem[]): SkillTrustProblem[] {
+  const seen = new Set<string>()
+  const out: SkillTrustProblem[] = []
   for (const item of list) {
     const key = `${item.code}\u0000${item.file ?? ''}\u0000${item.detail ?? ''}`
     if (seen.has(key)) continue
@@ -82,16 +329,16 @@ function dedupeProblems(list: any) {
   return out
 }
 
-function readSignatureKeyId(root: any) {
+function readSignatureKeyId(root: string): string | null {
   try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(root, 'nebis-team.sig'), 'utf8'))
+    const parsed = JSON.parse(fs.readFileSync(path.join(root, 'nebis-team.sig'), 'utf8')) as { keyId?: unknown }
     return typeof parsed?.keyId === 'string' ? parsed.keyId : null
   } catch {
     return null
   }
 }
 
-function skillNameFromProblem(item: any, root: any) {
+function skillNameFromProblem(item: ProblemLike, root: string): string | null {
   const file = typeof item?.file === 'string' ? item.file : ''
   if (!file) return null
   const rel = path.relative(root, file).split(path.sep).join('/')
@@ -104,7 +351,7 @@ function skillNameFromProblem(item: any, root: any) {
  * escaping the team root. Validation of size/encoding/frontmatter stays in
  * readTeamSkills; this helper only supplies text when a skill was skipped.
  */
-function readTeamSkillText(root: any, name: any, rootReal: any = null) {
+function readTeamSkillText(root: string, name: string, rootReal: string | null = null): string | null {
   const dir = path.join(root, 'skills', name)
   const file = path.join(dir, 'SKILL.md')
   try {
@@ -123,7 +370,7 @@ function readTeamSkillText(root: any, name: any, rootReal: any = null) {
   }
 }
 
-function stripQuotes(value: any) {
+function stripQuotes(value: unknown): string {
   const trimmed = String(value ?? '').trim()
   if (
     (trimmed.startsWith('"') && trimmed.endsWith('"')) ||
@@ -134,7 +381,7 @@ function stripQuotes(value: any) {
   return trimmed
 }
 
-function listSyntaxValid(value: any) {
+function listSyntaxValid(value: unknown): boolean {
   const trimmed = String(value ?? '').trim()
   if (trimmed.startsWith('[')) return trimmed.endsWith(']')
   if (trimmed.startsWith('"')) return trimmed.endsWith('"') && trimmed.length >= 2
@@ -142,12 +389,12 @@ function listSyntaxValid(value: any) {
   return true
 }
 
-function parseDeclarations(text: any, file: any) {
+function parseDeclarations(text: unknown, file: string): SkillDeclarations {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
   if (!match) return { status: 'unknown', fields: [], reasons: [] }
-  const fields: any[] = []
-  const reasons: any[] = []
-  const seen = new Set<any>()
+  const fields: SkillDeclarationField[] = []
+  const reasons: SkillTrustProblem[] = []
+  const seen = new Set<string>()
   for (const line of match[1].split(/\r?\n/)) {
     const pair = /^([A-Za-z0-9_-]+):\s*(.*)$/.exec(line)
     if (!pair) continue
@@ -176,17 +423,17 @@ function parseDeclarations(text: any, file: any) {
       })
     }
   }
-  const status = reasons.some((item: any) => item.detail.startsWith('frontmatter field'))
+  const status = reasons.some((item) => item.detail.startsWith('frontmatter field'))
     ? 'invalid'
-    : fields.some((field: any) => field.mapping === 'unmapped')
+    : fields.some((field) => field.mapping === 'unmapped')
       ? 'partially-mapped'
       : 'mapped'
   return { status, fields, reasons }
 }
 
-function staticFindingsFor(text: any, file: any) {
+function staticFindingsFor(text: unknown, file: string): StaticFinding[] {
   if (typeof text !== 'string' || text === '') return []
-  const findings: any[] = []
+  const findings: StaticFinding[] = []
   if (hasRuleBypassText({ scope: 'skill', patch: { after: text } })) {
     findings.push({
       code: 'bypass-phrase',
@@ -227,19 +474,19 @@ function staticFindingsFor(text: any, file: any) {
   return findings
 }
 
-function frontmatterCheck(text: any, expectedName: any, label: any) {
+function frontmatterCheck(text: unknown, expectedName: string, label: string): { status: string; reason: string | null } {
   if (typeof text !== 'string') return { status: 'unknown', reason: null }
   try {
     assertSkillFrontmatter(text, { expectedName, label })
     return { status: 'valid', reason: null }
-  } catch (err: any) {
+  } catch (err: unknown) {
     if (!(err instanceof ValidationError)) throw err
     return { status: 'invalid', reason: err.message }
   }
 }
 
-function summarize(skills: any) {
-  const summary = {
+function summarize(skills: SkillTrustSkill[]): SkillTrustSummary {
+  const summary: SkillTrustSummary = {
     total: skills.length,
     admitted: 0,
     denied: 0,
@@ -259,7 +506,7 @@ function summarize(skills: any) {
   return summary
 }
 
-function emptyChecks(overrides: any = {}) {
+function emptyChecks(overrides: Partial<SkillTrustChecks> = {}): SkillTrustChecks {
   return {
     releaseSignature: 'unknown',
     digest: 'unknown',
@@ -271,10 +518,10 @@ function emptyChecks(overrides: any = {}) {
   }
 }
 
-function admissionFrom({ status, reasons, checks, manifestKnown, sigStatus, policyUnknown }: any) {
+function admissionFrom({ status, reasons, checks, manifestKnown, sigStatus, policyUnknown }: AdmissionInput): string {
   if (status === 'revoked') return 'excluded'
   if (!manifestKnown) return 'unknown'
-  if (checks.frontmatter === 'invalid' || reasons.some((item: any) => HARD_REASON_CODES.has(item.code))) {
+  if (checks.frontmatter === 'invalid' || reasons.some((item) => HARD_REASON_CODES.has(item.code))) {
     return 'denied'
   }
   if (checks.digest === 'mismatched' || checks.digest === 'missing') return 'denied'
@@ -295,40 +542,40 @@ export function diagnoseTeamSkills({
   home = os.homedir(),
   env = process.env,
   now = Date.now(),
-}: any = {}) {
+}: DiagnoseTeamSkillsOptions = {}): SkillTrustReport {
   const absRoot = path.resolve(root ?? '.')
-  let rootReal = null
+  let rootReal: string | null = null
   try {
     rootReal = fs.realpathSync(absRoot)
   } catch {
     /* a missing root is reported through readManifest */
   }
-  let manifest = givenManifest
-  let manifestProblems: any[] = []
+  let manifest = givenManifest as TeamManifestData | null | undefined
+  let manifestProblems: TeamProblem[] = []
   if (manifest === undefined) {
     const read = readManifest(absRoot)
     manifest = read.manifest
     manifestProblems = read.problems
   }
-  let sourceProblems = (givenSourceProblems ?? []).map((item: any) => problemOf(item, absRoot))
-  let effectivePolicy = givenPolicy
-  let node = givenNode
+  let sourceProblems: SkillTrustProblem[] = (givenSourceProblems ?? []).map((item) => problemOf(item, absRoot))
+  let effectivePolicy = givenPolicy as CanonicalTeamPolicy | null | undefined
+  let node = givenNode as TeamNode | TeamNodeLike | null | undefined
 
   if (!manifest) {
-    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item: any) => problemOf(item, absRoot))])
+    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot))])
   } else if (effectivePolicy === undefined) {
     node = node ?? loadTeamNode(absRoot, { home, env })
     effectivePolicy = node?.effectivePolicy ?? manifest.policy
     const inheritedProblems = (node?.problems ?? [])
-      .filter((item: any) => !SKILL_PROBLEM_KINDS.has(item.kind))
-      .map((item: any) => problemOf(item, absRoot))
-    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item: any) => problemOf(item, absRoot)), ...inheritedProblems])
+      .filter((item) => !SKILL_PROBLEM_KINDS.has(item.kind))
+      .map((item) => problemOf(item, absRoot))
+    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot)), ...inheritedProblems])
   }
 
   const signatureKeyId = readSignatureKeyId(absRoot)
   const requireSignature = effectivePolicy?.skills?.requireSignature === true
   let sigStatus = 'unknown'
-  let sigProblem = null
+  let sigProblem: SignatureProblem | null = null
   if (givenSignature && typeof givenSignature === 'object' && typeof givenSignature.status === 'string') {
     // A caller that already verified the signature (for example
     // validateTeamRepo) passes its verdict so the digest and Ed25519 check do
@@ -360,14 +607,14 @@ export function diagnoseTeamSkills({
     }
   }
 
-  const nonSignatureSourceProblems = sourceProblems.filter((item: any) => !SIGNATURE_CODES.has(item.code))
+  const nonSignatureSourceProblems = sourceProblems.filter((item) => !SIGNATURE_CODES.has(item.code))
   let usable =
     Boolean(manifest) &&
     sigStatus !== 'failed' &&
     sigStatus !== 'unknown' &&
     nonSignatureSourceProblems.length === 0
 
-  const names = new Set<any>()
+  const names = new Set<string>()
   const skillsDir = path.join(absRoot, 'skills')
   if (isDirectory(skillsDir)) {
     try {
@@ -381,12 +628,12 @@ export function diagnoseTeamSkills({
   }
   for (const name of Object.keys(manifest?.governed ?? {})) names.add(name)
 
-  const skills: any[] = []
+  const skills: SkillTrustSkill[] = []
   if (!manifest) {
     for (const name of [...names].sort()) {
       const file = `skills/${name}/SKILL.md`
       const reasons = [
-        ...sourceProblems.map((item: any) => ({
+        ...sourceProblems.map((item) => ({
           code: item.code,
           file: item.file,
           detail: item.detail,
@@ -417,17 +664,17 @@ export function diagnoseTeamSkills({
     if (!Array.isArray(loaded)) {
       rawProblems = []
       try {
-        loaded = readTeamSkills(absRoot, rawProblems, manifest.governed ?? {}, effectivePolicy)
-      } catch (err: any) {
+        loaded = readTeamSkills(absRoot, rawProblems, manifest.governed ?? {}, effectivePolicy ?? null)
+      } catch (err: unknown) {
         loaded = []
-        rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${err.code ?? err.message})` }]
+        rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` }]
         sourceProblems = dedupeProblems([...sourceProblems, problemOf(rawProblems[0], absRoot)])
         usable = false
       }
     }
     loaded = Array.isArray(loaded) ? loaded : []
-    const loadedByName = new Map<any, any>(loaded.map((skill: any) => [skill.name, skill]))
-    const inheritedRevokedByName = new Map<any, any>()
+    const loadedByName = new Map<string, TeamSkill>(loaded.map((skill) => [skill.name, skill]))
+    const inheritedRevokedByName = new Map<string, TeamRevoked>()
     if (node && Array.isArray(node.skills)) {
       for (const inherited of node.skills) {
         if (!loadedByName.has(inherited.name)) {
@@ -444,7 +691,7 @@ export function diagnoseTeamSkills({
         }
       }
     }
-    const problemsByName = new Map<any, any>()
+    const problemsByName = new Map<string, SkillTrustProblem[]>()
     let unmappedProblems = false
     for (const item of rawProblems ?? []) {
       const name = skillNameFromProblem(item, absRoot)
@@ -463,11 +710,12 @@ export function diagnoseTeamSkills({
     }
     if (unmappedProblems) usable = false
     const staticPolicyBlock = effectivePolicy?.skills?.staticFindings === 'block'
-    const policyUnknown = sourceProblems.some((item: any) => !SIGNATURE_CODES.has(item.code))
+    const policyUnknown = sourceProblems.some((item) => !SIGNATURE_CODES.has(item.code))
     const today = new Date(now).toISOString().slice(0, 10)
-    const denyList = Array.isArray(effectivePolicy?.skills?.deniedSkills) ? effectivePolicy.skills.deniedSkills : []
-    const allowList = Array.isArray(effectivePolicy?.skills?.allowedSkills) ? effectivePolicy.skills.allowedSkills : null
-    const allPolicyExemptions = Array.isArray(effectivePolicy?.skills?.exemptions) ? effectivePolicy.skills.exemptions : []
+    const policySkills = effectivePolicy?.skills
+    const denyList = policySkills && Array.isArray(policySkills.deniedSkills) ? policySkills.deniedSkills : []
+    const allowList = policySkills && Array.isArray(policySkills.allowedSkills) ? policySkills.allowedSkills : null
+    const allPolicyExemptions = policySkills && Array.isArray(policySkills.exemptions) ? policySkills.exemptions : []
     for (const name of [...names].sort()) {
       const inheritedRev = inheritedRevokedByName.get(name)
       const state = manifest.governed?.[name] ?? (inheritedRev
@@ -477,7 +725,7 @@ export function diagnoseTeamSkills({
       const loadedSkill = loadedByName.get(name)
       const fileRel = `skills/${name}/SKILL.md`
       const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name, rootReal)
-      const reasons = (problemsByName.get(name) ?? []).map((item: any) => ({ ...item }))
+      const reasons: SkillTrustProblem[] = (problemsByName.get(name) ?? []).map((item) => ({ ...item }))
 
       if (!loadedSkill && !revoked && reasons.length === 0) {
         const exists = fs.existsSync(path.join(absRoot, 'skills', name))
@@ -492,18 +740,18 @@ export function diagnoseTeamSkills({
           detail: sigProblem.detail,
         })
       }
-      const skillPolicyExemptions = allPolicyExemptions.filter((entry: any) => entry?.skill === name)
-      const exemptionStatusOf = (entry: any) => {
+      const skillPolicyExemptions = allPolicyExemptions.filter((entry) => entry?.skill === name)
+      const exemptionStatusOf = (entry: TeamSkillExemption) => {
         if (today < entry.approvedAt) return 'pending'
         if (today > entry.expiresAt) return 'expired'
         return 'active'
       }
-      const activeExemptionCodes = new Set<any>(
+      const activeExemptionCodes = new Set<string>(
         skillPolicyExemptions
-          .filter((entry: any) => exemptionStatusOf(entry) === 'active')
-          .map((entry: any) => entry.code),
+          .filter((entry) => exemptionStatusOf(entry) === 'active')
+          .map((entry) => entry.code),
       )
-      let listDeniedReason = null
+      let listDeniedReason: string | null = null
       if (!revoked) {
         if (denyList.includes(name)) listDeniedReason = 'skill-denylisted'
         else if (allowList !== null && !allowList.includes(name)) listDeniedReason = 'skill-not-allowed'
@@ -532,12 +780,12 @@ export function diagnoseTeamSkills({
           }
         }
       }
-      const exemptionRecords = skillPolicyExemptions.map((entry: any) => {
+      const exemptionRecords: SkillExemptionRecord[] = skillPolicyExemptions.map((entry) => {
         const baseStatus = exemptionStatusOf(entry)
         const applied =
           baseStatus === 'active' &&
           staticPolicyBlock &&
-          findings.some((finding: any) => finding.code === entry.code)
+          findings.some((finding) => finding.code === entry.code)
         return {
           code: entry.code,
           status: applied ? 'applied' : baseStatus,
@@ -553,22 +801,22 @@ export function diagnoseTeamSkills({
         : parseDeclarations(text, fileRel)
       if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
 
-      let frontmatter: any
+      let frontmatter: string
       if (loadedSkill) {
         frontmatter = 'valid'
       } else if (text !== null) {
         const checked = frontmatterCheck(text, name, `skills/${name}/SKILL.md`)
         frontmatter = checked.status
-        if (checked.status === 'invalid' && !reasons.some((item: any) => item.code === 'skill-frontmatter')) {
+        if (checked.status === 'invalid' && !reasons.some((item) => item.code === 'skill-frontmatter')) {
           reasons.push({ code: 'skill-frontmatter', file: fileRel, detail: `skills/${name}: ${checked.reason}` })
         }
-      } else if (reasons.some((item: any) => item.code === 'skill-frontmatter')) {
+      } else if (reasons.some((item) => item.code === 'skill-frontmatter')) {
         frontmatter = 'invalid'
       } else {
         frontmatter = 'unknown'
       }
 
-      let digest: any
+      let digest: string
       const actualHash = loadedSkill?.hash ?? (text !== null ? sha256(text) : null)
       if (state.sha256 && actualHash !== null) {
         digest = actualHash === state.sha256 ? 'matched' : 'mismatched'
@@ -582,7 +830,7 @@ export function diagnoseTeamSkills({
       }
 
       const staticDenied = findings.some(
-        (finding: any) =>
+        (finding) =>
           finding.code === 'secret' ||
           finding.code === 'local-path' ||
           (staticPolicyBlock &&
@@ -594,12 +842,12 @@ export function diagnoseTeamSkills({
         : policyUnknown
           ? 'unknown'
           : 'allowed'
-      const checks = {
+      const checks: SkillTrustChecks = {
         releaseSignature: !manifest ? 'unknown' : !effectivePolicy ? 'unknown' : sigStatus,
         digest,
         policy,
         frontmatter,
-        staticFindings: findings.map(({ file: _file, ...finding }: any) => finding),
+        staticFindings: findings.map(({ file: _file, ...finding }) => finding),
         runtimeConformance: 'unobserved',
       }
       if (revoked) {
@@ -631,14 +879,14 @@ export function diagnoseTeamSkills({
         packageDigest: loadedSkill?.packageDigest ?? null,
         packageCoverage: loadedSkill?.packageCoverage ?? 'unavailable',
         packageFiles: loadedSkill?.packageFiles ?? 0,
-        reasons: dedupeProblems(reasons.map((item: any) => ({ ...item, file: item.file ?? fileRel }))),
+        reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
       })
     }
   }
 
   const summary = summarize(skills)
   const ok = usable && summary.denied === 0 && summary.unknown === 0
-  const report: any = {
+  const report: SkillTrustReport = {
     schema: TRUST_SCHEMA,
     scope: 'team',
     ok,
@@ -663,21 +911,21 @@ export function diagnoseLocalSkills({
   cwd = process.cwd(),
   home = os.homedir(),
   scopes = ['project', 'user', 'builtin'],
-}: any = {}) {
+}: DiagnoseLocalSkillsOptions = {}): SkillTrustReport[] {
   const issues = skillFileIssues(cwd, { home })
-  const issuesByKey = new Map<any, any>(issues.map((item: any) => [`${item.scope}/${item.name}`, item]))
-  const reports: any[] = []
+  const issuesByKey = new Map<string, (typeof issues)[number]>(issues.map((item) => [`${item.scope}/${item.name}`, item]))
+  const reports: SkillTrustReport[] = []
   for (const scope of scopes) {
     const names = [...new Set([...listSkills(scope, { cwd, home }), ...orphanSkillDirs(scope, { cwd, home })])].sort()
     if (scope === 'builtin' && names.length === 0) continue
     const root = layout(scope, { cwd, home }).root
-    const skills: any[] = []
+    const skills: SkillTrustSkill[] = []
     for (const name of names) {
       const issue = issuesByKey.get(`${scope}/${name}`)
       const file = path.join(skillDir(scope, name, { cwd, home }), 'SKILL.md')
       const displayPath = relFile(cwd, file)
-      const reasons: any[] = []
-      let text = null
+      const reasons: SkillTrustProblem[] = []
+      let text: string | null = null
       try {
         const bytes = fs.readFileSync(file)
         if (bytes.length <= MAX_SKILL_BYTES) {
@@ -689,14 +937,14 @@ export function diagnoseLocalSkills({
       if (issue) {
         reasons.push({ code: issue.problem, file: displayPath, detail: issue.detail })
       }
-      let frontmatter: any
+      let frontmatter: string
       if (issue?.problem === 'bad-frontmatter') {
         frontmatter = 'invalid'
       } else if (text !== null && !issue) {
         const checked = frontmatterCheck(text, name, `${name} SKILL.md`)
         frontmatter = checked.status
-        if (checked.status === 'invalid' && !reasons.some((item: any) => item.code === 'bad-frontmatter')) {
-          reasons.push({ code: 'bad-frontmatter', file: displayPath, detail: checked.reason })
+        if (checked.status === 'invalid' && !reasons.some((item) => item.code === 'bad-frontmatter')) {
+          reasons.push({ code: 'bad-frontmatter', file: displayPath, detail: checked.reason as string })
         }
       } else if (issue?.problem === 'no-skill-md') {
         frontmatter = 'unknown'
@@ -713,16 +961,16 @@ export function diagnoseLocalSkills({
         ? { status: 'not-applicable', fields: [], reasons: [] }
         : parseDeclarations(text, displayPath)
       if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
-      const checks = {
+      const checks: SkillTrustChecks = {
         releaseSignature: 'not-applicable',
         digest: 'not-applicable',
         policy: 'not-applicable',
         frontmatter,
-        staticFindings: findings.map(({ file: _file, ...finding }: any) => finding),
+        staticFindings: findings.map(({ file: _file, ...finding }) => finding),
         runtimeConformance: 'unobserved',
       }
       const denied = frontmatter === 'invalid' ||
-        reasons.some((item: any) => HARD_REASON_CODES.has(item.code))
+        reasons.some((item) => HARD_REASON_CODES.has(item.code))
       const status = denied ? 'invalid' : 'published'
       skills.push({
         skill: name,
@@ -737,7 +985,7 @@ export function diagnoseLocalSkills({
       })
     }
     const summary = summarize(skills)
-    const report: any = {
+    const report: SkillTrustReport = {
       schema: TRUST_SCHEMA,
       scope: 'store',
       ok: summary.denied === 0 && summary.unknown === 0,
@@ -763,12 +1011,12 @@ export function diagnoseLocalSkills({
 /**
  * The one conclusion function used by doctor, export and team validation.
  */
-export function reportBlocking(report: any) {
+export function reportBlocking(report: SkillTrustReport | null | undefined): BlockingConclusion {
   if (!report) return { ok: true, deniedSkills: [], unknownSkills: [], blockingReasons: [], warnings: [] }
-  const deniedSkills: any[] = []
-  const unknownSkills: any[] = []
-  const blockingReasons = new Set<any>()
-  const warnings: any[] = []
+  const deniedSkills: string[] = []
+  const unknownSkills: string[] = []
+  const blockingReasons = new Set<string>()
+  const warnings: BlockingWarning[] = []
   for (const skill of report.skills ?? []) {
     if (skill.admission === 'denied' || skill.admission === 'unknown') {
       const target = skill.admission === 'denied' ? deniedSkills : unknownSkills
@@ -780,7 +1028,7 @@ export function reportBlocking(report: any) {
     }
     for (const finding of skill.checks?.staticFindings ?? []) {
       if (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') {
-        if (!skill.reasons?.some((reason: any) => reason.code === 'static-finding-blocked')) {
+        if (!skill.reasons?.some((reason) => reason.code === 'static-finding-blocked')) {
           warnings.push({
             code: finding.code,
             file: skill.path,
@@ -800,20 +1048,20 @@ export function reportBlocking(report: any) {
   }
 }
 
-export function renderSkillTrustLines(skillTrust: any, { zh = false }: any = {}) {
+export function renderSkillTrustLines(skillTrust: SkillTrustViewLike | null | undefined, { zh = false }: { zh?: boolean } = {}): string[] {
   if (!skillTrust) return []
   const title = zh
     ? '技能信任（C1–C3；runtimeConformance=unobserved）:'
     : 'skill trust (C1–C3; runtimeConformance=unobserved):'
   const lines = [title]
-  const reports = [skillTrust.team, ...(skillTrust.local ?? [])].filter(Boolean)
+  const reports = [skillTrust.team, ...(skillTrust.local ?? [])].filter((report): report is SkillTrustReport => Boolean(report))
   if (reports.length === 0) {
     lines.push(zh ? '  （无）' : '  (none)')
     return lines
   }
   for (const report of reports) {
     if (report.source?.usable === false) {
-      const codes = (report.source.problems ?? []).map((item: any) => item.code).join(', ') || 'unknown'
+      const codes = (report.source.problems ?? []).map((item) => item.code).join(', ') || 'unknown'
       lines.push(`  ${report.source.kind}  source=unusable  reasons=${codes}`)
     }
     if ((report.skills ?? []).length === 0) {
@@ -823,14 +1071,14 @@ export function renderSkillTrustLines(skillTrust: any, { zh = false }: any = {})
     for (const skill of report.skills) {
       const checks = skill.checks
       const codes = (skill.reasons ?? [])
-        .map((item: any) => item.code)
-        .filter((code: any, index: any, all: any) => all.indexOf(code) === index)
+        .map((item) => item.code)
+        .filter((code, index, all) => all.indexOf(code) === index)
       lines.push(
         `  ${oneLine(skill.scope, 32)}/${oneLine(skill.skill, 120)}  ${skill.admission}  ` +
         `signature=${checks.releaseSignature} digest=${checks.digest} policy=${checks.policy} ` +
         `frontmatter=${checks.frontmatter} findings=${checks.staticFindings.length} ` +
         `runtimeConformance=${checks.runtimeConformance} exemptions=${(skill.exemptions ?? []).length}` +
-        (codes.length > 0 ? ` reasons=${codes.map((code: any) => oneLine(code, 80)).join(',')}` : ''),
+        (codes.length > 0 ? ` reasons=${codes.map((code) => oneLine(code, 80)).join(',')}` : ''),
       )
       for (const finding of checks.staticFindings) {
         lines.push(`    finding=${finding.code} source=${finding.source} severity=${finding.severity} ${finding.detail}`)

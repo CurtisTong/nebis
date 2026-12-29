@@ -2,6 +2,30 @@
  * Risk defaults, recall configuration and config validation rules.
  */
 import { oneLine } from './text.js'
+import type { RiskProposalLike, RiskUsageContext } from './types.js'
+
+export interface SkillVerificationResolution {
+  required: 'replay' | 'before-after'
+  ruleIndex: number | null
+}
+
+export interface ConfigProblem {
+  key: string
+  value: unknown
+  problem: string
+}
+
+export interface ScheduleParts {
+  hour: number
+  minute: number
+  day: string | null
+  weekday: number | null
+}
+
+export interface BudgetValidation {
+  ok: boolean
+  reason?: string
+}
 
 export const DEFAULTS = {
   N_TASKS: 5,
@@ -84,20 +108,20 @@ export const DEFAULTS = {
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
 
 // 配置只决定启用哪些来源，同名技能始终按固定优先级遮蔽。
-export function recallSources(value: any) {
+export function recallSources(value: unknown): string[] | null {
   const order = ['team', 'user', 'builtin']
   if (!Array.isArray(value) || value.length > order.length) return null
-  const sources = order.filter((scope: any) => value.includes(scope))
+  const sources = order.filter((scope) => value.includes(scope))
   return sources.length === value.length ? sources : null
 }
 
-export function semanticGroups(value: any) {
+export function semanticGroups(value: unknown): string[][] | null {
   if (!Array.isArray(value) || value.length > 64) return null
-  const groups: any[] = []
-  const seen = new Set()
+  const groups: string[][] = []
+  const seen = new Set<string>()
   for (const group of value) {
     if (!Array.isArray(group) || group.length < 2 || group.length > 12) return null
-    const phrases: any[] = []
+    const phrases: string[] = []
     for (const term of group) {
       if (typeof term !== 'string' || term.length > 64 || /[\p{Cc}\p{Cf}]/u.test(term)) return null
       const phrase = oneLine(term.normalize('NFKC')).toLowerCase()
@@ -113,10 +137,10 @@ export function semanticGroups(value: any) {
 const RECALL_STACK_SLUG = /^[a-z][a-z0-9-]{0,23}$/
 
 /** Up to 16 unique lowercase stack slugs, or null when the value is invalid. */
-export function recallStackTags(value: any) {
+export function recallStackTags(value: unknown): string[] | null {
   if (!Array.isArray(value) || value.length > 16) return null
-  const seen = new Set()
-  const tags: any[] = []
+  const seen = new Set<string>()
+  const tags: string[] = []
   for (const item of value) {
     if (typeof item !== 'string' || !RECALL_STACK_SLUG.test(item) || seen.has(item)) return null
     seen.add(item)
@@ -127,26 +151,26 @@ export function recallStackTags(value: any) {
 
 export const SKILL_VERIFICATION_CATEGORIES = ['dev', 'doc', 'review', 'comms', 'general']
 
-function skillFrontmatter(text: any) {
+function skillFrontmatter(text: unknown): string {
   const match = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(String(text ?? ''))
   return match ? match[1] : ''
 }
 
-function frontmatterList(front: any, key: any) {
+function frontmatterList(front: string, key: string): string[] {
   const inline = new RegExp(`^${key}:\\s*(.*)$`, 'm').exec(front)
   if (!inline) return []
   const raw = inline[1].trim()
   if (raw.startsWith('[') && raw.endsWith(']')) {
-    return raw.slice(1, -1).split(',').map((item: any) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+    return raw.slice(1, -1).split(',').map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   }
-  if (raw !== '') return raw.split(/[,\s]+/).map((item: any) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
+  if (raw !== '') return raw.split(/[,\s]+/).map((item) => item.trim().replace(/^['"]|['"]$/g, '')).filter(Boolean)
   // YAML block list:
   // tags:
   //   - payment
   const lines = front.split(/\r?\n/)
-  const start = lines.findIndex((line: any) => new RegExp(`^${key}:\\s*$`).test(line.trim()))
+  const start = lines.findIndex((line) => new RegExp(`^${key}:\\s*$`).test(line.trim()))
   if (start < 0) return []
-  const items: any[] = []
+  const items: string[] = []
   for (let i = start + 1; i < lines.length; i += 1) {
     const item = /^\s*-\s*(.+?)\s*$/.exec(lines[i])
     if (!item) break
@@ -155,17 +179,19 @@ function frontmatterList(front: any, key: any) {
   return items
 }
 
-function proposalCategory(proposal: any) {
-  if (typeof proposal?.category === 'string' && proposal.category.trim()) return proposal.category.trim().toLowerCase()
+function proposalCategory(proposal: RiskProposalLike | null | undefined): string | null {
+  const category = proposal?.category
+  if (typeof category === 'string' && category.trim()) return category.trim().toLowerCase()
   const front = skillFrontmatter(proposal?.patch?.after)
   const declared = /^category:\s*(\S.*?)\s*$/m.exec(front)?.[1]?.trim().replace(/^['"]|['"]$/g, '').toLowerCase()
   return declared || null
 }
 
-function proposalTags(proposal: any) {
-  const tags = new Set()
-  if (Array.isArray(proposal?.tags)) {
-    for (const tag of proposal.tags) if (typeof tag === 'string' && tag.trim()) tags.add(tag.trim().toLowerCase())
+function proposalTags(proposal: RiskProposalLike | null | undefined): string[] {
+  const tags = new Set<string>()
+  const declared = proposal?.tags
+  if (Array.isArray(declared)) {
+    for (const tag of declared) if (typeof tag === 'string' && tag.trim()) tags.add(tag.trim().toLowerCase())
   }
   const front = skillFrontmatter(proposal?.patch?.after)
   for (const tag of frontmatterList(front, 'tags')) tags.add(tag.toLowerCase())
@@ -178,17 +204,21 @@ function proposalTags(proposal: any) {
  * Rules are checked in order and the first match wins; `match` fields are ANDed.
  * An unmatched proposal falls back to the store-wide `SKILL_VERIFICATION`.
  */
-export function resolveSkillVerification(proposal: any, cfg: any = {}) {
+export function resolveSkillVerification(
+  proposal: Record<string, unknown> | null | undefined,
+  cfg: Record<string, unknown> = {},
+): SkillVerificationResolution {
   const config = { ...DEFAULTS, ...cfg }
-  const rules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+  const rules: unknown[] = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
   for (let index = 0; index < rules.length; index += 1) {
-    const rule = rules[index]
+    const rule = rules[index] as { match?: unknown; require?: unknown } | null | undefined
     const match = rule?.match
     if (!match || typeof match !== 'object' || Array.isArray(match)) continue
-    if (match.namePrefix !== undefined &&
-        (typeof proposal?.target !== 'string' || !proposal.target.startsWith(match.namePrefix))) continue
-    if (match.category !== undefined && proposalCategory(proposal) !== match.category) continue
-    if (match.tag !== undefined && !proposalTags(proposal).includes(String(match.tag).toLowerCase())) continue
+    const fields = match as { namePrefix?: unknown; category?: unknown; tag?: unknown }
+    if (fields.namePrefix !== undefined &&
+        (typeof proposal?.target !== 'string' || !proposal.target.startsWith(fields.namePrefix as string))) continue
+    if (fields.category !== undefined && proposalCategory(proposal) !== (fields.category as string | null)) continue
+    if (fields.tag !== undefined && !proposalTags(proposal).includes(String(fields.tag).toLowerCase())) continue
     return { required: rule.require === 'replay' ? 'replay' : 'before-after', ruleIndex: index + 1 }
   }
   return {
@@ -197,50 +227,52 @@ export function resolveSkillVerification(proposal: any, cfg: any = {}) {
   }
 }
 
-export function skillVerificationRulesError(value: any) {
+export function skillVerificationRulesError(value: unknown): string | null {
   if (!Array.isArray(value)) return 'must be an array of verification rules'
   if (value.length > 32) return 'may contain at most 32 rules'
   for (let index = 0; index < value.length; index += 1) {
     const rule = value[index]
     const label = `rule #${index + 1}`
     if (!rule || typeof rule !== 'object' || Array.isArray(rule)) return `${label} must be an object`
-    for (const key of Object.keys(rule)) {
+    const record = rule as { match?: unknown; require?: unknown }
+    for (const key of Object.keys(record)) {
       if (!['match', 'require'].includes(key)) return `${label} has unknown key ${JSON.stringify(key)}`
     }
-    if (!rule.match || typeof rule.match !== 'object' || Array.isArray(rule.match)) {
+    if (!record.match || typeof record.match !== 'object' || Array.isArray(record.match)) {
       return `${label} needs a non-empty match object`
     }
-    const matchKeys = Object.keys(rule.match)
+    const match = record.match as Record<string, unknown>
+    const matchKeys = Object.keys(match)
     if (matchKeys.length === 0) return `${label} match must not be empty`
     for (const key of matchKeys) {
       if (!['namePrefix', 'category', 'tag'].includes(key)) {
         return `${label} match has unknown key ${JSON.stringify(key)}`
       }
-      const value = rule.match[key]
-      if (typeof value !== 'string' || value === '') return `${label} match.${key} must be a non-empty string`
-      if (value.length > 64) return `${label} match.${key} is longer than 64 characters`
-      if (/[\p{Cc}\p{Cf}]/u.test(value)) return `${label} match.${key} contains control characters`
-      if (key === 'category' && !SKILL_VERIFICATION_CATEGORIES.includes(value)) {
+      const fieldValue = match[key]
+      if (typeof fieldValue !== 'string' || fieldValue === '') return `${label} match.${key} must be a non-empty string`
+      if (fieldValue.length > 64) return `${label} match.${key} is longer than 64 characters`
+      if (/[\p{Cc}\p{Cf}]/u.test(fieldValue)) return `${label} match.${key} contains control characters`
+      if (key === 'category' && !SKILL_VERIFICATION_CATEGORIES.includes(fieldValue)) {
         return `${label} match.category must be one of ${SKILL_VERIFICATION_CATEGORIES.join(', ')}`
       }
     }
-    if (!['before-after', 'replay'].includes(rule.require)) {
+    if (typeof record.require !== 'string' || !['before-after', 'replay'].includes(record.require)) {
       return `${label} require must be before-after or replay`
     }
   }
   return null
 }
 
-function validRecallBudgets(budgets: any) {
-  const object = (value: any) => value !== null && typeof value === 'object' && !Array.isArray(value)
-  return object(budgets) && Object.entries(budgets).every(([type, budget]: any) =>
+function validRecallBudgets(budgets: unknown): boolean {
+  const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
+  return object(budgets) && Object.entries(budgets).every(([type, budget]) =>
     Object.hasOwn(DEFAULTS.RECALL_TASK_BUDGETS, type) && object(budget) &&
-    Object.entries(budget).every(([key, value]: any) => ['limit', 'maxBytes', 'maxTokens'].includes(key) &&
-      Number.isSafeInteger(value) && value >= 0 && (key !== 'limit' || value <= 50)))
+    Object.entries(budget).every(([key, value]) => ['limit', 'maxBytes', 'maxTokens'].includes(key) &&
+      typeof value === 'number' && Number.isSafeInteger(value) && value >= 0 && (key !== 'limit' || value <= 50)))
 }
 
 /** Weekday tokens a crontab and a launchd plist both understand. */
-const SCHEDULE_DAYS = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
+const SCHEDULE_DAYS: Record<string, number> = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
 
 /**
  * Parse a schedule value (`22:00`, `SUN 21:00`) into the parts a unit needs.
@@ -250,7 +282,7 @@ const SCHEDULE_DAYS = { SUN: 0, MON: 1, TUE: 2, WED: 3, THU: 4, FRI: 5, SAT: 6 }
  * or a plist. A value one accepted and the other refused would be a unit with a
  * clean bill of health that schedules nothing.
  */
-export function parseSchedule(value: any) {
+export function parseSchedule(value: unknown): ScheduleParts | null {
   const text = String(value ?? '').trim().toUpperCase()
   const match = /^(?:([A-Z]{3})\s+)?(\d{1,2}):(\d{2})$/.exec(text)
   if (!match) return null
@@ -259,7 +291,7 @@ export function parseSchedule(value: any) {
   if (hour > 23 || minute > 59) return null
   const day = match[1] ?? null
   if (day !== null && !(day in SCHEDULE_DAYS)) return null
-  return { hour, minute, day, weekday: day === null ? null : (SCHEDULE_DAYS as any)[day] }
+  return { hour, minute, day, weekday: day === null ? null : SCHEDULE_DAYS[day] }
 }
 
 
@@ -270,11 +302,11 @@ export function parseSchedule(value: any) {
  * parses into nonsense, e.g. `N_TASKS: 0` or `MIN_CONFIDENCE: "HIGH"`, which
  * silently fall back to the default and change behaviour with no signal.
  */
-export function checkConfigValues(raw: any = {}) {
-  const problems: any[] = []
-  const bad = (key: any, why: any) => problems.push({ key, value: raw[key], problem: why })
+export function checkConfigValues(raw: Record<string, unknown> = {}): ConfigProblem[] {
+  const problems: ConfigProblem[] = []
+  const bad = (key: string, why: string) => problems.push({ key, value: raw[key], problem: why })
 
-  const atLeastOne = (key: any) => {
+  const atLeastOne = (key: string) => {
     if (!(key in raw)) return
     const value = Number(raw[key])
     if (!Number.isInteger(value) || value < 1) bad(key, 'must be an integer of at least 1')
@@ -301,16 +333,19 @@ export function checkConfigValues(raw: any = {}) {
     'RECALL_MANDATORY_MAX_TOKENS',
     'RECALL_MIN_SCORE',
   ]) {
-    if (key in raw && (!Number.isSafeInteger(raw[key]) || raw[key] < 0)) bad(key, 'must be a non-negative integer')
+    const value = raw[key]
+    if (key in raw && (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0)) bad(key, 'must be a non-negative integer')
   }
+  const mandatoryMaxItems = raw.RECALL_MANDATORY_MAX_ITEMS
   if ('RECALL_MANDATORY_MAX_ITEMS' in raw &&
-      (!Number.isSafeInteger(raw.RECALL_MANDATORY_MAX_ITEMS) || raw.RECALL_MANDATORY_MAX_ITEMS < 0 || raw.RECALL_MANDATORY_MAX_ITEMS > 50)) {
+      (typeof mandatoryMaxItems !== 'number' || !Number.isSafeInteger(mandatoryMaxItems) || mandatoryMaxItems < 0 || mandatoryMaxItems > 50)) {
     bad('RECALL_MANDATORY_MAX_ITEMS', 'must be an integer from 0 to 50')
   }
-  if ('RECALL_LIMIT' in raw && (!Number.isSafeInteger(raw.RECALL_LIMIT) || raw.RECALL_LIMIT < 1 || raw.RECALL_LIMIT > 50)) {
+  const recallLimit = raw.RECALL_LIMIT
+  if ('RECALL_LIMIT' in raw && (typeof recallLimit !== 'number' || !Number.isSafeInteger(recallLimit) || recallLimit < 1 || recallLimit > 50)) {
     bad('RECALL_LIMIT', 'must be an integer from 1 to 50')
   }
-  if ('RECALL_TASK_TYPE' in raw && !recallTaskTypes.includes(raw.RECALL_TASK_TYPE)) {
+  if ('RECALL_TASK_TYPE' in raw && (typeof raw.RECALL_TASK_TYPE !== 'string' || !recallTaskTypes.includes(raw.RECALL_TASK_TYPE))) {
     bad('RECALL_TASK_TYPE', `must be one of ${recallTaskTypes.join(', ')}`)
   }
   if ('RECALL_SOURCES' in raw && !recallSources(raw.RECALL_SOURCES)) {
@@ -325,15 +360,16 @@ export function checkConfigValues(raw: any = {}) {
   if ('RECALL_STACK_TAGS' in raw && !recallStackTags(raw.RECALL_STACK_TAGS)) {
     bad('RECALL_STACK_TAGS', 'expected up to 16 unique lowercase stack slugs (e.g. java, spring-boot)')
   }
+  const expiryWindowDays = raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS
   if ('KNOWLEDGE_EXPIRY_WINDOW_DAYS' in raw &&
-      (!Number.isSafeInteger(raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS) || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS < 1 || raw.KNOWLEDGE_EXPIRY_WINDOW_DAYS > 365)) {
+      (typeof expiryWindowDays !== 'number' || !Number.isSafeInteger(expiryWindowDays) || expiryWindowDays < 1 || expiryWindowDays > 365)) {
     bad('KNOWLEDGE_EXPIRY_WINDOW_DAYS', 'must be an integer from 1 to 365')
   }
   if ('VERSION_RETENTION' in raw) {
     const value = Number(raw.VERSION_RETENTION)
     if (!Number.isInteger(value) || value < 0) bad('VERSION_RETENTION', 'must be an integer of at least 0')
   }
-  if ('MIN_CONFIDENCE' in raw && !(raw.MIN_CONFIDENCE in { low: 1, medium: 1, high: 1 })) {
+  if ('MIN_CONFIDENCE' in raw && !((raw.MIN_CONFIDENCE as PropertyKey) in { low: 1, medium: 1, high: 1 })) {
     bad('MIN_CONFIDENCE', 'must be low, medium or high')
   }
   // A boolean knob read as `raw[key] === true`: a JSON string "false" would be
@@ -350,10 +386,10 @@ export function checkConfigValues(raw: any = {}) {
   }
   // A typo here would silently fall back to `local`, which is the one value a
   // team that asked for isolation must not get by accident.
-  if ('REPLAY_EXECUTOR' in raw && !['local', 'docker'].includes(raw.REPLAY_EXECUTOR)) {
+  if ('REPLAY_EXECUTOR' in raw && (typeof raw.REPLAY_EXECUTOR !== 'string' || !['local', 'docker'].includes(raw.REPLAY_EXECUTOR))) {
     bad('REPLAY_EXECUTOR', 'must be local or docker')
   }
-  if ('SKILL_VERIFICATION' in raw && !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION)) {
+  if ('SKILL_VERIFICATION' in raw && (typeof raw.SKILL_VERIFICATION !== 'string' || !['replay', 'before-after'].includes(raw.SKILL_VERIFICATION))) {
     bad('SKILL_VERIFICATION', 'must be replay or before-after')
   }
   if ('SKILL_VERIFICATION_RULES' in raw) {
@@ -366,7 +402,8 @@ export function checkConfigValues(raw: any = {}) {
   if ('REPLAY_IMAGE' in raw && raw.REPLAY_IMAGE !== null && typeof raw.REPLAY_IMAGE !== 'string') {
     bad('REPLAY_IMAGE', 'must be an image reference or null')
   }
-  if ('REPLAY_PROJECT_MOUNT' in raw && raw.REPLAY_PROJECT_MOUNT !== null && !['ro', 'snapshot', 'rw'].includes(raw.REPLAY_PROJECT_MOUNT)) {
+  if ('REPLAY_PROJECT_MOUNT' in raw && raw.REPLAY_PROJECT_MOUNT !== null &&
+      (typeof raw.REPLAY_PROJECT_MOUNT !== 'string' || !['ro', 'snapshot', 'rw'].includes(raw.REPLAY_PROJECT_MOUNT))) {
     bad('REPLAY_PROJECT_MOUNT', 'must be ro, snapshot, rw or null')
   }
   // Schedule times end up in a crontab or a launchd plist, where `25:99` is a
@@ -393,7 +430,7 @@ export function checkConfigValues(raw: any = {}) {
   }
   if ('PUBLISH_DENY_PROJECTS' in raw) {
     const value = raw.PUBLISH_DENY_PROJECTS
-    if (!Array.isArray(value) || value.some((entry: any) => typeof entry !== 'string' || entry.trim() === '')) {
+    if (!Array.isArray(value) || value.some((entry) => typeof entry !== 'string' || entry.trim() === '')) {
       bad('PUBLISH_DENY_PROJECTS', 'must be an array of non-empty project names')
     }
   }
@@ -405,12 +442,14 @@ export function checkConfigValues(raw: any = {}) {
   return problems
 }
 
-export function validateBudget(scopeUsage: any, config: any = {}) {
+export function validateBudget(scopeUsage: RiskUsageContext, config: Record<string, unknown> = {}): BudgetValidation {
   const cfg = { ...DEFAULTS, ...config }
-  if ((scopeUsage.skills ?? 0) > cfg.MAX_SKILLS) {
+  const skills = scopeUsage.skills as number | undefined
+  if ((skills ?? 0) > cfg.MAX_SKILLS) {
     return { ok: false, reason: `skill-count-exceeds-max(${scopeUsage.skills}/${cfg.MAX_SKILLS})` }
   }
-  if ((scopeUsage.descPct ?? 0) > cfg.SKILL_DESC_BUDGET_PCT) {
+  const descPct = scopeUsage.descPct as number | undefined
+  if ((descPct ?? 0) > cfg.SKILL_DESC_BUDGET_PCT) {
     return { ok: false, reason: `description-budget-exceeded(${scopeUsage.descPct}% > ${cfg.SKILL_DESC_BUDGET_PCT}%)` }
   }
   return { ok: true }

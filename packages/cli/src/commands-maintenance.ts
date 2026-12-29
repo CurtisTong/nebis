@@ -11,8 +11,21 @@ import { applyGc, planGc } from './gc.js'
 import { JSONL_TAIL_STATES, StoreRecoveryError, assertNoPendingStoreTx, initScope, inspectJsonlTail, layout, withStoreLock } from './store.js'
 import { exists } from './util.js'
 import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.js'
+import type { GcApplyResult } from './gc.js'
+import type { CliFlags } from './types.js'
 
-export function cmdInit(flags: any, cwd: any) {
+interface InitWarning {
+  code: string
+  errorCode: string
+  file: string
+  tailBytes: number
+  tailStart: number
+  parseable: boolean
+  detail: string
+  advice: string
+}
+
+export function cmdInit(flags: CliFlags, cwd: string) {
   // `init` creates a store, so it defaults to project rather than following
   // the write heuristic (which would look for an already-initialised root).
   const scope = flags.scope ?? 'project'
@@ -22,7 +35,7 @@ export function cmdInit(flags: any, cwd: any) {
   const { created, root } = initScope(scope, { cwd })
   const ledger = layout(scope, { cwd }).ledger
   const tail = inspectJsonlTail(ledger)
-  const warnings =
+  const warnings: InitWarning[] =
     tail.state === JSONL_TAIL_STATES.TORN
       ? [
           {
@@ -44,7 +57,7 @@ export function cmdInit(flags: any, cwd: any) {
   const header = `${created ? 'created' : 'exists'}  ${scope}  ${root}`
   const text = [
     header,
-    ...warnings.flatMap((warning: any) => [
+    ...warnings.flatMap((warning) => [
       `WARNING — ${warning.detail}`,
       `  ${warning.advice}`,
     ]),
@@ -52,27 +65,27 @@ export function cmdInit(flags: any, cwd: any) {
   out({ scope, root, created, warnings }, flags.json, text)
 }
 
-export function cmdGc(flags: any, cwd: any) {
+export function cmdGc(flags: CliFlags, cwd: string) {
   const { scope, root, config } = resolveContext({ flags, cwd })
   if (!exists(root)) {
     die(`no ${scope} store at ${root} — run nebis init first`, 2)
   }
   const home = os.homedir()
-  let result: any
+  let result: GcApplyResult
   try {
     result = withStoreLock(
       scope,
       () => {
         if (flags.write) assertNoPendingStoreTx(scope, { cwd, home })
-        return applyGc(planGc(scope, { cwd, home, config } as any), { write: flags.write })
+        return applyGc(planGc(scope, { cwd, home, config }), { write: flags.write })
       },
       { cwd },
     )
-  } catch (err: any) {
+  } catch (err) {
     if (err instanceof StoreRecoveryError) die(err.message, 3)
     throw err
   }
-  const planned = Object.values(result.plans as Record<string, any[]>).reduce((sum: number, files: any[]) => sum + files.length, 0)
+  const planned = Object.values(result.plans).reduce((sum: number, files: string[]) => sum + files.length, 0)
   const text = [
     flags.write
       ? result.failed > 0
@@ -80,7 +93,7 @@ export function cmdGc(flags: any, cwd: any) {
         : 'gc (files removed)'
       : 'gc plan (dry run — add --write to apply)',
     `scope: ${scope}`,
-    ...Object.entries(result.plans as Record<string, any[]>).map(([name, files]: any) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
+    ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
     `usage        ${String(result.usage.dropped).padStart(4)}`,
     // What `gc` kept of the removed files: the only record of a window that
     // retention just deleted. A dry run prints the count it would write.
@@ -96,17 +109,17 @@ export function cmdGc(flags: any, cwd: any) {
       ? [
           '',
           `note — ${result.unmanagedReports.length} director${result.unmanagedReports.length === 1 ? 'y' : 'ies'} in reports/ ${result.unmanagedReports.length === 1 ? 'is' : 'are'} not pruned:`,
-          ...result.unmanagedReports.map((entry: any) => `  ${entry}`),
+          ...result.unmanagedReports.map((entry) => `  ${entry}`),
           '  the retention window covers files directly inside reports/ only',
         ]
       : []),
-    ...(result.warnings?.length ? ['', ...result.warnings.map((warning: any) => `WARNING: ${warning}`)] : []),
+    ...(result.warnings?.length ? ['', ...result.warnings.map((warning) => `WARNING: ${warning}`)] : []),
   ].join('\n')
   const payload = {
     dryRun: !flags.write,
     scope,
     counts: {
-      ...Object.fromEntries(Object.entries(result.plans as Record<string, any[]>).map(([name, files]: any) => [name, files.length])),
+      ...Object.fromEntries(Object.entries(result.plans).map(([name, files]): [string, number] => [name, files.length])),
       usage: result.usage.dropped,
     },
     plans: result.plans,

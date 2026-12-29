@@ -42,6 +42,59 @@ import {
 } from './export-primitives.js'
 import { unusableSkill } from './export-links.js'
 import { computeSkillPackage } from './skill-package.js'
+import type { ExportPlan, TeamSkillLike } from './export-links.js'
+import type { MemoryRecord } from './store-memory.js'
+
+export interface IndexEntry {
+  name: string
+  tier: string
+  description: string
+  where?: string
+  assetClass?: string
+}
+
+export interface RenderMemorySkillResult {
+  entries: number
+  rendered?: number
+  dropped?: number
+  truncated?: number
+  lifecycle: Record<string, number>
+  text?: string | null
+  items?: MemoryRecord[]
+  error?: string
+}
+
+export interface GenerateMemorySkillResult {
+  written: boolean
+  entries: number
+  lifecycle?: Record<string, number>
+  error?: string
+  wouldWrite?: boolean
+  wouldRemove?: boolean
+  removed?: boolean
+  unchanged?: boolean
+  rendered?: number
+  dropped?: number
+  truncated?: number
+  [key: string]: unknown
+}
+
+export interface GenerateIndexResult {
+  written: boolean
+  entries: number
+  wouldWrite?: boolean
+  removed?: boolean
+  unchanged?: boolean
+  problems?: Array<{ name: string; detail: string }>
+  names?: string[]
+  error?: string
+  [key: string]: unknown
+}
+
+export interface AppliedExportPlan extends ExportPlan {
+  applied: boolean
+  dryRun?: boolean
+}
 
 export {
   DEFAULT_KERNEL_ROOT,
@@ -71,12 +124,12 @@ export {
  * snapshot so post-export mutations to the team working tree cannot alter the
  * files hosts read through the exported symlink.
  */
-export function materializeTeamSkillSnapshot(sourceDir: any, snapshotDir: any, expectedDigest: any = null) {
+export function materializeTeamSkillSnapshot(sourceDir: string, snapshotDir: string, expectedDigest: string | null = null): { ok: true; dir: string; digest: string | null; reused: boolean } | { ok: false; reason: string } {
   const pkg = computeSkillPackage(sourceDir)
   if (!pkg.ok || (expectedDigest && pkg.digest !== expectedDigest)) {
     return {
       ok: false,
-      reason: `skill package changed after admission (${pkg.digest ?? pkg.issues.map((item: any) => item.code).join(',')})`,
+      reason: `skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
     }
   }
   if (fs.existsSync(snapshotDir)) {
@@ -109,9 +162,10 @@ export function materializeTeamSkillSnapshot(sourceDir: any, snapshotDir: any, e
     }
     try {
       fs.renameSync(stage, snapshotDir)
-    } catch (err: any) {
+    } catch (err) {
       fs.rmSync(stage, { recursive: true, force: true })
-      if (err?.code === 'EEXIST' || err?.code === 'ENOTEMPTY') {
+      const code = (err as NodeJS.ErrnoException | null | undefined)?.code
+      if (code === 'EEXIST' || code === 'ENOTEMPTY') {
         const raced = computeSkillPackage(snapshotDir)
         if (raced.ok && raced.digest === pkg.digest) {
           return { ok: true, dir: snapshotDir, digest: pkg.digest, reused: true }
@@ -120,17 +174,17 @@ export function materializeTeamSkillSnapshot(sourceDir: any, snapshotDir: any, e
       throw err
     }
     return { ok: true, dir: snapshotDir, digest: pkg.digest, reused: false }
-  } catch (err: any) {
+  } catch (err) {
     try {
       fs.rmSync(stage, { recursive: true, force: true })
     } catch {
       /* best-effort cleanup */
     }
-    return { ok: false, reason: err?.message ?? String(err) }
+    return { ok: false, reason: (err as Error | null | undefined)?.message ?? String(err) }
   }
 }
 
-export function applyExport(plan: any, { write = false }: any = {}) {
+export function applyExport(plan: ExportPlan, { write = false }: { write?: boolean } = {}): AppliedExportPlan {
   if (!['create', 'remove'].includes(plan.action)) return { ...plan, applied: false }
   if (!write) return { ...plan, applied: false, dryRun: true }
 
@@ -163,7 +217,7 @@ export function applyExport(plan: any, { write = false }: any = {}) {
           return {
             ...plan,
             action: 'error',
-            reason: `not exported: skill package changed after admission (${pkg.digest ?? pkg.issues.map((item: any) => item.code).join(',')})`,
+            reason: `not exported: skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
             applied: false,
           }
         }
@@ -191,13 +245,14 @@ export function applyExport(plan: any, { write = false }: any = {}) {
       const relative = path.relative(realOrSelf(path.dirname(plan.dest)), sourceReal)
       try {
         fs.symlinkSync(windows ? sourceReal : relative, plan.dest, windows ? 'junction' : 'dir')
-      } catch (err: any) {
+      } catch (err) {
         // `planExport` and `applyExport` run outside the store lock (they write to
         // the tool's directory, which the store lock does not cover), so two
         // exports can both see the link absent and both try to create it. Losing
         // that race is not a failure: the link that won is the one this call would
         // have made. Reported as unchanged, not as an error.
-        if (err.code === 'EEXIST') {
+        const code = (err as NodeJS.ErrnoException).code
+        if (code === 'EEXIST') {
           const existing = lstat(plan.dest)
           const points = existing && isLink(plan.dest, existing)
             ? linkTarget(plan.dest, fs.readlinkSync(plan.dest))
@@ -217,13 +272,13 @@ export function applyExport(plan: any, { write = false }: any = {}) {
             applied: false,
           }
         }
-        if (err.code !== 'EPERM' && err.code !== 'EACCES') throw err
+        if (code !== 'EPERM' && code !== 'EACCES') throw err
         return {
           ...plan,
           action: 'error',
           reason:
             'cannot create a directory link here (' +
-            `${err.code}); on Windows enable Developer Mode or run elevated, ` +
+            `${code}); on Windows enable Developer Mode or run elevated, ` +
             'or export into a directory that already allows links',
           applied: false,
         }
@@ -257,7 +312,7 @@ export function applyExport(plan: any, { write = false }: any = {}) {
           return {
             ...plan,
             action: 'error',
-            reason: `skill package changed while exporting; link removed (${pkg.digest ?? pkg.issues.map((item: any) => item.code).join(',')})`,
+            reason: `skill package changed while exporting; link removed (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
             applied: false,
           }
         }
@@ -272,12 +327,12 @@ export function applyExport(plan: any, { write = false }: any = {}) {
       fs.unlinkSync(plan.dest)
     }
     return { ...plan, applied: true }
-  } catch (err: any) {
-    return { ...plan, action: 'error', reason: err.message, applied: false }
+  } catch (err) {
+    return { ...plan, action: 'error', reason: (err as Error).message, applied: false }
   }
 }
 
-export function formatExportPlan(plan: any) {
+export function formatExportPlan(plan: ExportPlan): string {
   // Every field here can originate outside the kernel: `skill` and `dest` come from
   // directory names in the tool's skill directory (a dangling link the sweep finds
   // is named whatever the file system says), and `label`/`reason` carry paths and
@@ -294,8 +349,8 @@ export function formatExportPlan(plan: any) {
 }
 
 
-function latestEntryDate(entries: any) {
-  let latest = null
+function latestEntryDate(entries: MemoryRecord[]): string | null {
+  let latest: string | null = null
   for (const entry of entries) {
     const day = typeof entry?.ts === 'string' ? entry.ts.slice(0, 10) : null
     if (day && /^\d{4}-\d{2}-\d{2}$/.test(day) && (latest === null || day > latest)) latest = day
@@ -320,16 +375,16 @@ export const MAX_CLAIM_CHARS = 500
  * `project` is the repository root for a per-project entry and null for a
  * promoted one (which lists its contributing roots in `promotedFrom`).
  */
-function projectTag(entry: any) {
+function projectTag(entry: MemoryRecord): string {
   const roots = Array.isArray(entry.promotedFrom) ? entry.promotedFrom.filter(Boolean) : []
   // `path.basename` rather than splitting on '/': on Windows a repository path
   // is `C:\\repos\\app`, and splitting on the separator would tag the claim with
   // the whole path instead of the directory name.
-  const nameOf = (root: any) => path.basename(String(root).replace(/[\\/]+$/, '')) || ''
+  const nameOf = (root: string) => path.basename(String(root).replace(/[\\/]+$/, '')) || ''
   // Deduplicated first: the same root listed twice (a promotion that saw one
   // store under two spellings) is one origin, and counting it as two made a
   // single-repository claim read as cross-project.
-  const unique = [...new Set(roots.map((root: any) => String(root).replace(/[\\/]+$/, '')).filter(Boolean))]
+  const unique = [...new Set(roots.map((root) => String(root).replace(/[\\/]+$/, '')).filter(Boolean))]
   if (unique.length >= 2) {
     // Name the origins rather than asserting "cross-project": the agent judging
     // whether a claim applies needs to know which projects it came from, and
@@ -341,14 +396,14 @@ function projectTag(entry: any) {
     // — for a claim seen in two, saying the opposite of what it meant. When two
     // names do collide, the last two path segments distinguish them.
     const names = unique.map(nameOf).filter(Boolean)
-    const collided = new Set(names.filter((name: any, index: any) => names.indexOf(name) !== index))
-    const label = (root: any, index: any) => {
+    const collided = new Set(names.filter((name, index) => names.indexOf(name) !== index))
+    const label = (root: string, index: number) => {
       const name = names[index] ?? ''
       if (!collided.has(name)) return name
       const parts = String(root).split(/[\\/]+/).filter(Boolean)
       return parts.length >= 2 ? parts.slice(-2).join('/') : name
     }
-    const shownNames = unique.slice(0, 3).map((root: any, index: any) => label(root, index))
+    const shownNames = unique.slice(0, 3).map((root, index) => label(root, index))
     const more = unique.length > shownNames.length ? ` +${unique.length - shownNames.length}` : ''
     return shownNames.length > 0 ? ` [cross-project: ${shownNames.join(', ')}${more}]` : ' [cross-project]'
   }
@@ -358,15 +413,15 @@ function projectTag(entry: any) {
 }
 
 // 相同正文也可能来自不同记忆。版本绑定实际渲染的 ID，明细只写本地账本。
-function renderedMemoryIds(entries: any) {
-  return entries.slice(-MAX_MEMORY_ENTRIES).map((entry: any) => entry.id).filter((id: any) => typeof id === 'string')
+function renderedMemoryIds(entries: MemoryRecord[]): string[] {
+  return entries.slice(-MAX_MEMORY_ENTRIES).map((entry) => entry.id).filter((id) => typeof id === 'string')
 }
 
-export function memorySkillText(entries: any, date: any = null, scope: any = 'project') {
+export function memorySkillText(entries: MemoryRecord[], date: string | null = null, scope: string = 'project'): string {
   const items = entries
     .slice(-MAX_MEMORY_ENTRIES)
     .reverse()
-    .map((entry: any) => {
+    .map((entry) => {
       const sentence = String(entry.claim ?? '').replace(/\s+/g, ' ').trim()
       // A cut claim is marked, not silently shortened: the tail can carry the
       // operative half ("… before committing"), and an agent that reads a
@@ -432,7 +487,7 @@ ${items.join('\n')}
 `
 }
 
-export function indexDescription(count: any, scope: any) {
+export function indexDescription(count: number, scope: string | null): string {
   const location = scope === 'user' ? 'machine' : 'repository'
   return `On-demand nebis skills stored for this ${location} — use nebis recall "task keywords" to find a match. ${count} ${count === 1 ? 'skill' : 'skills'} listed.`
 }
@@ -443,8 +498,8 @@ export function indexDescription(count: any, scope: any) {
  * One line per on-demand skill: enough for the agent to decide whether to open
  * it, and nothing that would be loaded for a task it has nothing to do with.
  */
-export function indexSkillText(entries: any, scope: any = 'project') {
-  const items = entries.map((entry: any) => {
+export function indexSkillText(entries: IndexEntry[], scope: string = 'project'): string {
+  const items = entries.map((entry) => {
     const where =
       entry.where ??
       (scope === 'user' ? `~/.nebis/skills/${entry.name}/SKILL.md` : `.nebis/skills/${entry.name}/SKILL.md`)
@@ -482,9 +537,15 @@ ${items.join('\n')}
  * the body a pure function of the store so re-running is a no-op.
  */
 export function generateIndexSkill(
-  scope: any,
-  { cwd = process.cwd(), home = os.homedir(), tiers = {}, teamSkills = [], dryRun = false }: any = {},
-) {
+  scope: string,
+  { cwd = process.cwd(), home = os.homedir(), tiers = {}, teamSkills = [], dryRun = false }: {
+    cwd?: string
+    home?: string
+    tiers?: Record<string, string>
+    teamSkills?: TeamSkillLike[]
+    dryRun?: boolean
+  } = {},
+): GenerateIndexResult {
   const existing = readSkill(scope, INDEX_SKILL, { cwd, home })
   if (existing && !existing.text.includes(INDEX_MARKER)) {
     return {
@@ -493,10 +554,10 @@ export function generateIndexSkill(
       error: `${INDEX_SKILL} already exists and was not generated by nebis export; refusing to overwrite it`,
     }
   }
-  const entries: any[] = []
-  const problems: any[] = []
+  const entries: IndexEntry[] = []
+  const problems: Array<{ name: string; detail: string }> = []
   const mandatoryTeamNames = new Set(
-    teamSkills.filter((skill: any) => skill.mandatory === true || skill.kind === 'policy').map((skill: any) => skill.name),
+    teamSkills.filter((skill) => skill.mandatory === true || skill.kind === 'policy').map((skill) => skill.name),
   )
   for (const name of listSkills(scope, { cwd, home })) {
     if (name === INDEX_SKILL || name === MEMORY_SKILL) continue
@@ -539,7 +600,7 @@ export function generateIndexSkill(
     }
     return { written: false, entries: 0, problems, names: [] }
   }
-  const names = entries.map((entry: any) => entry.name)
+  const names = entries.map((entry) => entry.name)
   const text = indexSkillText(entries, scope)
   if (dryRun) {
     return { written: false, entries: entries.length, wouldWrite: !(existing && existing.text === text), problems, names }
@@ -559,18 +620,18 @@ export function generateIndexSkill(
  * drifting. An unreadable memory file is reported as `error` instead of
  * silently rendering a partial skill.
  */
-export function renderMemorySkill(scope: any, { cwd = process.cwd(), home = os.homedir() }: any = {}) {
-  const memoryProblems: any[] = []
+export function renderMemorySkill(scope: string, { cwd = process.cwd(), home = os.homedir() }: { cwd?: string; home?: string } = {}): RenderMemorySkillResult {
+  const memoryProblems: Array<{ file: string; message: string }> = []
   const allRows = readMemory(scope, {
     cwd,
     home,
-    onError: (err: any) => memoryProblems.push(err),
+    onError: (err) => memoryProblems.push(err),
   })
   // Only what still applies reaches the agent. An expired claim is a rule the
   // store has not been told about yet, and a scheduled one is a rule for later;
   // rendering either into `nebis-memory` tells the agent to follow it now.
   const entries = activeMemory(allRows).filter(
-    (entry: any) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
+    (entry) => typeof entry.claim === 'string' && entry.claim.trim() !== '',
   )
   const lifecycle = (() => {
     const counts: Record<string, number> = { active: 0, scheduled: 0, expired: 0 }
@@ -606,7 +667,7 @@ export function renderMemorySkill(scope: any, { cwd = process.cwd(), home = os.h
   const rendered = Math.min(entries.length, MAX_MEMORY_ENTRIES)
   const dropped = entries.length - rendered
   const truncated = entries.filter(
-    (entry: any) => String(entry.claim ?? '').replace(/\s+/g, ' ').trim().length > MAX_CLAIM_CHARS,
+    (entry) => String(entry.claim ?? '').replace(/\s+/g, ' ').trim().length > MAX_CLAIM_CHARS,
   ).length
   return {
     entries: entries.length,
@@ -626,7 +687,7 @@ export function renderMemorySkill(scope: any, { cwd = process.cwd(), home = os.h
  * one). Removes the generated one when memory is empty, after snapshotting it
  * into versions/ via removeSkill().
  */
-export function generateMemorySkill(scope: any, { cwd = process.cwd(), home = os.homedir(), dryRun = false }: any = {}) {
+export function generateMemorySkill(scope: string, { cwd = process.cwd(), home = os.homedir(), dryRun = false }: { cwd?: string; home?: string; dryRun?: boolean } = {}): GenerateMemorySkillResult {
   const existing = readSkill(scope, MEMORY_SKILL, { cwd, home })
   if (existing && !existing.text.includes(MEMORY_MARKER)) {
     return {
@@ -662,7 +723,7 @@ export function generateMemorySkill(scope: any, { cwd = process.cwd(), home = os
     return { written: false, entries: 0, lifecycle }
   }
 
-  const text = rendered.text
+  const text = rendered.text as string
   const counts = {
     entries: rendered.entries,
     rendered: rendered.rendered,
@@ -673,7 +734,7 @@ export function generateMemorySkill(scope: any, { cwd = process.cwd(), home = os
     return { written: false, unchanged: true, ...counts, lifecycle }
   }
   if (dryRun) return { written: false, wouldWrite: true, ...counts, lifecycle }
-  writeSkill(scope, MEMORY_SKILL, text, { reason: 'memory-export', memoryIds: renderedMemoryIds(rendered.items) }, { cwd, home })
+  writeSkill(scope, MEMORY_SKILL, text, { reason: 'memory-export', memoryIds: renderedMemoryIds(rendered.items as MemoryRecord[]) }, { cwd, home })
   return { written: true, ...counts, lifecycle }
 }
 

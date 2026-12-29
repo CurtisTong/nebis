@@ -633,7 +633,7 @@ check('batch and run ids do not depend on the clock alone', () => {
   const replaySource = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'commands-replay.ts'), 'utf8')
   // A batch id is de-duplicated by `doctor` across live and pruned verdicts, so a
   // recycled id would merge two batches; a run id is resolved by `replay show`.
-  const batchTimed = /function newBatchId\(\) \{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(batchSource)
+  const batchTimed = /function newBatchId\(\)(?:\s*:\s*string)?\s*\{\s*return `b-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(batchSource)
   const runTimed = /id: `r-\$\{Date\.now\(\)\.toString\(36\)\}-/.test(replaySource)
   if (!batchTimed) throw new Error('batch ids are still time-only')
   if (!runTimed) throw new Error('run ids are still time-only')

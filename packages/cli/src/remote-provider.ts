@@ -20,8 +20,157 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 
+/** The remote page identity recorded by a provider write or read-back. */
+export interface RemoteRecord {
+  slug?: string | null
+  dedupedInto?: unknown
+  title?: string | null
+  bodyHash?: string | null
+  verifiedAt?: string | null
+  via?: string | null
+  updatedAt?: string | null
+  [key: string]: unknown
+}
+
+/** The result of a provider write. */
+export interface PublishResult {
+  rc?: number | null
+  timedOut?: boolean
+  durationMs?: number
+  detail?: string | null
+  stderrTail?: string | null
+  terminalRefusal?: string | null
+  reason?: string | null
+  [key: string]: unknown
+}
+
+/** The answer of a provider read-back query. */
+export interface VerifyResult {
+  state: string
+  detail?: string | null
+  consulted?: boolean
+  remote?: RemoteRecord | null
+  durationMs?: number
+  [key: string]: unknown
+}
+
+export interface ProviderCheck {
+  id?: unknown
+  status?: unknown
+  detail?: string | null
+  fix?: string | null
+  [key: string]: unknown
+}
+
+export interface ProviderDoctorReport {
+  provider?: unknown
+  contract?: unknown
+  ok?: unknown
+  preflight?: unknown
+  checks?: ProviderCheck[]
+  [key: string]: unknown
+}
+
 export const EXTERNAL_PROVIDER_ID = 'custom'
 export const REMOTE_PROVIDER_SCHEMA = 1
+
+export interface RemoteProviderQueryResult {
+  ok?: boolean
+  teamSeen?: boolean
+  failure?: string
+  detail?: string
+  durationMs?: number
+  full?: boolean
+  hits?: unknown[]
+  pages?: unknown[]
+  [key: string]: unknown
+}
+
+export interface RemoteProviderCallResult {
+  ok?: boolean
+  teamSeen?: boolean
+  rc?: number | null
+  timedOut?: boolean
+  detail?: string
+  durationMs: number
+  [key: string]: unknown
+}
+
+export interface RemoteProviderDetectResult {
+  id?: string
+  label?: string
+  available?: boolean
+  wrappers?: { publish?: string; query?: string; configured?: { publish?: string; query?: string } } | null
+  routing?: { file?: string | null; present?: boolean; enabled?: boolean; credentials?: string } | null
+  credentials?: { file?: string | null; present?: boolean; userBound?: boolean; expired?: boolean } | null
+  [key: string]: unknown
+}
+
+export interface RemoteProviderVerifyPayload {
+  proposalId?: unknown
+  bodyHash?: unknown
+  slug?: unknown
+  home?: string
+  env?: NodeJS.ProcessEnv
+  writtenAfter?: string | null
+  timeoutMs?: number
+}
+
+export interface RemoteProviderPublishPayload {
+  body?: unknown
+  slug?: unknown
+  type?: unknown
+  home?: string
+  env?: NodeJS.ProcessEnv
+  timeoutMs?: number
+}
+
+export interface RemoteProviderWithdrawPayload {
+  proposalId?: unknown
+  slug?: unknown
+  home?: string
+  env?: NodeJS.ProcessEnv
+  timeoutMs?: number
+}
+
+export interface RemoteProviderWithdrawResult {
+  supported: boolean
+  detail?: string | null
+  remoteCapability?: {
+    tool?: string
+    kind?: string
+    restorableForHours?: number
+    restoreTool?: string
+  } | null
+  [key: string]: unknown
+}
+
+export interface RemoteProviderOptions {
+  env?: NodeJS.ProcessEnv
+  timeoutMs?: number
+}
+
+export interface RemoteProviderQueryOptions extends RemoteProviderOptions {
+  text?: string
+  term?: string
+  limit?: number
+  home?: string
+}
+
+export interface ExternalProvider {
+  PROVIDER_ID: string
+  LABEL: string
+  CAPABILITIES: { publish: boolean; query: boolean; verify: boolean; list: boolean; withdraw: boolean }
+  command: string
+  external: true
+  detect(opts?: RemoteProviderOptions): RemoteProviderDetectResult
+  doctor(opts?: { probe?: boolean } & RemoteProviderOptions): ProviderDoctorReport
+  query(opts?: RemoteProviderQueryOptions): RemoteProviderQueryResult
+  listPages(opts?: RemoteProviderQueryOptions): RemoteProviderQueryResult
+  verify(payload: RemoteProviderVerifyPayload): VerifyResult
+  publish(payload: RemoteProviderPublishPayload): PublishResult
+  withdraw(payload?: RemoteProviderWithdrawPayload): RemoteProviderWithdrawResult
+}
 
 /**
  * Outer timeouts per action.
@@ -45,14 +194,19 @@ export const EXTERNAL_TIMEOUTS = Object.freeze({
 export const NO_PROVIDER_MESSAGE =
   'no remote provider configured: set NEBIS_REMOTE_PROVIDER (environment) or REMOTE_PROVIDER (config) to a remote-provider/v1 executable; the former built-in team provider is now an external package — see the README for migration'
 
-export function configuredRemoteProvider({ config = {}, env = process.env }: any = {}) {
+export function configuredRemoteProvider({ config = {}, env = process.env }: { config?: Record<string, unknown> | null; env?: NodeJS.ProcessEnv } = {}): string | null {
   const fromEnv = typeof env?.NEBIS_REMOTE_PROVIDER === 'string' ? env.NEBIS_REMOTE_PROVIDER.trim() : ''
   if (fromEnv) return fromEnv
   const fromCfg = typeof config?.REMOTE_PROVIDER === 'string' ? config.REMOTE_PROVIDER.trim() : ''
   return fromCfg || null
 }
 
-function invokeExternal(command: any, action: any, payload: any, { env = process.env, timeoutMs = 15000 }: any = {}) {
+function invokeExternal(
+  command: string,
+  action: string,
+  payload: unknown,
+  { env = process.env, timeoutMs = 15000 }: RemoteProviderOptions = {},
+): RemoteProviderCallResult {
   const started = Date.now()
   const res = spawnSync(command, [], {
     input: JSON.stringify({ schema: REMOTE_PROVIDER_SCHEMA, action, payload }),
@@ -63,7 +217,7 @@ function invokeExternal(command: any, action: any, payload: any, { env = process
     maxBuffer: 4 * 1024 * 1024,
   })
   const durationMs = Date.now() - started
-  const timedOut = (res.error as any)?.code === 'ETIMEDOUT' || res.signal === 'SIGKILL'
+  const timedOut = (res.error as NodeJS.ErrnoException | undefined)?.code === 'ETIMEDOUT' || res.signal === 'SIGKILL'
   if (res.error) {
     return {
       ok: false,
@@ -72,7 +226,7 @@ function invokeExternal(command: any, action: any, payload: any, { env = process
       timedOut,
       detail: timedOut
         ? `remote provider timed out after ${Math.round(timeoutMs / 1000)}s`
-        : `remote provider failed to run: ${(res.error as any).code ?? res.error.message}`,
+        : `remote provider failed to run: ${(res.error as NodeJS.ErrnoException).code ?? res.error.message}`,
       durationMs,
     }
   }
@@ -99,7 +253,7 @@ function invokeExternal(command: any, action: any, payload: any, { env = process
   }
 }
 
-export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID }: any = {}) {
+export function createExternalProvider(command: string, { id = EXTERNAL_PROVIDER_ID }: { id?: string } = {}): ExternalProvider {
   const label = `external remote provider (${path.basename(command)})`
   const existsOnDisk = (() => {
     try {
@@ -114,7 +268,7 @@ export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID
     CAPABILITIES: { publish: true, query: true, verify: true, list: true, withdraw: false },
     command,
     external: true,
-    detect({ env, timeoutMs }: any = {}) {
+    detect({ env, timeoutMs }: RemoteProviderOptions = {}): RemoteProviderDetectResult {
       const base = {
         id,
         label,
@@ -134,14 +288,14 @@ export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID
             ...base,
             ...probed,
             id,
-            label: probed.label ?? label,
+            label: (probed.label ?? label) as string,
             available: typeof probed.available === 'boolean' ? probed.available : Boolean(probed.ok),
           }
         }
       }
       return base
     },
-    doctor({ probe = true, env, timeoutMs }: any = {}) {
+    doctor({ probe = true, env, timeoutMs }: { probe?: boolean } & RemoteProviderOptions = {}): ProviderDoctorReport {
       const res = invokeExternal(command, 'doctor', { probe }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.doctor })
       if (Array.isArray(res.checks)) {
         return {
@@ -174,17 +328,17 @@ export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID
         ],
       }
     },
-    query({ text, limit, env, timeoutMs }: any = {}) {
+    query({ text, limit, env, timeoutMs }: RemoteProviderQueryOptions = {}): RemoteProviderQueryResult {
       return invokeExternal(command, 'query', { text, limit }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.query })
     },
-    listPages({ term = 'recent', limit, env, timeoutMs }: any = {}) {
+    listPages({ term = 'recent', limit, env, timeoutMs }: RemoteProviderQueryOptions = {}): RemoteProviderQueryResult {
       return invokeExternal(command, 'listPages', { term, limit }, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.listPages })
     },
-    verify(payload: any) {
+    verify(payload: RemoteProviderVerifyPayload): VerifyResult {
       const { env, timeoutMs, ...rest } = payload ?? {}
-      return invokeExternal(command, 'verify', rest, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.verify })
+      return invokeExternal(command, 'verify', rest, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.verify }) as VerifyResult
     },
-    publish(payload: any) {
+    publish(payload: RemoteProviderPublishPayload): PublishResult {
       const res = invokeExternal(
         command,
         'publish',
@@ -200,7 +354,7 @@ export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID
         durationMs: res.durationMs ?? 0,
       }
     },
-    withdraw(payload: any = {}) {
+    withdraw(payload: RemoteProviderWithdrawPayload = {}): RemoteProviderWithdrawResult {
       const { env, timeoutMs, ...rest } = payload ?? {}
       const res = invokeExternal(command, 'withdraw', rest, { env, timeoutMs: timeoutMs ?? EXTERNAL_TIMEOUTS.withdraw })
       return { supported: Boolean(res.supported), ...res }
@@ -215,7 +369,7 @@ export function createExternalProvider(command: any, { id = EXTERNAL_PROVIDER_ID
  * provider is always `EXTERNAL_PROVIDER_ID` (`custom`). With nothing configured
  * the answer is `null` — there is no built-in backend to fall back to.
  */
-export function resolveRemoteProvider({ config = {}, env = process.env, id = null }: any = {}) {
+export function resolveRemoteProvider({ config = {}, env = process.env, id = null }: { config?: Record<string, unknown> | null; env?: NodeJS.ProcessEnv; id?: string | null } = {}): ExternalProvider | null {
   const extCmd = configuredRemoteProvider({ config, env })
   if (id !== null && id !== undefined && id !== EXTERNAL_PROVIDER_ID) return null
   return extCmd ? createExternalProvider(extCmd) : null

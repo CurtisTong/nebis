@@ -1,7 +1,12 @@
 /**
  * Client-side state, i18n and shared helpers for the offline asset library.
  */
-export function buildAssetsClientCore({ parseTagInputValue, isExpiredOn }: any) {
+export interface AssetsClientCoreDeps {
+  parseTagInputValue: (raw: unknown) => string[]
+  isExpiredOn: (validUntil: unknown, today?: string) => boolean
+}
+
+export function buildAssetsClientCore({ parseTagInputValue, isExpiredOn }: AssetsClientCoreDeps) {
   return `(function () {
   var raw = document.getElementById('nebis-data').textContent;
   var bundle = JSON.parse(raw);

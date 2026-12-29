@@ -33,6 +33,7 @@ import { cmdReplay } from './commands-replay.js'
 import { cmdSchedule } from './commands-schedule.js'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.js'
 import { cmdUsage } from './commands-usage.js'
+import type { CliFlags } from './types.js'
 const HELP_SHORT = `nebis ${VERSION}: a local, auditable supply-chain and adoption gate for Agent Skills and rules
 
 Usage: nebis <command> [options]
@@ -58,7 +59,13 @@ Command groups:
 
 Run \`nebis --help --all\` to list all top-level commands and every flag.
 `
-const COMMAND_GROUPS: any = {
+interface CommandGroup {
+  status: string
+  description: string
+  commands: string[]
+}
+
+const COMMAND_GROUPS: Record<string, CommandGroup> = {
   asset: {
     status: 'active',
     description: 'Manage assets, proposals, skills, replay verification and quality checks.',
@@ -248,8 +255,8 @@ Options:
   -v, --version
 `
 /* ------------------------------------------------------------------ main */
-function assertNoRepeatedFlags(argv: any) {
-  const seen = new Map()
+function assertNoRepeatedFlags(argv: string[]) {
+  const seen = new Map<string, string>()
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     // Everything after `--` is positional text, not options.
@@ -267,10 +274,10 @@ function assertNoRepeatedFlags(argv: any) {
   }
 }
 /** The command a group path ends at (`ops hook` → `hook`). */
-function leafCommand(command: any, args: any) {
+function leafCommand(command: string | undefined, args: string[]): string | undefined {
   let current = command
   let rest = args
-  while (Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, current) && rest.length > 0) {
+  while (current !== undefined && Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, current) && rest.length > 0) {
     current = rest[0]
     rest = rest.slice(1)
   }
@@ -278,7 +285,7 @@ function leafCommand(command: any, args: any) {
 }
 
 /** A flag's value from raw argv, for the parse-failure path before `parse` succeeds. */
-function rawFlagValue(argv: any, name: any) {
+function rawFlagValue(argv: string[], name: string): string | undefined {
   for (let i = 0; i < argv.length; i += 1) {
     const arg = argv[i]
     if (arg === '--') break
@@ -290,8 +297,13 @@ function rawFlagValue(argv: any, name: any) {
   }
   return undefined
 }
-export async function main(argv: any = process.argv.slice(2)) {
-  function parse(strict: any) {
+interface ParsedCli {
+  values: CliFlags
+  positionals: string[]
+}
+
+export async function main(argv: string[] = process.argv.slice(2)) {
+  function parse(strict: boolean): ParsedCli {
     return parseArgs({
       args: argv,
       strict,
@@ -370,14 +382,14 @@ export async function main(argv: any = process.argv.slice(2)) {
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },
-    })
+    }) as ParsedCli
   }
 
-  let parsed: any
+  let parsed: ParsedCli
   try {
     assertNoRepeatedFlags(argv)
     parsed = parse(true)
-  } catch (err: any) {
+  } catch (err: unknown) {
     const lenient = parse(false).positionals
     const end = argv.indexOf('--')
     const json = argv.slice(0, end < 0 ? argv.length : end).includes('--json')
@@ -386,7 +398,8 @@ export async function main(argv: any = process.argv.slice(2)) {
     // failure, not only for failures after parsing succeeded.
     setJsonRequested(json, rawFlagValue(argv, '--locale'))
     if (leafCommand(lenient[0], lenient.slice(1)) === 'hook') return reportHookSkip(json, 'invalid-arguments')
-    die(err.message, 2)
+    const message = err !== null && typeof err === 'object' ? (err as { message?: unknown }).message : undefined
+    die(message, 2)
   }
 
   const flags = parsed.values
@@ -412,13 +425,13 @@ export async function main(argv: any = process.argv.slice(2)) {
 
   try {
     await dispatch(command, flags, args, cwd)
-  } catch (err: any) {
+  } catch (err: unknown) {
     reportCrash(err)
   }
 }
-async function dispatch(command: any, flags: any, args: any, cwd: any) {
-  if (Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, command)) {
-    const group = COMMAND_GROUPS[command]
+async function dispatch(command: string, flags: CliFlags, args: string[], cwd: string): Promise<unknown> {
+  const group = Object.prototype.hasOwnProperty.call(COMMAND_GROUPS, command) ? COMMAND_GROUPS[command] : undefined
+  if (group) {
     const [sub, ...rest] = args
     if (!sub) {
       const payload = { group: command, status: group.status, description: group.description, commands: group.commands }
@@ -426,7 +439,7 @@ async function dispatch(command: any, flags: any, args: any, cwd: any) {
         `nebis ${command} (${group.status}) — ${group.description}`,
         '',
         'Subcommands:',
-        ...group.commands.map((c: any) => `  nebis ${command} ${c}`),
+        ...group.commands.map((c) => `  nebis ${command} ${c}`),
       ].join('\n')
       return out(payload, flags.json, text)
     }

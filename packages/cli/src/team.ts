@@ -14,6 +14,7 @@ import {
   normalizePolicy,
   replayPolicyHash,
   teamPolicyHash,
+  type CanonicalTeamPolicy,
 } from './team-policy.js'
 import { canonicalReleaseDigest, verifyTeamNodeSignature } from './team-signature.js'
 
@@ -27,6 +28,165 @@ export {
   teamPolicyHash,
 } from './team-policy.js'
 export { canonicalReleaseDigest, verifyTeamNodeSignature } from './team-signature.js'
+export type { CanonicalTeamPolicy, TeamStateInput } from './team-policy.js'
+
+/** One manifest or skill problem, named by kind, file and human detail. */
+export interface TeamProblem {
+  kind: string
+  file: string
+  detail: string
+}
+
+/** Per-skill governance recorded in the manifest. */
+export interface TeamSkillGovernance {
+  status: string
+  mandatory: boolean
+  kind: string
+  sha256: string | null
+  packageDigest?: string | null
+  reason: string | null
+  since: string | null
+}
+
+/** A validated skill offered by a team source. */
+export interface TeamSkill {
+  name: string
+  file: string
+  dir: string
+  sourceRoot: string
+  text: string
+  hash: string
+  expectedHash: string | null
+  packageDigest: string | null
+  expectedPackageDigest: string | null
+  packageCoverage: 'package' | 'skill-md-only'
+  packageFiles: number
+  bytes: number
+  status: string
+  mandatory: boolean
+  kind: string
+  reason: string | null
+  inheritedFrom?: string
+  [key: string]: unknown
+}
+
+/** The normalised manifest fields the kernel reads. */
+export interface TeamManifestData {
+  schema: number
+  id: string
+  name: string
+  version: string | null
+  publishedAt: string | null
+  provider: string | null
+  description: string | null
+  extends: string[]
+  governed: Record<string, TeamSkillGovernance>
+  policy: CanonicalTeamPolicy
+  [key: string]: unknown
+}
+
+export interface ReadManifestResult {
+  file: string
+  manifest: TeamManifestData | null
+  problems: TeamProblem[]
+}
+
+export interface TeamRevoked {
+  name: string
+  reason: string | null
+  since: string | null
+}
+
+export interface TeamBlocked {
+  name: string
+  kind: string
+  reason: string
+}
+
+export interface TeamNode {
+  usable: boolean
+  manifest: TeamManifestData | null
+  skills: TeamSkill[]
+  problems: TeamProblem[]
+  revoked: TeamRevoked[]
+  blocked: TeamBlocked[]
+  effectivePolicy: CanonicalTeamPolicy | null
+  chain: string[]
+  roots?: string[]
+}
+
+/** The team state `resolveTeamMode` returns and `applyTeamPolicy` attaches. */
+export interface TeamState {
+  teamMode: boolean
+  valid: boolean
+  root: string | null
+  manifest: TeamManifestData | null
+  policy: CanonicalTeamPolicy | null
+  effectivePolicy: CanonicalTeamPolicy | null
+  policyHash: string | null
+  replayPolicyHash?: string
+  problems: TeamProblem[]
+  source: string | null
+  team: LoadedTeam | null
+  [key: string]: unknown
+}
+
+/** The team knowledge level as `loadTeam` and `teamForConfig` return it. */
+export interface LoadedTeam {
+  configured: boolean
+  usable: boolean
+  root: string | null
+  roots: string[]
+  manifest: TeamManifestData | null
+  policy?: CanonicalTeamPolicy | null
+  policyHash?: string
+  skills: TeamSkill[]
+  problems: TeamProblem[]
+  revoked: TeamRevoked[]
+  blocked: TeamBlocked[]
+  deprecated: Array<{ name: string; reason: string | null }>
+  mandatory: string[]
+  policies: string[]
+  chain: string[]
+  [key: string]: unknown
+}
+
+export interface TeamRootOptions {
+  cwd?: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+  config?: Record<string, unknown>
+}
+
+export interface LoadTeamNodeOptions {
+  home?: string
+  env?: NodeJS.ProcessEnv
+  visited?: Set<string>
+  depth?: number
+}
+
+export interface TeamConfigOptions {
+  cwd?: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+}
+
+export interface CreatePolicySnapshotOptions extends TeamRootOptions {
+  strict?: boolean
+}
+
+export interface PolicySnapshot {
+  schema: string
+  teamMode: boolean
+  valid: boolean
+  team: { id: string; name: string; version: string | null } | null
+  policy: CanonicalTeamPolicy | null
+  effectivePolicy: CanonicalTeamPolicy | null
+  policyHash: string | null
+  replayPolicyHash: string | null
+  problems: TeamProblem[]
+  loadedAt: string
+}
 
 /**
  * The external knowledge source: a directory a team already publishes.
@@ -65,7 +225,12 @@ const MAX_SKILL_BYTES = 256 * 1024
  * resolves against the working directory, the same as every other path the
  * kernel takes from config.
  */
-export function teamRoot({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} }: any = {}) {
+export function teamRoot({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  env = process.env,
+  config = {},
+}: TeamRootOptions = {}): string | null {
   const configured =
     typeof env.NEBIS_TEAM_DIR === 'string' && env.NEBIS_TEAM_DIR.trim() !== ''
       ? env.NEBIS_TEAM_DIR
@@ -82,12 +247,12 @@ export function teamRoot({ cwd = process.cwd(), home = os.homedir(), env = proce
   return null
 }
 
-function resolveConfiguredPath(value: any, cwd: any, home: any) {
+function resolveConfiguredPath(value: string, cwd: string, home: string): string {
   const expanded = value.startsWith('~/') ? path.join(home, value.slice(2)) : value
   return path.resolve(cwd, expanded)
 }
 
-function hasManifest(dir: any) {
+function hasManifest(dir: string): boolean {
   try {
     return fs.statSync(path.join(dir, TEAM_MANIFEST)).isFile()
   } catch {
@@ -95,7 +260,7 @@ function hasManifest(dir: any) {
   }
 }
 
-function remoteTeamRoot(value: any, cwd: any, home: any) {
+function remoteTeamRoot(value: string, cwd: string, home: string): string | null {
   const dir = resolveConfiguredPath(value, cwd, home)
   if (hasManifest(dir)) return dir
   if (path.basename(dir) === 'assets') {
@@ -105,7 +270,7 @@ function remoteTeamRoot(value: any, cwd: any, home: any) {
   return null
 }
 
-function isDirectory(p: any) {
+function isDirectory(p: string): boolean {
   try {
     return fs.statSync(p).isDirectory()
   } catch {
@@ -113,38 +278,39 @@ function isDirectory(p: any) {
   }
 }
 
-function problem(kind: any, file: any, detail: any) {
+function problem(kind: string, file: string, detail: string): TeamProblem {
   return { kind, file, detail }
 }
 
 /** The manifest fields the kernel reads; anything else is the provider's. */
-export function readManifest(root: any): any {
+export function readManifest(root: string): ReadManifestResult {
   const file = path.join(root, TEAM_MANIFEST)
-  let text: any
+  let text: string
   try {
     text = fs.readFileSync(file, 'utf8')
-  } catch (err: any) {
+  } catch (err) {
+    const error = err as NodeJS.ErrnoException
     return {
       file,
       manifest: null,
       problems: [
         problem(
-          err.code === 'ENOENT' ? 'manifest-missing' : 'manifest-unreadable',
+          error.code === 'ENOENT' ? 'manifest-missing' : 'manifest-unreadable',
           file,
-          err.code === 'ENOENT'
+          error.code === 'ENOENT'
             ? `the team source has no ${TEAM_MANIFEST}; a directory without one is not a team source`
-            : `the team manifest cannot be read (${err.code ?? err.message})`,
+            : `the team manifest cannot be read (${error.code ?? error.message})`,
         ),
       ],
     }
   }
-  let parsed: any
+  let parsed: Record<string, unknown>
   try {
     parsed = JSON.parse(text)
-  } catch (err: any) {
-    return { file, manifest: null, problems: [problem('manifest-invalid', file, `the team manifest is not valid JSON (${err.message})`)] }
+  } catch (err) {
+    return { file, manifest: null, problems: [problem('manifest-invalid', file, `the team manifest is not valid JSON (${(err as Error).message})`)] }
   }
-  const problems: any[] = []
+  const problems: TeamProblem[] = []
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
     problems.push(problem('manifest-invalid', file, 'the team manifest is not a JSON object'))
     return { file, manifest: null, problems }
@@ -168,14 +334,15 @@ export function readManifest(root: any): any {
   // "still valid, but there is a better one". Anything wider (approval trails,
   // release channels, per-project assignment) stays in the registry that
   // produces the directory.
-  const governed: any = {}
+  const governed: Record<string, TeamSkillGovernance> = {}
   if (parsed.skills !== undefined) {
     if (!parsed.skills || typeof parsed.skills !== 'object' || Array.isArray(parsed.skills)) {
       problems.push(problem('manifest-field', file, 'the team manifest "skills" must be an object'))
     } else {
-      for (const [name, value] of Object.entries(parsed.skills) as Array<[string, any]>) {
-        const status = value && typeof value === 'object' ? value.status ?? 'published' : value
-        if (!SKILL_STATUS.has(status)) {
+      for (const [name, value] of Object.entries(parsed.skills)) {
+        const entry = value && typeof value === 'object' ? (value as Record<string, unknown>) : null
+        const status = entry ? entry.status ?? 'published' : value
+        if (!SKILL_STATUS.has(status as string)) {
           problems.push(
             problem(
               'manifest-status',
@@ -185,7 +352,7 @@ export function readManifest(root: any): any {
           )
           continue
         }
-        if (value && typeof value === 'object' && value.mandatory !== undefined && typeof value.mandatory !== 'boolean') {
+        if (entry && entry.mandatory !== undefined && typeof entry.mandatory !== 'boolean') {
           problems.push(
             problem(
               'manifest-field',
@@ -196,10 +363,9 @@ export function readManifest(root: any): any {
           continue
         }
         if (
-          value &&
-          typeof value === 'object' &&
-          value.kind !== undefined &&
-          !['policy', 'knowledge'].includes(value.kind)
+          entry &&
+          entry.kind !== undefined &&
+          !['policy', 'knowledge'].includes(entry.kind as string)
         ) {
           problems.push(
             problem(
@@ -210,13 +376,13 @@ export function readManifest(root: any): any {
           )
           continue
         }
-        let expectedSha256 = null
-        let packageDigest = null
-        if (value && typeof value === 'object') {
-          let fromSha256 = null
-          let fromDigest = null
-          if (value.packageDigest !== undefined) {
-            if (typeof value.packageDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.packageDigest)) {
+        let expectedSha256: string | null = null
+        let packageDigest: string | null = null
+        if (entry) {
+          let fromSha256: string | null = null
+          let fromDigest: string | null = null
+          if (entry.packageDigest !== undefined) {
+            if (typeof entry.packageDigest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(entry.packageDigest)) {
               problems.push(
                 problem(
                   'manifest-field',
@@ -226,10 +392,10 @@ export function readManifest(root: any): any {
               )
               continue
             }
-            packageDigest = value.packageDigest
+            packageDigest = entry.packageDigest
           }
-          if (value.sha256 !== undefined) {
-            if (typeof value.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(value.sha256)) {
+          if (entry.sha256 !== undefined) {
+            if (typeof entry.sha256 !== 'string' || !/^[a-f0-9]{64}$/.test(entry.sha256)) {
               problems.push(
                 problem(
                   'manifest-field',
@@ -239,10 +405,10 @@ export function readManifest(root: any): any {
               )
               continue
             }
-            fromSha256 = value.sha256
+            fromSha256 = entry.sha256
           }
-          if (value.digest !== undefined) {
-            if (typeof value.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(value.digest)) {
+          if (entry.digest !== undefined) {
+            if (typeof entry.digest !== 'string' || !/^sha256:[a-f0-9]{64}$/.test(entry.digest)) {
               problems.push(
                 problem(
                   'manifest-field',
@@ -252,7 +418,7 @@ export function readManifest(root: any): any {
               )
               continue
             }
-            fromDigest = value.digest.slice('sha256:'.length)
+            fromDigest = entry.digest.slice('sha256:'.length)
           }
           if (fromSha256 && fromDigest && fromSha256 !== fromDigest) {
             problems.push(
@@ -266,28 +432,28 @@ export function readManifest(root: any): any {
           }
           expectedSha256 = fromSha256 ?? fromDigest
         }
-        const mandatory = Boolean(value && typeof value === 'object' && value.mandatory === true)
+        const mandatory = Boolean(entry && entry.mandatory === true)
         const kind =
-          value && typeof value === 'object' && typeof value.kind === 'string'
-            ? value.kind
+          entry && typeof entry.kind === 'string'
+            ? entry.kind
             : mandatory
               ? 'policy'
               : 'knowledge'
         governed[name] = {
-          status,
+          status: status as string,
           mandatory,
           kind,
           sha256: expectedSha256,
           packageDigest,
-          reason: value && typeof value === 'object' && typeof value.reason === 'string' ? oneLine(value.reason, 200) : null,
-          since: value && typeof value === 'object' && typeof value.since === 'string' ? value.since : null,
+          reason: entry && typeof entry.reason === 'string' ? oneLine(entry.reason, 200) : null,
+          since: entry && typeof entry.since === 'string' ? entry.since : null,
         }
       }
     }
   }
   const normalizedPolicy = normalizePolicy(parsed.policy, file)
   problems.push(...normalizedPolicy.problems)
-  const extendsList: any[] = []
+  const extendsList: string[] = []
   if (parsed.extends !== undefined) {
     if (!Array.isArray(parsed.extends) || parsed.extends.length > 4) {
       problems.push(problem('manifest-field', file, 'the team manifest "extends" must be an array of at most 4 paths'))
@@ -305,16 +471,16 @@ export function readManifest(root: any): any {
   return {
     file,
     manifest: {
-      schema: parsed.schema,
-      id: parsed.id,
-      name: parsed.name,
+      schema: parsed.schema as number,
+      id: parsed.id as string,
+      name: parsed.name as string,
       version: typeof parsed.version === 'string' ? parsed.version : null,
       publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
       provider: typeof parsed.provider === 'string' ? parsed.provider : null,
       description: typeof parsed.description === 'string' ? parsed.description : null,
       extends: extendsList,
       governed,
-      policy: normalizedPolicy.policy,
+      policy: normalizedPolicy.policy as CanonicalTeamPolicy,
     },
     problems,
   }
@@ -328,15 +494,20 @@ export function readManifest(root: any): any {
  * closed instead of silently falling back to local config. An ordinary
  * `NEBIS_REMOTE_DIR` without a manifest is not a team source at all.
  */
-export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} }: any = {}) {
+export function resolveTeamMode({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  env = process.env,
+  config = {},
+}: TeamRootOptions = {}): TeamState {
   const explicit =
     typeof env.NEBIS_TEAM_DIR === 'string' && env.NEBIS_TEAM_DIR.trim() !== ''
       ? { source: 'env', value: env.NEBIS_TEAM_DIR }
       : typeof config.TEAM_DIR === 'string' && config.TEAM_DIR.trim() !== ''
         ? { source: 'config', value: config.TEAM_DIR }
         : null
-  let root = null
-  let source = null
+  let root: string | null = null
+  let source: string | null = null
   if (explicit) {
     root = resolveConfiguredPath(explicit.value, cwd, home)
     source = explicit.source
@@ -410,12 +581,12 @@ export function resolveTeamMode({ cwd = process.cwd(), home = os.homedir(), env 
  * Create a canonical, single-read policy snapshot for governance operations.
  * In strict mode, throws TeamPolicyError when team mode is configured but invalid.
  */
-export function createPolicySnapshot(options: any = {}) {
+export function createPolicySnapshot(options: CreatePolicySnapshotOptions = {}): PolicySnapshot {
   const { strict = false, ...rest } = options
   const state = resolveTeamMode(rest)
   if (strict && state.teamMode && !state.valid) {
     throw new TeamPolicyError(
-      `team policy is invalid: ${state.problems.map((p: any) => p.detail).join('; ') || 'unknown error'}`,
+      `team policy is invalid: ${state.problems.map((p) => p.detail).join('; ') || 'unknown error'}`,
     )
   }
   return {
@@ -442,10 +613,15 @@ export function createPolicySnapshot(options: any = {}) {
  * frontmatter, and no unresolved merge. A bad skill is skipped and named; it
  * does not take the rest of the source down.
  */
-export function readTeamSkills(root: any, problems: any, governed: any = {}, policy: any = null) {
+export function readTeamSkills(
+  root: string,
+  problems: TeamProblem[],
+  governed: Record<string, TeamSkillGovernance> = {},
+  policy: CanonicalTeamPolicy | null = null,
+): TeamSkill[] {
   const dir = path.join(root, 'skills')
   if (!isDirectory(dir)) return []
-  const skills: any[] = []
+  const skills: TeamSkill[] = []
   for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
     if (entry.name.startsWith('.')) continue
     const name = entry.name
@@ -453,12 +629,12 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
     const file = path.join(skillDir, 'SKILL.md')
     try {
       assertSkillName(name)
-    } catch (err: any) {
+    } catch (err) {
       if (!(err instanceof ValidationError)) throw err
       problems.push(problem('skill-name', file, `skills/${name}: ${err.message}`))
       continue
     }
-    let bytes: any
+    let bytes: Buffer
     try {
       // A team checkout is untrusted input. A symlinked skill directory or
       // SKILL.md could point at any readable file on this machine (a local
@@ -476,12 +652,13 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
         throw Object.assign(new Error('skill resolves outside the team root'), { code: 'EOUTSIDE' })
       }
       bytes = fs.readFileSync(file)
-    } catch (err: any) {
+    } catch (err) {
+      const error = err as NodeJS.ErrnoException
       problems.push(
         problem(
           'skill-missing',
           file,
-          `skills/${name}: no readable SKILL.md (${err.code ?? err.message})`,
+          `skills/${name}: no readable SKILL.md (${error.code ?? error.message})`,
         ),
       )
       continue
@@ -492,7 +669,7 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
       )
       continue
     }
-    let text: any
+    let text: string
     try {
       text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
     } catch {
@@ -501,7 +678,7 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
     }
     try {
       assertSkillFrontmatter(text, { expectedName: name, label: `skills/${name}/SKILL.md` })
-    } catch (err: any) {
+    } catch (err) {
       if (!(err instanceof ValidationError)) throw err
       problems.push(problem('skill-frontmatter', file, `skills/${name}: ${err.message}`))
       continue
@@ -552,7 +729,7 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
         problem(
           'skill-package-invalid',
           file,
-          `skills/${name}: whole-package integrity failed (${pkg.issues.map((item: any) => `${item.code}:${item.file}`).join(', ')})`,
+          `skills/${name}: whole-package integrity failed (${pkg.issues.map((item) => `${item.code}:${item.file}`).join(', ')})`,
         ),
       )
       continue
@@ -596,12 +773,15 @@ export function readTeamSkills(root: any, problems: any, governed: any = {}, pol
       reason: state.reason,
     })
   }
-  return skills.sort((a: any, b: any) => a.name.localeCompare(b.name))
+  return skills.sort((a, b) => a.name.localeCompare(b.name))
 }
 
 const MAX_INHERIT_DEPTH = 4
 
-export function loadTeamNode(root: any, { home = os.homedir(), env = process.env, visited = new Set(), depth = 0 }: any = {}) {
+export function loadTeamNode(
+  root: string,
+  { home = os.homedir(), env = process.env, visited = new Set<string>(), depth = 0 }: LoadTeamNodeOptions = {},
+): TeamNode {
   let canonicalRoot = root
   try {
     canonicalRoot = fs.realpathSync(root)
@@ -663,10 +843,10 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
 
   const problems = [...manifestProblems]
   let effectivePolicy = manifest.policy
-  const parentSkills = new Map()
-  const parentMandatory = new Map()
-  const parentRevoked = new Map()
-  const parentBlocked: any[] = []
+  const parentSkills = new Map<string, TeamSkill>()
+  const parentMandatory = new Map<string, TeamSkill>()
+  const parentRevoked = new Map<string, TeamRevoked>()
+  const parentBlocked: TeamBlocked[] = []
   const chain = [manifest.id]
   const roots = [root]
 
@@ -701,7 +881,7 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
     }
     parentBlocked.push(...parent.blocked)
     for (const skill of parent.skills) {
-      const inherited = { ...skill, inheritedFrom: skill.inheritedFrom ?? parent.manifest.id }
+      const inherited = { ...skill, inheritedFrom: skill.inheritedFrom ?? parent.manifest!.id }
       if (skill.mandatory === true || skill.kind === 'policy') {
         if (!parentMandatory.has(skill.name)) parentMandatory.set(skill.name, inherited)
       }
@@ -724,16 +904,16 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
     }
   }
 
-  const governed: any = manifest.governed ?? {}
+  const governed = manifest.governed ?? {}
   const ownSkills = readTeamSkills(root, problems, governed, effectivePolicy)
-  const ownRevoked = (Object.entries(governed) as Array<[string, any]>)
-    .filter(([, state]: [string, any]) => state.status === 'revoked')
-    .map(([name, state]: [string, any]) => ({ name, reason: state.reason, since: state.since }))
+  const ownRevoked = Object.entries(governed)
+    .filter(([, state]) => state.status === 'revoked')
+    .map(([name, state]) => ({ name, reason: state.reason, since: state.since }))
 
   const allRevokedMap = new Map(parentRevoked)
   for (const r of ownRevoked) allRevokedMap.set(r.name, r)
 
-  const mergedSkills = new Map()
+  const mergedSkills = new Map<string, TeamSkill>()
   // 1. Parent mandatory policies always take precedence and cannot be shadowed by child teams.
   for (const [name, skill] of parentMandatory) {
     if (allRevokedMap.has(name)) continue
@@ -753,13 +933,13 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
   }
 
   const ownBlocked = problems
-    .filter((item: any) => item.kind === 'skill-digest-mismatch' || item.kind === 'skill-digest-missing')
-    .map((item: any) => ({
+    .filter((item) => item.kind === 'skill-digest-mismatch' || item.kind === 'skill-digest-missing')
+    .map((item) => ({
       name: path.basename(path.dirname(item.file)),
       kind: item.kind,
       reason: item.detail,
     }))
-  const blockedMap = new Map()
+  const blockedMap = new Map<string, TeamBlocked>()
   for (const b of [...parentBlocked, ...ownBlocked]) {
     if (!blockedMap.has(b.name)) blockedMap.set(b.name, b)
   }
@@ -767,7 +947,7 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
   return {
     usable: true,
     manifest,
-    skills: [...mergedSkills.values()].sort((a: any, b: any) => a.name.localeCompare(b.name)),
+    skills: [...mergedSkills.values()].sort((a, b) => a.name.localeCompare(b.name)),
     problems,
     revoked: [...allRevokedMap.values()],
     blocked: [...blockedMap.values()],
@@ -777,16 +957,16 @@ export function loadTeamNode(root: any, { home = os.homedir(), env = process.env
   }
 }
 
-function buildLoadedTeam(root: any, node: any) {
+function buildLoadedTeam(root: string, node: TeamNode): LoadedTeam {
   const deprecated = node.skills
-    .filter((skill: any) => skill.status === 'deprecated')
-    .map((skill: any) => ({ name: skill.name, reason: skill.reason }))
+    .filter((skill) => skill.status === 'deprecated')
+    .map((skill) => ({ name: skill.name, reason: skill.reason }))
   const mandatory = node.skills
-    .filter((skill: any) => skill.mandatory === true)
-    .map((skill: any) => skill.name)
+    .filter((skill) => skill.mandatory === true)
+    .map((skill) => skill.name)
   const policies = node.skills
-    .filter((skill: any) => skill.kind === 'policy' || skill.mandatory === true)
-    .map((skill: any) => skill.name)
+    .filter((skill) => skill.kind === 'policy' || skill.mandatory === true)
+    .map((skill) => skill.name)
   return {
     configured: true,
     usable: true,
@@ -806,7 +986,12 @@ function buildLoadedTeam(root: any, node: any) {
   }
 }
 
-export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = process.env, config = {} }: any = {}) {
+export function loadTeam({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  env = process.env,
+  config = {},
+}: TeamRootOptions = {}): LoadedTeam {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
     return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
@@ -837,8 +1022,11 @@ export function loadTeam({ cwd = process.cwd(), home = os.homedir(), env = proce
  * `resolveTeamMode`) instead of re-reading `nebis-team.json`, so every command
  * observes one policy version and one policyHash.
  */
-export function teamForConfig(config: any = {}, { cwd = process.cwd(), home = os.homedir(), env = process.env }: any = {}) {
-  const state = config?.__teamState
+export function teamForConfig(
+  config: Record<string, unknown> = {},
+  { cwd = process.cwd(), home = os.homedir(), env = process.env }: TeamConfigOptions = {},
+): LoadedTeam {
+  const state = config?.__teamState as TeamState | null | undefined
   if (state) {
     if (state.team) return state.team
     if (state.teamMode !== true) {

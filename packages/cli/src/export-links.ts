@@ -6,6 +6,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { allAdapters } from './adapters.js'
+import type { Adapter } from './adapters-catalog.js'
 import { layout, listSkills, readSkill } from './store.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import { conflictMarker } from './text.js'
@@ -28,11 +29,67 @@ import {
   tierOf,
 } from './export-primitives.js'
 
-const UNIVERSAL_TARGET = {
+export interface ExportTarget {
+  id: string
+  label: string
+  project: (root: string) => string
+  user: (root: string) => string
+  detect: (opts: { cwd?: string; home?: string }) => unknown
+}
+
+export interface ExportPlan {
+  target?: string
+  id?: string
+  label: string
+  root?: string
+  skill: string
+  source: string
+  dest: string
+  action: string
+  reason?: string | null
+  level?: string
+  note?: string
+  snapshotSource?: string | null
+  packageDigest?: string
+  mandatory?: boolean
+  assetClass?: string
+}
+
+export interface TeamSkillLike {
+  name: string
+  dir: string
+  text: string
+  packageDigest?: string | null
+  mandatory?: boolean
+  kind?: string
+}
+
+export interface OwnedRoot {
+  root: string
+  reason: string
+}
+
+export interface DanglingLink {
+  skill: string
+  dest: string
+  source: string
+  reason: string
+  [key: string]: unknown
+}
+
+export interface RevokedTeamLinkHit {
+  skill: string
+  dest: string
+  target: string
+  warning: string
+  [key: string]: unknown
+}
+
+const UNIVERSAL_TARGET: ExportTarget = {
   id: 'agents',
   label: 'Agent Skills (universal)',
-  project: (cwd: any) => path.join(cwd, '.agents', 'skills'),
-  user: (home: any) => path.join(home, '.agents', 'skills'),
+  project: (cwd: string) => path.join(cwd, '.agents', 'skills'),
+  user: (home: string) => path.join(home, '.agents', 'skills'),
   detect: () => true,
 }
 
@@ -45,14 +102,14 @@ const UNIVERSAL_TARGET = {
  * declare the field too, so third-party adapters opt in through the one
  * metadata registry.
  */
-function exportTargetOf(adapter: any) {
+function exportTargetOf(adapter: Adapter): ExportTarget | null {
   const declared = adapter?.exportTargets
   if (!declared || typeof declared !== 'object') return null
   // Manifests are external input: a target must stay a relative path beneath
   // the project root / home. Absolute paths, `..`, separators inside a segment
   // or NUL would let a third-party manifest point export writes elsewhere.
-  const relativeParts = (parts: any) => Array.isArray(parts) && parts.length > 0 &&
-    parts.every((part: any) => typeof part === 'string' && part !== '' && part !== '.' && part !== '..' &&
+  const relativeParts = (parts: unknown): parts is string[] => Array.isArray(parts) && parts.length > 0 &&
+    parts.every((part: unknown) => typeof part === 'string' && part !== '' && part !== '.' && part !== '..' &&
       !part.includes('/') && !part.includes('\\') && !part.includes('\0'))
   const project = relativeParts(declared.project) ? declared.project : null
   const user = relativeParts(declared.user) ? declared.user : null
@@ -62,20 +119,20 @@ function exportTargetOf(adapter: any) {
   return {
     id: adapter.id,
     label: adapter.label,
-    project: (cwd: any) => path.join(cwd, ...project),
-    user: (home: any) => path.join(home, ...user),
-    detect: ({ cwd, home }: any) =>
+    project: (cwd: string) => path.join(cwd, ...project),
+    user: (home: string) => path.join(home, ...user),
+    detect: ({ cwd, home }: { cwd?: string; home?: string }) =>
       (home && isDir(path.join(home, ...user.slice(0, -1)))) ||
       (cwd && isDir(path.join(cwd, ...project.slice(0, -1)))),
   }
 }
 
 /** Every export target this installation knows: universal, then each adapter. */
-export function skillTargets({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNEL_ROOT }: any = {}) {
-  return [UNIVERSAL_TARGET, ...allAdapters({ cwd, kernelRoot }).map(exportTargetOf).filter(Boolean)] as any[]
+export function skillTargets({ cwd = process.cwd(), kernelRoot = DEFAULT_KERNEL_ROOT }: { cwd?: string; kernelRoot?: string } = {}): ExportTarget[] {
+  return [UNIVERSAL_TARGET, ...allAdapters({ cwd, kernelRoot }).map(exportTargetOf).filter((target): target is ExportTarget => target !== null)]
 }
 
-export function targetRoot(target: any, { scope, cwd = process.cwd(), home = os.homedir() }: any) {
+export function targetRoot(target: ExportTarget, { scope, cwd = process.cwd(), home = os.homedir() }: { scope: string; cwd?: string; home?: string }): string {
   return scope === 'user' ? target.user(home) : target.project(cwd)
 }
 
@@ -83,7 +140,10 @@ export function targetRoot(target: any, { scope, cwd = process.cwd(), home = os.
  * Default is "the universal target plus tools that look installed". `--all`
  * includes every known target; `--tool` selects exactly one.
  */
-export function selectTargets({ tool = null, all = false }: any = {}, { cwd = process.cwd(), home = os.homedir(), kernelRoot = DEFAULT_KERNEL_ROOT }: any = {}) {
+export function selectTargets(
+  { tool = null, all = false }: { tool?: string | null; all?: boolean } = {},
+  { cwd = process.cwd(), home = os.homedir(), kernelRoot = DEFAULT_KERNEL_ROOT }: { cwd?: string; home?: string; kernelRoot?: string } = {},
+): ExportTarget[] | null {
   // `--tool` and `--all` ask for different things. Silently honouring `--tool`
   // means a script that passes both gets one target and no hint that half its
   // request was ignored.
@@ -92,15 +152,15 @@ export function selectTargets({ tool = null, all = false }: any = {}, { cwd = pr
   }
   const targets = skillTargets({ cwd, kernelRoot })
   if (tool) {
-    const target = targets.find((item: any) => item.id === tool || item.label === tool)
+    const target = targets.find((item) => item.id === tool || item.label === tool)
     return target ? [target] : null
   }
   if (all) return targets
-  return targets.filter((target: any) => target.detect({ cwd, home }))
+  return targets.filter((target) => target.detect({ cwd, home }))
 }
 
-function planOne({ target, root, skill, source, dest, uninstall }: any) {
-  const entry = {
+function planOne({ target, root, skill, source, dest, uninstall }: { target: ExportTarget; root: string; skill: string; source: string; dest: string; uninstall: boolean }): ExportPlan {
+  const entry: ExportPlan = {
     target: target.id,
     label: target.label,
     root,
@@ -140,9 +200,9 @@ function planOne({ target, root, skill, source, dest, uninstall }: any) {
  * team source's when one is configured. A link into anything else is someone
  * else's and is left alone.
  */
-function danglingLinks(owned: any, root: any) {
-  const found: any[] = []
-  let entries: any
+function danglingLinks(owned: OwnedRoot[], root: string): DanglingLink[] {
+  const found: DanglingLink[] = []
+  let entries: fs.Dirent[]
   try {
     entries = fs.readdirSync(root, { withFileTypes: true })
   } catch {
@@ -151,7 +211,7 @@ function danglingLinks(owned: any, root: any) {
   for (const entry of entries) {
     if (!entry.isSymbolicLink()) continue
     const dest = path.join(root, entry.name)
-    let resolved: any
+    let resolved: string
     try {
       resolved = linkTarget(dest, fs.readlinkSync(dest))
     } catch {
@@ -163,7 +223,7 @@ function danglingLinks(owned: any, root: any) {
     // `realpathSync` fails on the missing target itself, so the parent (which does
     // exist, it is the store's `skills/` or a subdirectory of it) is resolved and
     // the last segment appended.
-    const owner = owned.find(({ root: skillsRoot }: any) => {
+    const owner = owned.find(({ root: skillsRoot }) => {
       const realSkills = realOrSelf(skillsRoot)
       const realResolved = realOrSelf(path.dirname(resolved))
       return (
@@ -186,9 +246,17 @@ function danglingLinks(owned: any, root: any) {
  * nothing, and because the name no longer appears in the source, `planExport`
  * would never plan it — so the sweep is the only thing that can clean it up.
  */
-export function teamDanglingLinks(teamRoot: any, targetSkillsRoot: any, { snapshotsRoot = null, activeTeamSkills = null, teamRoots = [] }: any = {}) {
-  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter(Boolean))]
-  const owned = allTeamRoots.map((r: any) => ({
+export function teamDanglingLinks(
+  teamRoot: string | null | undefined,
+  targetSkillsRoot: string,
+  { snapshotsRoot = null, activeTeamSkills = null, teamRoots = [] }: {
+    snapshotsRoot?: string | null
+    activeTeamSkills?: string[] | null
+    teamRoots?: string[]
+  } = {},
+): DanglingLink[] {
+  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter((r): r is string => Boolean(r)))]
+  const owned: OwnedRoot[] = allTeamRoots.map((r) => ({
     root: path.join(r, 'skills'),
     reason: 'the team source no longer has this skill, so this link points at nothing',
   }))
@@ -201,9 +269,9 @@ export function teamDanglingLinks(teamRoot: any, targetSkillsRoot: any, { snapsh
   const found = danglingLinks(owned, targetSkillsRoot)
   if (snapshotsRoot && Array.isArray(activeTeamSkills) && fs.existsSync(targetSkillsRoot)) {
     const activeSet = new Set(activeTeamSkills)
-    const seenDest = new Set(found.map((item: any) => item.dest))
+    const seenDest = new Set(found.map((item) => item.dest))
     const realSnapshots = realOrSelf(snapshotsRoot)
-    let entries: any
+    let entries: fs.Dirent[]
     try {
       entries = fs.readdirSync(targetSkillsRoot, { withFileTypes: true })
     } catch {
@@ -213,7 +281,7 @@ export function teamDanglingLinks(teamRoot: any, targetSkillsRoot: any, { snapsh
       if (!entry.isSymbolicLink()) continue
       const dest = path.join(targetSkillsRoot, entry.name)
       if (seenDest.has(dest)) continue
-      let resolved: any
+      let resolved: string
       try {
         resolved = linkTarget(dest, fs.readlinkSync(dest))
       } catch {
@@ -246,8 +314,8 @@ const MAX_SKILL_BYTES = 256 * 1024
  * A body over the limit, or one that is not valid UTF-8, is not a skill an
  * agent can use — linking it just moves the problem into the agent's context.
  */
-export function unusableSkill(file: any) {
-  let bytes: any
+export function unusableSkill(file: string): string | null {
+  let bytes: Buffer
   try {
     bytes = fs.readFileSync(file)
   } catch {
@@ -256,7 +324,7 @@ export function unusableSkill(file: any) {
   if (bytes.length > MAX_SKILL_BYTES) {
     return `${bytes.length} bytes exceeds the ${MAX_SKILL_BYTES}-byte limit`
   }
-  let text: any
+  let text: string
   try {
     text = new TextDecoder('utf-8', { fatal: true }).decode(bytes)
   } catch {
@@ -273,7 +341,7 @@ export function unusableSkill(file: any) {
   // skill no host would load while `doctor` said nothing.
   try {
     assertSkillFrontmatter(text, { expectedName: path.basename(path.dirname(file)), label: 'the skill body' })
-  } catch (err: any) {
+  } catch (err) {
     if (!(err instanceof ValidationError)) throw err
     return `the skill body has no usable frontmatter (${err.message})`
   }
@@ -287,8 +355,8 @@ export function unusableSkill(file: any) {
  * name while the agent works in that repository — linking a file nothing reads
  * is the same trap `nebis skills` warns about.
  */
-function shadowNote(scope: any, skill: any, { cwd, home }: any) {
-  const has = (other: any) => listSkills(other, { cwd, home }).includes(skill)
+function shadowNote(scope: string, skill: string, { cwd, home }: { cwd: string; home: string }): { note?: string } {
+  const has = (other: string) => listSkills(other, { cwd, home }).includes(skill)
   if (scope === 'user' && has('project')) {
     return { note: 'shadowed by the project copy while inside this repository' }
   }
@@ -299,8 +367,8 @@ function shadowNote(scope: any, skill: any, { cwd, home }: any) {
 }
 
 export function planExport(
-  scope: any,
-  targets: any,
+  scope: string,
+  targets: ExportTarget[],
   {
     cwd = process.cwd(),
     home = os.homedir(),
@@ -310,40 +378,58 @@ export function planExport(
     teamRoots = [],
     tiers = {},
     revokedSkills = [],
-  }: any = {},
-) {
+  }: {
+    cwd?: string
+    home?: string
+    uninstall?: boolean
+    teamSkills?: TeamSkillLike[]
+    teamRoot?: string | null
+    teamRoots?: string[]
+    tiers?: Record<string, string>
+    revokedSkills?: string[]
+  } = {},
+): ExportPlan[] {
   const storeRoot = path.resolve(layout(scope, { cwd, home }).root)
   const storeSkills = path.resolve(layout(scope, { cwd, home }).skills)
   const snapshotsRoot = path.join(storeRoot, 'exports', 'snapshots')
-  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter(Boolean))]
-  const isSnapshotForSkill = (targetPath: any, skill: any) => {
+  const allTeamRoots = [...new Set([teamRoot, ...(Array.isArray(teamRoots) ? teamRoots : [])].filter((r): r is string => Boolean(r)))]
+  const isSnapshotForSkill = (targetPath: string, skill: string) => {
     const resolved = realOrSelf(targetPath)
     const rel = path.relative(realOrSelf(snapshotsRoot), resolved)
     if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return false
     const parts = rel.split(path.sep)
     return parts.length === 2 && parts[1] === skill
   }
-  const matchesManagedTeamSource = (targetPath: any, skill: any) => {
+  const matchesManagedTeamSource = (targetPath: string, skill: string) => {
     if (isSnapshotForSkill(targetPath, skill)) return true
-    return allTeamRoots.some((r: any) => sameTarget(targetPath, path.join(r, 'skills', skill)))
+    return allTeamRoots.some((r) => sameTarget(targetPath, path.join(r, 'skills', skill)))
   }
   // 先按名称决定来源，再看层级。普通团队技能可被项目同名技能遮蔽，
   // 但声明了 `mandatory: true` 的团队强制技能不可被项目覆盖。
   const owned = new Set(listSkills(scope, { cwd, home }))
-  const teamByName = new Map<string, any>(teamSkills.map((skill: any) => [skill.name, skill]))
+  const teamByName = new Map<string, TeamSkillLike>(teamSkills.map((skill) => [skill.name, skill]))
   const mandatoryTeamNames = new Set(
-    teamSkills.filter((skill: any) => skill.mandatory === true || skill.kind === 'policy').map((skill: any) => skill.name),
+    teamSkills.filter((skill) => skill.mandatory === true || skill.kind === 'policy').map((skill) => skill.name),
   )
-  const entries: any[] = [
+  const entries: Array<{
+    skill: string
+    source: string
+    level: string
+    tier: string
+    snapshotSource?: string | null
+    packageDigest?: string
+    mandatory?: boolean
+    assetClass?: string
+  }> = [
     ...[...owned]
-      .filter((skill: any) => !mandatoryTeamNames.has(skill))
-      .map((skill: any) => ({
+      .filter((skill) => !mandatoryTeamNames.has(skill))
+      .map((skill) => ({
         skill, source: path.join(storeSkills, skill), level: scope,
         tier: Object.hasOwn(tiers, skill) ? tiers[skill] : tierOf(readSkill(scope, skill, { cwd, home })?.text),
       })),
     ...teamSkills
-      .filter((skill: any) => skill.mandatory === true || skill.kind === 'policy' || !owned.has(skill.name))
-      .map((skill: any) => ({
+      .filter((skill) => skill.mandatory === true || skill.kind === 'policy' || !owned.has(skill.name))
+      .map((skill) => ({
         skill: skill.name,
         source: skill.dir,
         snapshotSource: skill.packageDigest ? path.join(snapshotsRoot, skill.packageDigest, skill.name) : null,
@@ -354,7 +440,7 @@ export function planExport(
         ...(skill.kind === 'policy' ? { assetClass: 'policy' } : {}),
       })),
   ]
-  const prunable = [
+  const prunable: OwnedRoot[] = [
     { root: storeSkills, reason: 'the store skill is gone, so this link points at nothing' },
     { root: snapshotsRoot, reason: 'the team export snapshot is gone, so this link points at nothing' },
   ]
@@ -369,7 +455,7 @@ export function planExport(
   // it has to be removed by name (across direct team roots, inherited extends
   // roots, and immutable export snapshots).
   const revoked = new Set(Array.isArray(revokedSkills) ? revokedSkills : [])
-  const plans: any[] = []
+  const plans: ExportPlan[] = []
   for (const target of targets) {
     const root = targetRoot(target, { scope, cwd, home })
     if (!uninstall) {
@@ -404,7 +490,7 @@ export function planExport(
         const teamSource = teamByName.get(skill)?.dir
         const resolvedLink = linkTarget(dest, fs.readlinkSync(dest))
         const previous =
-          [source, teamSource].find((candidate: any) => candidate && linksToSource(dest, candidate)) ??
+          [source, teamSource].find((candidate) => candidate && linksToSource(dest, candidate)) ??
           (matchesManagedTeamSource(resolvedLink, skill) ? resolvedLink : null)
         if (!previous) continue
         const reason = `loaded on demand (${entry.tier}) via ${INDEX_SKILL}`
@@ -633,7 +719,7 @@ export function planExport(
       // Only links that resolve inside a root this export manages are touched,
       // so a user's own symlink in the agent's skill directory is never removed.
       for (const link of danglingLinks(prunable, root)) {
-        const existing = plans.find((plan: any) => plan.dest === link.dest)
+        const existing = plans.find((plan) => plan.dest === link.dest)
         if (existing) continue
         plans.push({
           id: target.id,
@@ -652,9 +738,9 @@ export function planExport(
       // Also sweep live links to immutable export snapshots whose skill has
       // been withdrawn from the team source (and is not in the current export).
       if (!uninstall && fs.existsSync(root)) {
-        const activeExportNames = new Set(entries.map((e: any) => e.skill))
+        const activeExportNames = new Set(entries.map((e) => e.skill))
         const realSnapshots = realOrSelf(snapshotsRoot)
-        let dirEntries: any
+        let dirEntries: fs.Dirent[]
         try {
           dirEntries = fs.readdirSync(root, { withFileTypes: true })
         } catch {
@@ -663,8 +749,8 @@ export function planExport(
         for (const dirent of dirEntries) {
           if (!dirent.isSymbolicLink()) continue
           const dest = path.join(root, dirent.name)
-          if (plans.some((plan: any) => plan.dest === dest)) continue
-          let resolved: any
+          if (plans.some((plan) => plan.dest === dest)) continue
+          let resolved: string
           try {
             resolved = linkTarget(dest, fs.readlinkSync(dest))
           } catch {
@@ -699,11 +785,16 @@ export function planExport(
  * (across direct team roots, inherited `extends` roots, and immutable export
  * snapshots).
  */
-export function findRevokedTeamLinks(teamRoots: any = [], snapshotsRoot: any = null, revokedNames: any = [], targetDir: any = null) {
+export function findRevokedTeamLinks(
+  teamRoots: string[] = [],
+  snapshotsRoot: string | null = null,
+  revokedNames: string[] = [],
+  targetDir: string | null = null,
+): RevokedTeamLinkHit[] {
   const revoked = new Set(Array.isArray(revokedNames) ? revokedNames : [])
   if (revoked.size === 0 || !targetDir || !fs.existsSync(targetDir)) return []
-  const roots = (Array.isArray(teamRoots) ? teamRoots : []).filter(Boolean)
-  const hits: any[] = []
+  const roots = (Array.isArray(teamRoots) ? teamRoots : []).filter((r): r is string => Boolean(r))
+  const hits: RevokedTeamLinkHit[] = []
   for (const skill of revoked) {
     const dest = path.join(targetDir, skill)
     const current = lstat(dest)
@@ -716,7 +807,7 @@ export function findRevokedTeamLinks(teamRoots: any = [], snapshotsRoot: any = n
       const parts = rel.split(path.sep)
       return parts.length === 2 && parts[1] === skill
     })()
-    const inTeam = roots.some((r: any) => sameTarget(resolved, path.join(r, 'skills', skill)))
+    const inTeam = roots.some((r) => sameTarget(resolved, path.join(r, 'skills', skill)))
     if (inSnapshots || inTeam) {
       hits.push({
         skill,

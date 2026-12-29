@@ -24,13 +24,47 @@ const HOST_CODE = /^[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)+$/
 const TOOL_NAME = /^(?:Error|bash|read|write|edit|shell|exec)$/
 const MAX_CODE = 40
 
+type BlockKind = 'text' | 'reasoning'
+
+interface ObservationRow {
+  step: number
+  session: number | undefined
+  signal: 'S1' | 'S2'
+  refs: string[]
+}
+
+interface EvidenceEntry {
+  session: string
+  step: number
+  signal: 'S1' | 'S2'
+}
+
+interface Route {
+  provider: string
+  model: string
+}
+
+/** Options passed by the assistant to one reflection call. */
+export interface ReflectOptions {
+  signal?: AbortSignal
+  invoke?: (call: () => Promise<unknown>) => Promise<unknown>
+  onUsage?: (value: unknown) => void
+}
+
+/** The reflector a DSH host exposes to the panel. */
+export interface Reflector {
+  (batch: unknown, options?: ReflectOptions): Promise<unknown>
+  reportsUsage: boolean
+  suggest: (summaries: unknown, options: ReflectOptions) => Promise<unknown>
+}
+
 // 固定错误码按形状放行，但凭据形状的标识符仍拒绝：错误的 code 字段由工具填写，
 // 不能因为它是大写下划线就把密钥一类的内容发出去。
-function safeCode(code: any) {
+function safeCode(code: string) {
   return ERROR_CODE.test(code) || (code.length <= MAX_CODE && HOST_CODE.test(code) && !SECRET.test(code))
 }
 
-function safeError(ref: any) {
+function safeError(ref: unknown): ref is string {
   if (typeof ref !== 'string' || ref.length > 80) return false
   if (ERROR_NAME.test(ref) || ERROR_CODE.test(ref)) return true
   const match = /^([A-Za-z][A-Za-z0-9]{0,40})\(([^()]+)\)$/.exec(ref)
@@ -43,28 +77,34 @@ function safeError(ref: any) {
 const CATEGORIES = ['explicit', 'preference', 'instruction', 'negation']
 const SECRET = /(?:sk-|gh[pousr]_|github_pat_|AKIA|AIza|Bearer\b|api[-_ ]?key|password|secret|token\b|私钥|密钥|密码|凭据)/i
 
-function observations(batch: any) {
-  const rows: any[] = []
-  const sessions = new Map()
-  const evidence = new Map()
-  if (batch?.due !== true || !batch.batch?.id || !Array.isArray(batch.records)) return { rows, evidence }
-  for (const [index, record] of batch.records.entries()) {
+function observations(batch: unknown) {
+  const rows: ObservationRow[] = []
+  const sessions = new Map<string, number>()
+  const evidence = new Map<string, EvidenceEntry>()
+  const b = batch as { due?: unknown; batch?: { id?: unknown } | null; records?: unknown } | null | undefined
+  if (b?.due !== true || !b.batch?.id || !Array.isArray(b.records)) return { rows, evidence }
+  for (const [index, record] of (b.records as unknown[]).entries()) {
     if (index >= 100000 || rows.length >= 128) break
-    const session = record?.session
+    const rec = record as { session?: unknown; source?: unknown; signals?: unknown } | null | undefined
+    const session = rec?.session
     if (typeof session !== 'string' || !/^[\w.~-]{1,128}$/.test(session) || session === 'unknown' || SECRET.test(session)) continue
-    if (!['plugin', 'native-hook'].includes(record.source) || !Array.isArray(record.signals)) continue
+    if (!['plugin', 'native-hook'].includes(rec?.source as string) || !Array.isArray(rec?.signals)) continue
     const step = index + 1
-    for (const item of record.signals) {
+    for (const item of rec.signals as unknown[]) {
       if (rows.length >= 128) break
-      const signal = item?.type
+      const it = item as { type?: unknown; refs?: unknown; categories?: Record<string, unknown> } | null | undefined
+      const signal = it?.type
       if (signal !== 'S1' && signal !== 'S2') continue
       const key = `${step}:${signal}`
       if (evidence.has(key)) continue
-      let refs: any
+      let refs: string[]
       if (signal === 'S1') {
-        refs = Array.isArray(item.refs) ? item.refs.slice(0, 10).filter(safeError) : []
+        refs = Array.isArray(it?.refs) ? (it.refs as unknown[]).slice(0, 10).filter(safeError) : []
       } else {
-        refs = CATEGORIES.filter((name: any) => Number.isInteger(item.categories?.[name]) && item.categories[name] > 0)
+        refs = CATEGORIES.filter((name) => {
+          const count = it?.categories?.[name]
+          return Number.isInteger(count) && (count as number) > 0
+        })
       }
       if (!refs.length) continue
       if (!sessions.has(session)) sessions.set(session, sessions.size + 1)
@@ -75,7 +115,7 @@ function observations(batch: any) {
   return { rows, evidence }
 }
 
-function safeClaim(claim: any, limit: any = 300) {
+function safeClaim(claim: unknown, limit: number = 300) {
   if (typeof claim !== 'string' || !claim.trim() || claim.length > limit) return null
   const text = claim.normalize('NFKC')
   // 模型会引用 WebError(WEB_PROVIDER_ERROR) 这类带下划线的错误码，也会用分号连接分句；
@@ -86,166 +126,182 @@ function safeClaim(claim: any, limit: any = 300) {
   return claim.trim()
 }
 
-function correction(output: any) {
-  if (output?.same !== true || Object.keys(output).length !== 5 ||
-      !['memory', 'rule', 'skill', 'test', 'lint'].includes(output.solution)) throw new Error('无法归类纠正')
-  const object = safeClaim(output.object, 120)
-  const constraint = safeClaim(output.constraint, 240)
-  const text = safeClaim(output.text)
+function correction(output: unknown) {
+  const o = output as { same?: unknown; solution?: unknown; object?: unknown; constraint?: unknown; text?: unknown } | null | undefined
+  if (o?.same !== true || Object.keys(o).length !== 5 ||
+      !['memory', 'rule', 'skill', 'test', 'lint'].includes(o.solution as string)) throw new Error('无法归类纠正')
+  const object = safeClaim(o.object, 120)
+  const constraint = safeClaim(o.constraint, 240)
+  const text = safeClaim(o.text)
   if (!object || !constraint || !text) throw new Error('纠正建议格式无效')
-  return { object, constraint, text, solution: output.solution }
+  return { object, constraint, text, solution: o.solution }
 }
 
 // 模型仅能选择展示过的行和信号。草稿不接受模型指定的 ID、目标、风险、补丁或原文摘录。
-function draft(candidate: any, available: any) {
-  if (!candidate || typeof candidate !== 'object' || Object.keys(candidate).length !== 3) return null
-  const { claim, confidence, evidence } = candidate
-  if (!safeClaim(claim)) return null
-  if (!['low', 'medium', 'high'].includes(confidence) || !Array.isArray(evidence) || !evidence.length || evidence.length > 20) return null
-  const selected = new Set()
-  for (const entry of evidence) {
-    if (!Number.isInteger(entry?.step) || !['S1', 'S2'].includes(entry.signal) || Object.keys(entry).length !== 2) return null
-    const observation = available.get(`${entry.step}:${entry.signal}`)
+function draft(candidate: unknown, available: Map<string, EvidenceEntry>) {
+  const c = candidate as { claim?: unknown; confidence?: unknown; evidence?: unknown } | null | undefined
+  if (!c || typeof c !== 'object' || Object.keys(c).length !== 3) return null
+  const { claim, confidence, evidence } = c
+  const claimText = safeClaim(claim)
+  if (!claimText) return null
+  if (!['low', 'medium', 'high'].includes(confidence as string) || !Array.isArray(evidence) || !evidence.length || evidence.length > 20) return null
+  const selected = new Set<EvidenceEntry>()
+  for (const entry of evidence as unknown[]) {
+    const e = entry as { step?: unknown; signal?: unknown } | null | undefined
+    if (!Number.isInteger(e?.step) || !['S1', 'S2'].includes(e!.signal as string) || Object.keys(e!).length !== 2) return null
+    const observation = available.get(`${e!.step}:${e!.signal}`)
     if (!observation || selected.has(observation)) return null
     selected.add(observation)
   }
   const cited = [...selected]
-  const mechanical = cited.some((entry: any) => entry.signal === 'S1')
-  if (confidence === 'high' && (!mechanical || new Set(cited.map((entry: any) => entry.session)).size < 4)) return null
+  const mechanical = cited.some((entry) => entry.signal === 'S1')
+  if (confidence === 'high' && (!mechanical || new Set(cited.map((entry) => entry.session)).size < 4)) return null
   if (confidence === 'medium' && cited.length === 1 && !mechanical) return null
-  return { scope: 'memory', action: 'add', target: 'memory.jsonl', claim: claim.trim(), confidence, evidence: cited }
+  return { scope: 'memory', action: 'add', target: 'memory.jsonl', claim: claimText, confidence, evidence: cited }
 }
 
-const count = (value: any) => Number.isSafeInteger(value) && value >= 0
+const count = (value: unknown): value is number => typeof value === 'number' && Number.isSafeInteger(value) && value >= 0
 
 // 与 DSH token-meter 一致，输入与两类缓存互斥，推理是输出的子集。
-function usageOf(usage: any, route: any) {
-  const { inputTokens: input, outputTokens: output, cacheReadTokens: read, cacheWriteTokens: write,
-    totalTokens: total, reasoningTokens } = usage ?? {}
-  if ([input, output, read, write, total, reasoningTokens].some((n: any) => n !== undefined && !count(n)) ||
-      reasoningTokens > output) return {}
+function usageOf(usage: unknown, route: Route) {
+  const u = usage as {
+    inputTokens?: unknown; outputTokens?: unknown; cacheReadTokens?: unknown; cacheWriteTokens?: unknown;
+    totalTokens?: unknown; reasoningTokens?: unknown
+  } | null | undefined
+  const input = u?.inputTokens as number | undefined
+  const output = u?.outputTokens as number | undefined
+  const read = u?.cacheReadTokens as number | undefined
+  const write = u?.cacheWriteTokens as number | undefined
+  const total = u?.totalTokens as number | undefined
+  const reasoningTokens = u?.reasoningTokens as number | undefined
+  if ([input, output, read, write, total, reasoningTokens].some((n) => n !== undefined && !count(n)) ||
+      (reasoningTokens as number) > (output as number)) return {}
   if (input === undefined || output === undefined) {
     const minimum = (input ?? 0) + (output ?? reasoningTokens ?? 0) + (read ?? 0) + (write ?? 0)
     return count(total) && total >= minimum ? { tokens: total } : {}
   }
   const known = input + output + (read ?? 0) + (write ?? 0)
   const complete = read !== undefined && write !== undefined
-  if (!count(known) || total < known || (complete && total !== undefined && total !== known)) return {}
+  if (!count(known) || (total !== undefined && total < known) || (complete && total !== undefined && total !== known)) return {}
   // 若精确总数还有余量，不推断它属于哪一类缓存。
   if (!complete && total !== known) return total === undefined ? {} : { tokens: total }
   // 仅将内核可接受的路由标识写入回执，其他路由仍保留精确总数。
-  if (![route.provider, route.model].every((id: any) => /^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(id) &&
+  if (![route.provider, route.model].every((id) => /^[a-z0-9][a-z0-9._:/@+$-]{0,159}$/i.test(id) &&
       !/\/\/|^(?:sk-|gh[pousr]_|github_pat_|AIza|AKIA|Bearer\b)/i.test(id))) return { tokens: known }
   return { tokens: known, billing: { ...route, input, output, cacheRead: read ?? 0, cacheWrite: write ?? 0 } }
 }
 
 // block-end 是对应文本块的最终值，部分适配器只发送增量。思考内容不进入解析器。
-async function readResponse(stream: any, signal: any, onUsage: any) {
-  const blocks = new Map()
-  let size: any = 0
-  function readBlock(chunk: any) {
-    const { index, type } = chunk
-    let kind: any
-    if (type === 'block-start') kind = chunk.blockType
-    else if (type === 'block-end') kind = chunk.block?.type
+async function readResponse(stream: AsyncIterable<unknown>, signal: AbortSignal | undefined, onUsage: (usage: unknown) => void): Promise<unknown> {
+  const blocks = new Map<number, { kind: BlockKind; text: string; closed?: boolean }>()
+  let size = 0
+  function readBlock(chunk: unknown) {
+    const c = chunk as { index?: unknown; type?: unknown; blockType?: unknown; block?: { type?: unknown; text?: unknown }; text?: unknown }
+    const { index, type } = c
+    let kind: BlockKind | undefined
+    if (type === 'block-start') kind = c.blockType as BlockKind | undefined
+    else if (type === 'block-end') kind = c.block?.type as BlockKind | undefined
     else if (type === 'text-delta') kind = 'text'
     else if (type === 'reasoning-delta') kind = 'reasoning'
-    if (!Number.isInteger(index) || index < 0 || !['text', 'reasoning'].includes(kind)) throw new Error()
-    const block = blocks.get(index) ?? { kind, text: '' }
-    if (block.closed || block.kind !== kind || (type === 'block-start' && blocks.has(index))) throw new Error()
-    blocks.set(index, block)
+    if (!Number.isInteger(index) || (index as number) < 0 || !['text', 'reasoning'].includes(kind as string)) throw new Error()
+    const block = blocks.get(index as number) ?? { kind: kind as BlockKind, text: '' }
+    if (block.closed || block.kind !== kind || (type === 'block-start' && blocks.has(index as number))) throw new Error()
+    blocks.set(index as number, block)
     if (blocks.size > 64) throw new Error()
     block.closed = type === 'block-end'
     if (kind === 'reasoning' || type === 'block-start') return
-    const part = block.closed ? chunk.block.text : chunk.text
+    const part = block.closed ? (c.block as { text: unknown }).text : c.text
     if (typeof part !== 'string') throw new Error()
     size += part.length - (block.closed ? block.text.length : 0)
     if (size > 16384) throw new Error()
     block.text = block.closed ? part : block.text + part
   }
-  let finished: any = false
-  let invalid: any = false
+  let finished = false
+  let invalid = false
   for await (const chunk of stream) {
     signal?.throwIfAborted()
     if (finished) throw new Error()
-    if (chunk?.type === 'finish') {
-      if (chunk.reason?.kind === 'aborted') throw new DOMException('复盘已取消', 'AbortError')
-      if (chunk.reason?.kind !== 'stop') throw new Error()
+    const c = chunk as { type?: unknown; reason?: { kind?: unknown }; usage?: unknown } | null | undefined
+    if (c?.type === 'finish') {
+      if (c.reason?.kind === 'aborted') throw new DOMException('复盘已取消', 'AbortError')
+      if (c.reason?.kind !== 'stop') throw new Error()
       finished = true
-    } else if (chunk?.type === 'usage') {
-      onUsage(chunk.usage)
+    } else if (c?.type === 'usage') {
+      onUsage(c.usage)
     } else if (!invalid) {
       // 响应被拒后仍读取流尾用量，不再拼接正文。
       try { readBlock(chunk) } catch { invalid = true }
     }
   }
   if (!finished || invalid) throw new Error()
-  return JSON.parse([...blocks.values()].map((block: any) => block.text).join(''))
+  return JSON.parse([...blocks.values()].map((block) => block.text).join(''))
 }
 
-function modelRoute(ctx: any) {
-  const { provider, model } = ctx.agentDefaultModel.currentSelection()
+function modelRoute(ctx: unknown): Route {
+  const { provider, model } = (ctx as { agentDefaultModel: { currentSelection: () => { provider?: unknown; model?: unknown } } }).agentDefaultModel.currentSelection()
   if (typeof provider !== 'string' || !provider.trim() || typeof model !== 'string' || !model.trim()) throw new Error()
   return { provider, model }
 }
 
-export function createReflector(ctx: any, config: any = {}) {
+export function createReflector(ctx: unknown, config: { enabled?: unknown } = {}): Reflector | null {
   try {
-    if (config.enabled === false || typeof ctx?.llm?.stream !== 'function' || typeof ctx?.agentDefaultModel?.currentSelection !== 'function') return null
+    const host = ctx as { llm?: { stream?: unknown }; agentDefaultModel?: { currentSelection?: unknown } } | null | undefined
+    if (config.enabled === false || typeof host?.llm?.stream !== 'function' || typeof host?.agentDefaultModel?.currentSelection !== 'function') return null
     modelRoute(ctx)
   } catch {
     return null
   }
-  const reflect = async (batch: any, options: any = {}) => {
+  const reflect = async (batch: unknown, options: ReflectOptions = {}) => {
     if (options.signal?.aborted) throw new DOMException('复盘已取消', 'AbortError')
     const { rows, evidence } = observations(batch)
     if (!rows.length) return []
-    return request(SYSTEM, rows, (output: any) => draftsOf(output, evidence), options)
+    return request(SYSTEM, rows, (output) => draftsOf(output, evidence), options)
   }
   // 仅真实宿主提供调用边界。已有自定义复盘器仍可直接返回草稿数组。
   reflect.reportsUsage = true
-  reflect.suggest = (summaries: any, options: any) => {
+  reflect.suggest = (summaries: unknown, options: ReflectOptions) => {
     if (typeof options?.invoke !== 'function') throw new Error('缺少归类调用回执')
     return request(CORRECTION, summaries, correction, options)
   }
   return reflect
 
-  function request(system: any, rows: any, parse: any, { signal, invoke = (call: any) => call(), onUsage }: any) {
-    let route: any
+  function request(system: string, rows: unknown, parse: (output: unknown) => unknown, { signal, invoke = (call) => call(), onUsage }: ReflectOptions) {
+    let route: Route
     try { route = modelRoute(ctx) } catch { throw new Error('DSH 复盘模型不可用') }
     return invoke(async () => parse(await read(route, system, rows, signal, onUsage)))
   }
 
-  async function read(route: any, system: any, rows: any, signal: any, onUsage: any) {
-    let output: any, onAbort: any
+  async function read(route: Route, system: string, rows: unknown, signal: AbortSignal | undefined, onUsage: ((value: unknown) => void) | undefined): Promise<unknown> {
+    let output: unknown
+    let onAbort: (() => void) | undefined
     try {
       // 即使旧适配器没有及时结束流，宿主取消也必须能释放本次复盘。
-      const cancelled = signal && new Promise((resolve: any) => {
+      const cancelled = signal && new Promise<void>((resolve) => {
         onAbort = () => resolve()
         signal.addEventListener('abort', onAbort, { once: true })
       })
-      const stream = ctx.llm.stream({
+      const stream = (ctx as { llm: { stream: (options: Record<string, unknown>) => AsyncIterable<unknown> } }).llm.stream({
         ...route, signal, system, tools: [], maxTokens: 4096,
         messages: [{ role: 'user', content: [{ type: 'text', text: JSON.stringify(rows) }] }],
       })
-      const response = readResponse(stream, signal, (usage: any) => onUsage?.(usageOf(usage, route)))
+      const response = readResponse(stream, signal, (usage) => onUsage?.(usageOf(usage, route)))
       output = await (cancelled ? Promise.race([response, cancelled]) : response)
       signal?.throwIfAborted()
-    } catch (error: any) {
+    } catch (error: unknown) {
       // 宿主异常和解析错误可能带有请求、响应或路由信息，不能透传。
-      if (signal?.aborted || error?.name === 'AbortError') throw new DOMException('复盘已取消', 'AbortError')
+      if (signal?.aborted || (error as { name?: unknown } | null | undefined)?.name === 'AbortError') throw new DOMException('复盘已取消', 'AbortError')
       throw new Error('DSH 复盘请求失败或响应不完整')
     } finally {
-      if (onAbort) signal.removeEventListener('abort', onAbort)
+      if (onAbort) signal!.removeEventListener('abort', onAbort)
     }
     return output
   }
 
-  function draftsOf(output: any, evidence: any) {
+  function draftsOf(output: unknown, evidence: Map<string, EvidenceEntry>) {
     if (!Array.isArray(output)) throw new Error('DSH 复盘响应格式无效')
-    const drafts: any[] = []
-    const seen = new Set()
-    for (const candidate of output) {
+    const drafts: NonNullable<ReturnType<typeof draft>>[] = []
+    const seen = new Set<string>()
+    for (const candidate of output as unknown[]) {
       const proposal = draft(candidate, evidence)
       if (!proposal) continue
       const key = proposal.claim.replace(/\s+/g, ' ').toLowerCase()

@@ -21,6 +21,7 @@ import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.js'
+import type { AdapterInspection, BlockedPendingDefect, ClosedBatchDefect, ConfigErrorDefect, ConfigValueDefect, DanglingTeamLink, DiagnosticEntry, DoctorAdapterRow, DoctorBudget, DoctorDefects, DuplicateMemoryId, ExpiredClaimDefect, IgnoreDriftDefect, IncompleteLedgerDefect, KernelPathDefect, LedgerIntegrityDefect, MandatoryOverrideDefect, McpConfigDefect, MergeConflict, MissingReplayDefect, OtherScopePendingDefect, PendingTransactionDefect, ScheduledClaimDefect, SkillDescriptionBudget, SkillFileIssue, SkillTrustView, LoadedTeam, TeamProblem, UnreadableFileDefect, UnrollbackableDefect, VanishedMergeDefect } from './inspect-shared.js'
 import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.js'
 import { doctorTextEn } from './inspect-doctor-text.js'
 import { doctorTextZh } from './inspect-text.js'
@@ -28,11 +29,59 @@ import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
 import { findRevokedTeamLinks } from './export-links.js'
 import { inspectPackManifestRevocations } from './export-pack.js'
 import { reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.js'
+import type { LedgerRecordInput } from './ledger.js'
+import type { MemoryRecord } from './store-memory.js'
+import type { BatchRecord, StoredProposal, StoreError } from './store.js'
+import type { CliFlags } from './types.js'
 
-export function cmdDoctor(flags: any, cwd: any) {
+interface RepairLedgerResult {
+  scope: string
+  repaired: boolean
+  dryRun?: boolean
+  state: string
+  file: string
+  tailBytes: number
+  tailStart: number
+  parseable: boolean
+  sha256: string | null
+  action: string
+  archivedFile?: string | null
+  event?: string
+}
+
+interface RecoverTxResult {
+  scope: string
+  quarantined: boolean
+  dryRun?: boolean
+  state: string
+  originalFile: string
+  archivedFile?: string | null
+  diagnosticFile?: string | null
+  txId?: string | null
+  phase?: string | null
+  proposalId?: string | null
+  error?: string | null
+}
+
+interface QueueRow {
+  tool?: unknown
+  source?: unknown
+  ts?: string | null
+  [key: string]: unknown
+}
+
+type VanishedMergeRow =
+  | { id: string; kind: 'skill'; target: string; expected: string }
+  | { id: string; kind: 'memory'; target: string; expected: null }
+
+type UnrollbackableRow =
+  | { id: string; target: string; beforeHash: string; reason: string; detail?: undefined }
+  | { id: string; target: string; beforeHash: string; reason: string; detail: string }
+
+export function cmdDoctor(flags: CliFlags, cwd: string): void {
   if (flags['repair-ledger']) {
     const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'user']
-    const results: any[] = []
+    const results: RepairLedgerResult[] = []
     for (const scope of scopes) {
       const file = layout(scope, { cwd }).ledger
       const info = inspectJsonlTail(file)
@@ -43,7 +92,7 @@ export function cmdDoctor(flags: any, cwd: any) {
           () => repairLedgerTail(file, { scope, mode: writeMode(scope), reason: 'doctor:repair-ledger' }),
           { cwd },
         )
-        results.push({ scope, ...repaired })
+        results.push({ scope, ...repaired } as unknown as RepairLedgerResult)
       } else {
         results.push({
           scope,
@@ -69,7 +118,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       results.length === 0
         ? 'No torn ledger tails found.'
         : results
-            .map((r: any) =>
+            .map((r) =>
               r.repaired
                 ? `[${r.scope}] ${r.action} torn ledger tail (${r.tailBytes} byte(s)${r.archivedFile ? `, archived ${r.archivedFile}` : ''}) and recorded the repair in ledger.jsonl`
                 : `[${r.scope}] dry-run: would ${r.action.replace('would-', '')} ${r.tailBytes} torn ledger byte(s) at ${r.file} (re-run with --write to apply)`,
@@ -84,14 +133,14 @@ export function cmdDoctor(flags: any, cwd: any) {
   }
   if (flags['recover-tx']) {
     const scopes = flags.scope ? [resolvedScope(flags, cwd)] : ['project', 'user']
-    const results: any[] = []
+    const results: RecoverTxResult[] = []
     for (const scope of scopes) {
       const info = inspectStoreTx(scope, { cwd })
       if (info.state === TX_STATES.ABSENT) continue
       if (flags.write) {
         const quarantined = withStoreLock(
           scope,
-          () => quarantineStoreTx(scope, { cwd, reason: 'doctor:recover-tx' } as any),
+          () => quarantineStoreTx(scope, { cwd, reason: 'doctor:recover-tx' }),
           { cwd },
         )
         results.push({ scope, ...quarantined })
@@ -113,7 +162,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       results.length === 0
         ? 'No pending or corrupted transaction journals found.'
         : results
-            .map((r: any) =>
+            .map((r) =>
               r.quarantined
                 ? `[${r.scope}] quarantined ${r.state} tx journal -> ${r.archivedFile} (diagnostic: ${r.diagnosticFile})`
                 : `[${r.scope}] dry-run: would quarantine ${r.state} tx journal ${r.originalFile} (re-run with --write to archive and unlock)`,
@@ -127,12 +176,13 @@ export function cmdDoctor(flags: any, cwd: any) {
   // The external level: configured or not, valid or not. Reading it here (and
   // not in each command) is what lets `doctor` answer "is the team knowledge
   // actually there" without a daemon.
-  const team = config.__teamState?.team ?? loadTeam({ cwd, config })
-  const teamProblems = [...(team.problems ?? [])]
+  const teamState = config.__teamState as { team?: LoadedTeam; policyHash?: string | null; replayPolicyHash?: string | null } | null | undefined
+  const team: LoadedTeam = teamState?.team ?? loadTeam({ cwd, config })
+  const teamProblems: TeamProblem[] = [...(team.problems ?? [])]
   if (team.configured && team.usable) {
     const activeMandatory = (team.skills ?? [])
-      .filter((skill: any) => skill.mandatory === true && skill.status !== 'deprecated')
-      .map((skill: any) => {
+      .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
+      .map((skill) => {
         const line = JSON.stringify({
           scope: 'team',
           kind: tierOf(skill.text ?? '') ?? 'skill',
@@ -149,7 +199,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       if (check.exceeded.length > 0) {
         teamProblems.push({
           kind: 'mandatory-budget-exceeded',
-          file: path.join(team.root, 'nebis-team.json'),
+          file: path.join(team.root!, 'nebis-team.json'),
           detail:
             `mandatory team skills (${check.count} items, ${check.bytes} bytes, ~${check.estimatedTokens} tokens) ` +
             `exceed recall mandatory budget (${check.exceeded.join(', ')}; caps: ${check.maxItems} items / ${check.maxBytes} bytes / ${check.maxTokens} tokens)`,
@@ -163,7 +213,7 @@ export function cmdDoctor(flags: any, cwd: any) {
   const danglingTeam = (() => {
     if (!team.configured || !team.usable) return []
     const home = os.homedir()
-    const roots = new Set()
+    const roots = new Set<string>()
     for (const target of selectTargets({ all: true }, { cwd, home }) ?? []) {
       try {
         roots.add(targetRoot(target, { scope: 'project', cwd, home }))
@@ -171,11 +221,11 @@ export function cmdDoctor(flags: any, cwd: any) {
         /* a target with no project root is not an export destination here */
       }
     }
-    const found: any[] = []
+    const found: DanglingTeamLink[] = []
     const snapshotsRoot = path.join(layout('project', { cwd }).root, 'exports', 'snapshots')
-    const activeTeamSkills = (team.skills ?? []).map((s: any) => s.name)
+    const activeTeamSkills = (team.skills ?? []).map((s) => s.name)
     for (const root of roots) {
-      for (const link of teamDanglingLinks(team.root, root, {
+      for (const link of teamDanglingLinks(team.root as string, root, {
         snapshotsRoot,
         activeTeamSkills,
         teamRoots: team.roots ?? [],
@@ -187,33 +237,33 @@ export function cmdDoctor(flags: any, cwd: any) {
   })()
   const mandatoryTeamOverrides = (() => {
     if (!team.configured || !team.usable) return []
-    const mandatoryNames = new Set((team.skills ?? []).filter((skill: any) => skill.mandatory === true).map((skill: any) => skill.name))
+    const mandatoryNames = new Set((team.skills ?? []).filter((skill) => skill.mandatory === true).map((skill) => skill.name))
     if (mandatoryNames.size === 0) return []
     const projectSkills = listSkills('project', { cwd })
     return projectSkills
-      .filter((name: any) => mandatoryNames.has(name))
-      .map((name: any) => ({
+      .filter((name) => mandatoryNames.has(name))
+      .map((name) => ({
         skill: name,
         reason: 'project skill shares a name with a mandatory team skill; the mandatory team skill takes precedence',
       }))
   })()
   const reports = inspectAll({ cwd, kernelRoot: KERNEL_ROOT })
-  const queueByTool = Object.create(null)
-  const observedByTool = new Map()
-  const lastSeenByTool = Object.create(null)
-  const agentObservedByTool = new Map()
-  const agentLastSeenByTool = Object.create(null)
+  const queueByTool: Record<string, number> = Object.create(null)
+  const observedByTool = new Map<string, number>()
+  const lastSeenByTool: Record<string, string> = Object.create(null)
+  const agentObservedByTool = new Map<string, number>()
+  const agentLastSeenByTool: Record<string, string> = Object.create(null)
   // `gc` prunes the queue by `QUEUE_RETENTION_DAYS`, so "no records for this
   // adapter" means "none in the retained window" — not "never fired". Without
   // this, pruning turned every live adapter that had gone quiet into a reported
   // defect, and the `problems` total counted it.
   const queueDays = Number(config.QUEUE_RETENTION_DAYS) > 0 ? Number(config.QUEUE_RETENTION_DAYS) : 90
-  let oldestQueuedAt = null
+  let oldestQueuedAt: string | null = null
   // Each queue directory belongs to the scope it sits in. Reading the project
   // queue for both directories counted project records twice and user records
   // never: the exact wrong answer from the one command people use to find out
   // whether the loop is running.
-  const visited = new Set()
+  const visited = new Set<string>()
   for (const scope of ['project', 'user']) {
     const dir = layout(scope, { cwd }).queue
     if (!exists(dir)) continue
@@ -221,11 +271,11 @@ export function cmdDoctor(flags: any, cwd: any) {
     const physical = fs.realpathSync(dir)
     if (visited.has(physical)) continue
     visited.add(physical)
-    for (const file of fs.readdirSync(dir).filter((f: any) => f.endsWith('.jsonl'))) {
+    for (const file of fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl'))) {
       const date = file.replace(/\.jsonl$/, '')
-      let dayRecords: any
+      let dayRecords: QueueRow[]
       try {
-        dayRecords = readQueue(scope, date, { cwd })
+        dayRecords = readQueue(scope, date, { cwd }) as QueueRow[]
       } catch {
         // An unreadable day vouches for nothing; it must not take `doctor` down.
         continue
@@ -253,12 +303,12 @@ export function cmdDoctor(flags: any, cwd: any) {
   }
 
   const kernelOnPath = resolveOnPath('nebis')
-  const rows: any[] = reports.map((r: any) => {
+  const rows: DoctorAdapterRow[] = reports.map((r: AdapterInspection) => {
     const isMcp = r.mechanism === 'mcp'
     const recorded = isMcp ? agentObservedByTool.get(r.id) ?? 0 : observedByTool.get(r.id) ?? 0
     const lastSeen = isMcp ? agentLastSeenByTool[r.id] ?? null : lastSeenByTool[r.id] ?? null
-    let verdict: any
-    let note: any
+    let verdict: string
+    let note: string | undefined
     if (isMcp) {
       if (r.status === 'mcp-config-invalid') verdict = 'mcp-config-invalid'
       else if (recorded > 0) verdict = 'live'
@@ -301,24 +351,24 @@ export function cmdDoctor(flags: any, cwd: any) {
   const activeScope = defaultWriteScope({ cwd })
   const budgetUsage = skillDescriptionUsage(activeScope, cwd, config, {
     sources: skillDescriptionSources(cwd, config, { team }),
-  })
+  }) as SkillDescriptionBudget
   // `doctor` is the command people run when something is wrong, so a torn
   // memory.jsonl must be one of the things it reports — not the thing that stops
   // it. The budget is computed from what parses and says so.
   const mergeConflicts = mergeConflictFiles(cwd)
-  const conflictedFiles = new Set(mergeConflicts.map((item: any) => item.file))
-  const unreadableMemory: any[] = []
+  const conflictedFiles = new Set(mergeConflicts.map((item) => item.file))
+  const unreadableMemory: UnreadableFileDefect[] = []
   // `expiredClaims` is what a lifecycle needs and a status cannot express: the
   // row is still merged, but the rule it states stopped applying. Nothing else
   // notices — the export already leaves it out, so the only symptom is a claim
   // that quietly never reaches the agent.
-  const expiredClaims: any[] = []
-  const scheduledClaims: any[] = []
-  const activeByScope = new Map()
-  const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope: any) => {
+  const expiredClaims: ExpiredClaimDefect[] = []
+  const scheduledClaims: ScheduledClaimDefect[] = []
+  const activeByScope = new Map<string, MemoryRecord[]>()
+  const memoryEntries = ['project', 'user', 'builtin'].flatMap((scope) => {
     const rows = readMemory(scope, {
       cwd,
-      onError: (err: any) => {
+      onError: (err) => {
         // One file, one diagnosis: the conflict group names the cause and the
         // line, so counting the same file as "unreadable" too would report one
         // problem twice and teach the reader to skip both.
@@ -358,7 +408,7 @@ export function cmdDoctor(flags: any, cwd: any) {
   // cannot fire, and a threshold that cannot fire is worse than none.
   const memoryCapRatio = ((MAX_MEMORY_ENTRIES * MAX_CLAIM_CHARS) / 4) / budgetUsage.contextTokens
   const mergedMemory = renderedMemory.length
-  const budget = {
+  const budget: DoctorBudget = {
     ...budgetUsage,
     descBudgetPct,
     descOver: budgetUsage.descPct > descBudgetPct,
@@ -374,19 +424,19 @@ export function cmdDoctor(flags: any, cwd: any) {
   // A corrupt `batch.json` used to take `doctor` down — the command people run
   // when something is wrong. The reflection state is then unknown, not absent;
   // say that instead (a conflict is reported by its own group below).
-  const batchProblems: any[] = []
+  const batchProblems: Array<{ file: string; message: string }> = []
   const batch = readBatch(activeScope, {
     cwd,
-    onError: (err: any) => batchProblems.push({ file: err.file, message: err.message }),
-  })
-  const unreadableBatch = batchProblems.filter((item: any) => !conflictedFiles.has(item.file))
-  const pendingElsewhere = pendingInOtherScopes(activeScope, cwd)
-  const unreadableProposals: any[] = []
-  const brokenConfig = configErrors(cwd).filter((item: any) => !conflictedFiles.has(item.file))
+    onError: (err: { file: string; message: string }) => batchProblems.push({ file: err.file, message: err.message }),
+  }) as BatchRecord | null
+  const unreadableBatch = batchProblems.filter((item) => !conflictedFiles.has(item.file))
+  const pendingElsewhere: OtherScopePendingDefect[] = pendingInOtherScopes(activeScope, cwd)
+  const unreadableProposals: UnreadableFileDefect[] = []
+  const brokenConfig: ConfigErrorDefect[] = configErrors(cwd).filter((item) => !conflictedFiles.has(item.file))
   // Turns the kernel was asked to take and did not. Silent drops made a wedged
   // lock indistinguishable from an idle store.
   const drops = droppedTurns(activeScope, { cwd })
-  const dropsByReason = drops.reduce((acc: any, drop: any) => {
+  const dropsByReason = drops.reduce<Record<string, number>>((acc, drop) => {
     acc[drop.reason] = (acc[drop.reason] ?? 0) + 1
     return acc
   }, {})
@@ -397,15 +447,15 @@ export function cmdDoctor(flags: any, cwd: any) {
   // at the end of the list is a problem.
   const closedBatches = (() => {
     const dir = layout(activeScope, { cwd }).batches
-    const rows: any[] = []
+    const rows: ClosedBatchDefect[] = []
     if (fs.existsSync(dir)) {
-      for (const name of fs.readdirSync(dir).filter((file: any) => file.endsWith('.json'))) {
+      for (const name of fs.readdirSync(dir).filter((file) => file.endsWith('.json'))) {
         try {
-          const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8'))
+          const batch = JSON.parse(fs.readFileSync(path.join(dir, name), 'utf8')) as Record<string, unknown>
           if (batch?.closeReason !== 'done') continue
           rows.push({
             id: batch.id,
-            records: (batch.records ?? []).length,
+            records: ((batch.records ?? []) as unknown[]).length,
             closedAt: batch.closedAt ?? null,
             // `undefined` when the batch closed before `produced` existed: it is
             // neither an empty batch nor a productive one.
@@ -420,11 +470,11 @@ export function cmdDoctor(flags: any, cwd: any) {
     // Retention deletes the batch files, so the verdict `applyGc` wrote into the
     // ledger is the only surviving evidence of what a batch yielded.
     try {
-      for (const entry of readJsonl(path.join(layout(activeScope, { cwd }).ledger))) {
+      for (const entry of readJsonl<LedgerRecordInput>(path.join(layout(activeScope, { cwd }).ledger))) {
         if (entry?.event !== 'batch:pruned' || typeof entry.produced !== 'number') continue
         rows.push({
           id: entry.id ?? null,
-          records: entry.records ?? 0,
+          records: (entry.records ?? 0) as number,
           closedAt: entry.ts ?? null,
           produced: entry.produced,
           source: 'ledger',
@@ -436,32 +486,32 @@ export function cmdDoctor(flags: any, cwd: any) {
     // One row per batch: a store written before verdicts were de-duplicated can
     // hold several for the same id, and a live file plus its ledger row are the
     // same batch seen twice.
-    const byId = new Map()
+    const byId = new Map<unknown, ClosedBatchDefect>()
     for (const row of rows) {
       const key = row.id ?? `${row.source}:${row.closedAt}`
       const existing = byId.get(key)
       // Prefer the live file (it says whether the batch still exists).
       if (!existing || existing.source === 'ledger') byId.set(key, row)
     }
-    return [...byId.values()].sort((a: any, b: any) =>
+    return [...byId.values()].sort((a, b) =>
       String(a.closedAt ?? '').localeCompare(String(b.closedAt ?? '')),
     )
   })()
-  const emptyBatches = closedBatches.filter((batch: any) => batch.produced === 0)
+  const emptyBatches = closedBatches.filter((batch) => batch.produced === 0)
   let emptyStreak = 0
   for (let i = closedBatches.length - 1; i >= 0; i -= 1) {
     if (closedBatches[i].produced !== 0) break
     emptyStreak += 1
   }
-  const badConfigValues = configValueWarnings(cwd)
+  const badConfigValues: ConfigValueDefect[] = configValueWarnings(cwd)
   const badSkills = skillFileIssues(cwd)
   const drift = ignoreDrift(cwd)
-  const gitLeaks = (() => {
+  const gitLeaks: string[] = (() => {
     const root = discoverProjectRoot(cwd, { home: os.homedir() })
     if (!exists(layout('project', { cwd: root }).root)) return []
     return ignoredInGit(root)
   })()
-  const ignoreDriftEntries =
+  const ignoreDriftEntries: IgnoreDriftDefect[] =
     drift.missing.length > 0
       ? [
           {
@@ -475,17 +525,17 @@ export function cmdDoctor(flags: any, cwd: any) {
   for (const bucket of ['pending', 'merged', 'rejected', 'rolled_back']) {
     listProposals(activeScope, bucket, {
       cwd,
-      onError: (err: any) => unreadableProposals.push({ file: err.file, bucket: err.bucket, message: err.message }),
+      onError: (err: StoreError) => { unreadableProposals.push({ file: err.file, bucket: err.bucket, message: err.message }) },
     })
   }
   // A pending proposal whose cited run is gone can only fail at accept, where
   // the message is `replay-run-missing` — which says nothing about the file
   // having been deleted (by an older gc, or by hand). Name it here instead.
   const danglingReplay = listProposals(activeScope, 'pending', { cwd })
-    .map((proposal: any) => {
+    .map((proposal: StoredProposal) => {
       const runId = proposal?.replay?.runId
       if (typeof runId !== 'string' || runId === '') return null
-      let run = null
+      let run: unknown = null
       try {
         run = readReplayRun(activeScope, runId, { cwd })
       } catch {
@@ -493,7 +543,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       }
       return run ? null : { id: proposal.id, runId }
     })
-    .filter(Boolean)
+    .filter((item): item is MissingReplayDefect => Boolean(item))
   // A merged skill change is supposed to be undoable — that is what
   // `proposal rollback` and `audit --rollback` exist for. One whose stored
   // `beforeHash` body is missing, or is itself unrestorable (a body written
@@ -504,14 +554,14 @@ export function cmdDoctor(flags: any, cwd: any) {
   // `skill … is missing` on the attempt; nothing said it beforehand.
   const memoryIds = new Set(
     readMemory(activeScope, { cwd, home: os.homedir(), onError: () => {} })
-      .filter((entry: any) => entry && typeof entry.id === 'string')
-      .map((entry: any) => entry.id),
+      .filter((entry) => entry && typeof entry.id === 'string')
+      .map((entry) => entry.id),
   )
   const vanishedMerges = listProposals(activeScope, 'merged', { cwd })
-    .map((proposal: any) => {
+    .map((proposal: StoredProposal) => {
       if (proposal?.scope === 'skill' && typeof proposal.afterHash === 'string') {
         return readSkill(activeScope, proposal.target, { cwd }) === null
-          ? { id: proposal.id, kind: 'skill', target: proposal.target, expected: proposal.afterHash }
+          ? { id: proposal.id, kind: 'skill' as const, target: proposal.target, expected: proposal.afterHash }
           : null
       }
       // A memory claim has no version history: if the row is gone, nothing in the
@@ -520,61 +570,61 @@ export function cmdDoctor(flags: any, cwd: any) {
       if (proposal?.scope === 'memory' && typeof proposal.memoryId === 'string') {
         return memoryIds.has(proposal.memoryId)
           ? null
-          : { id: proposal.id, kind: 'memory', target: proposal.memoryId, expected: null }
+          : { id: proposal.id, kind: 'memory' as const, target: proposal.memoryId, expected: null }
       }
       return null
     })
-    .filter(Boolean)
+    .filter((item): item is VanishedMergeRow => Boolean(item))
 
   const unrollbackable = listProposals(activeScope, 'merged', { cwd })
-    .filter((proposal: any) => proposal?.scope === 'skill' && typeof proposal.beforeHash === 'string')
-    .map((proposal: any) => {
-      let shown = null
+    .filter((proposal: StoredProposal) => proposal?.scope === 'skill' && typeof proposal.beforeHash === 'string')
+    .map((proposal: StoredProposal) => {
+      let shown: ReturnType<typeof showVersion> | null = null
       try {
-        shown = showVersion(activeScope, proposal.target, proposal.beforeHash, { cwd })
+        shown = showVersion(activeScope, proposal.target, proposal.beforeHash as string, { cwd })
       } catch {
         shown = null
       }
-      if (shown === null) return { id: proposal.id, target: proposal.target, beforeHash: proposal.beforeHash, reason: 'missing' }
+      if (shown === null) return { id: proposal.id, target: proposal.target, beforeHash: proposal.beforeHash as string, reason: 'missing' }
       if (!shown.restorable) {
         return {
           id: proposal.id,
           target: proposal.target,
-          beforeHash: proposal.beforeHash,
+          beforeHash: proposal.beforeHash as string,
           reason: 'unrestorable',
           detail: shown.problems[0] ?? null,
         }
       }
       return null
     })
-    .filter(Boolean)
+    .filter((item): item is UnrollbackableRow => Boolean(item))
   // A pending proposal whose target now exists cannot be accepted: `accept` refuses
   // it as add-over-existing, and the reviewer only finds out at that point. Two
   // agents reflecting on overlapping evidence file these routinely.
-  const blockedPending = listProposals(activeScope, 'pending', { cwd })
-    .filter((proposal: any) => proposal?.scope === 'skill' && proposal.action === 'add')
-    .filter((proposal: any) => readSkill(activeScope, proposal.target, { cwd }) !== null)
-    .map((proposal: any) => ({ id: proposal.id, target: proposal.target }))
+  const blockedPending: BlockedPendingDefect[] = listProposals(activeScope, 'pending', { cwd })
+    .filter((proposal: StoredProposal) => proposal?.scope === 'skill' && proposal.action === 'add')
+    .filter((proposal: StoredProposal) => readSkill(activeScope, proposal.target, { cwd }) !== null)
+    .map((proposal: StoredProposal) => ({ id: proposal.id, target: proposal.target }))
 
-  const pluginMissing = rows.filter((r: any) => r.status === 'plugin-not-installed')
-  const neverTriggered = rows.filter((r: any) => r.verdict === 'configured-never-triggered')
+  const pluginMissing = rows.filter((r) => r.status === 'plugin-not-installed')
+  const neverTriggered = rows.filter((r) => r.verdict === 'configured-never-triggered')
   // An adapter that is wired but not fully verified is the one worth saying out
   // loud: the loop depends on it, and the gap says what has not been proven.
   const inUseUnverified = rows.filter(
-    (r: any) =>
+    (r) =>
       r.verified < 4 &&
       (r.verdict === 'live' || r.verdict === 'configured-never-triggered' || r.verdict === 'configured-mcp-awaiting-use'),
   )
-  const mcpConfigInvalid = rows.flatMap((r: any) =>
+  const mcpConfigInvalid = rows.flatMap((r) =>
     (r.mcp?.entries ?? [])
-      .filter((entry: any) => entry.problem !== null)
-      .map((entry: any) => {
+      .filter((entry) => entry.problem !== null)
+      .map((entry) => {
         const commandMissing = String(entry.problem ?? '').startsWith('command does not exist')
         return {
           id: r.id,
           scope: entry.scope,
           file: entry.path,
-          reason: entry.problem,
+          reason: entry.problem as string,
           ...(commandMissing
             ? {
                 advice:
@@ -586,7 +636,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       }),
   )
 
-  const pendingTransactions: any[] = []
+  const pendingTransactions: PendingTransactionDefect[] = []
   for (const scope of ['project', 'user']) {
     const info = inspectStoreTx(scope, { cwd })
     if (info.state === TX_STATES.ABSENT) continue
@@ -616,7 +666,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       })
     }
   }
-  const incompleteLedgers: any[] = []
+  const incompleteLedgers: IncompleteLedgerDefect[] = []
   for (const scope of ['project', 'user']) {
     const file = layout(scope, { cwd }).ledger
     const info = inspectJsonlTail(file)
@@ -637,8 +687,8 @@ export function cmdDoctor(flags: any, cwd: any) {
         'quarantine archives are retained and never auto-pruned by gc or doctor',
     })
   }
-  const ledgerIntegrity: any[] = []
-  const ledgerReconciliation: any = {}
+  const ledgerIntegrity: LedgerIntegrityDefect[] = []
+  const ledgerReconciliation: Record<string, unknown> = {}
   for (const scope of ['project', 'user']) {
     const file = layout(scope, { cwd }).ledger
     const info = inspectJsonlTail(file)
@@ -649,7 +699,7 @@ export function cmdDoctor(flags: any, cwd: any) {
           scope,
           file,
           errorCode: 'ERR_LEDGER_CHAIN',
-          detail: verified.issues.map((item: any) => `${item.code}@${item.line ?? '?'}: ${item.detail}`).join('; '),
+          detail: verified.issues.map((item) => `${item.code}@${item.line ?? '?'}: ${item.detail}`).join('; '),
           issues: verified.issues,
           advice: 'ledger.jsonl hash chain does not verify; keep the file for audit and investigate before appending new records',
         })
@@ -665,7 +715,7 @@ export function cmdDoctor(flags: any, cwd: any) {
       })
     }
   }
-  const plainDefects = {
+  const plainDefects: DoctorDefects = {
     incompleteLedgers,
     ledgerIntegrity,
     // Not on PATH means every wired hook fails silently: the loop records
@@ -674,8 +724,8 @@ export function cmdDoctor(flags: any, cwd: any) {
     kernelNotOnPath: kernelOnPath
       ? []
       : [{ path: null, warning: KERNEL_PATH_WARNING, advice: KERNEL_PATH_ADVICE }],
-    pluginNotInstalled: pluginMissing.map((r: any) => r.id),
-    configuredNeverTriggered: neverTriggered.map((r: any) => r.id),
+    pluginNotInstalled: pluginMissing.map((r) => r.id),
+    configuredNeverTriggered: neverTriggered.map((r) => r.id),
     mcpConfigInvalid,
     pendingInOtherScopes: pendingElsewhere,
     pendingMissingReplay: danglingReplay,
@@ -708,7 +758,7 @@ export function cmdDoctor(flags: any, cwd: any) {
   const zh = chineseText(flags)
   const diagnosticsZh = zh ? collectDiagnostics(rows, plainDefects, { lang: 'zh', kernelOnPath }) : null
   const problemSummary = summarizeProblems(defects)
-  const skillTrust = flags.skills
+  const skillTrust: SkillTrustView | null = flags.skills
     ? (() => {
         const teamReport =
           team.configured && team.root
@@ -723,10 +773,10 @@ export function cmdDoctor(flags: any, cwd: any) {
                       sourceProblems: [],
                     }
                   : {}),
-              } as any)
+              } as Parameters<typeof diagnoseTeamSkills>[0])
             : null
         const local = diagnoseLocalSkills({ cwd, home: os.homedir() })
-        const ok = (teamReport ? teamReport.ok : true) && local.every((report: any) => report.ok)
+        const ok = (teamReport ? teamReport.ok : true) && local.every((report) => report.ok)
         return {
           schema: 1,
           ok,
@@ -748,7 +798,7 @@ export function cmdDoctor(flags: any, cwd: any) {
         guide: `${RECOVERY_GUIDE}#doctor-diagnostics`,
       }
     : (() => {
-        const entry = diagnostics.find((item: any) => item.key === 'kernelNotOnPath')
+        const entry = diagnostics.find((item) => item.key === 'kernelNotOnPath')!
         return {
           code: entry.code,
           severity: entry.severity,
@@ -761,7 +811,7 @@ export function cmdDoctor(flags: any, cwd: any) {
         }
       })()
   const asText = zh
-    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics: diagnosticsZh })
+    ? doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics: diagnosticsZh! })
     : doctorTextEn({
         kernelOnPath,
         rows,
@@ -804,14 +854,14 @@ export function cmdDoctor(flags: any, cwd: any) {
       defects,
       ledgerReconciliation,
       staleExports: (() => {
-        const revokedNames = (team?.revoked ?? []).map((r: any) => r.name)
+        const revokedNames = (team?.revoked ?? []).map((r) => r.name)
         const snapshotsRoot = path.join(layout('project', { cwd }).root, 'exports', 'snapshots')
-        const revokedLinks: any[] = []
+        const revokedLinks: Array<Record<string, unknown>> = []
         if (revokedNames.length > 0 && team?.usable) {
-          for (const target of selectTargets({ all: true, cwd } as any) ?? []) {
+          for (const target of selectTargets({ all: true }) ?? []) {
             const root = targetRoot(target, { scope: 'project', cwd })
             for (const hit of findRevokedTeamLinks(team.roots ?? (team.root ? [team.root] : []), snapshotsRoot, revokedNames, root)) {
-              revokedLinks.push({ target: target.id, ...hit })
+              revokedLinks.push(Object.assign({ target: target.id }, hit))
             }
           }
         }
@@ -837,9 +887,9 @@ export function cmdDoctor(flags: any, cwd: any) {
         id: team.manifest?.id ?? null,
         name: team.manifest?.name ?? null,
         version: team.manifest?.version ?? null,
-        policyHash: config.__teamState?.policyHash ?? null,
-        replayPolicyHash: config.__teamState?.replayPolicyHash ?? null,
-        skills: team.skills.map((skill: any) => skill.name),
+        policyHash: teamState?.policyHash ?? null,
+        replayPolicyHash: teamState?.replayPolicyHash ?? null,
+        skills: team.skills.map((skill) => skill.name),
         revoked: team.revoked ?? [],
         deprecated: team.deprecated ?? [],
         problems: team.problems,

@@ -1,7 +1,9 @@
 /**
  * HTML modal fragments for the offline asset library page.
  */
-export function renderAssetsModals(t: any) {
+export type AssetsTranslate = (zh: string, en: string) => string
+
+export function renderAssetsModals(t: AssetsTranslate) {
   return `<div id="modal-manual" class="modal-backdrop" role="dialog" aria-modal="true">
   <div class="modal">
     <div class="modal-head">
