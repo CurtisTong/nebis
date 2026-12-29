@@ -13,7 +13,7 @@
    # 若直接从本仓库源码运行：node packages/cli/ui/server.mjs --port 4173 --locale zh
    ```
    浏览器打开本机地址后，点「+ 手动记一条」或「收进资产库」会直接写入 `.nebis/proposals/pending/`（不会自动改写已生效的记忆/技能）。
-3. **接入任意支持 MCP 的宿主（Claude Code / Cursor / WorkBuddy 等）**
+3. **接入任意支持 MCP 的宿主（Claude Code / WorkBuddy 等）**
    WorkBuddy 请先运行 `nebis mcp --examples --host workbuddy` 生成配置（使用当前 Node 与 CLI 的绝对路径并带 `--scope user --host workbuddy`，避免桌面端 GUI PATH 找不到 `nebis`），再粘贴到「插件 → MCP 服务器 → 配置 MCP」。其他宿主用 `nebis mcp --examples` 生成配置。直接填裸 `"command": "nebis"` 可能在 GUI 进程里找不到命令。示例：
    ```json
    {

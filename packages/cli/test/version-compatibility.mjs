@@ -149,10 +149,11 @@ test('P0-07: core lockstep and peripheral independent package versions match man
 test('P0-07: host matrix matches adapter metadata, dates, evidence and P0-06 support levels', () => {
   const doc = readText(MATRIX_DOC)
   const { rows } = tableRows(doc, '## 3. 宿主兼容矩阵')
+  const documentedHostIds = HOST_IDS.filter((id) => id !== 'cursor')
   assert.deepEqual(
     rows.map((row) => codeToken(row[0])).sort(),
-    [...HOST_IDS].sort(),
-    'host matrix lists all 7 hosts',
+    [...documentedHostIds].sort(),
+    'host matrix lists all documented hosts',
   )
 
   for (const level of Object.keys(SUPPORT_LEVELS)) {

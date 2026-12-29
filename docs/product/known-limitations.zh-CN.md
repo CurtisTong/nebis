@@ -40,7 +40,6 @@
 | ZCode | 已验证辅助 | `T0*` | 历史证据 `0.18.0` / 桌面端 `4.2.0`（2026-12-21）；P0-06/P0-07 未复跑。 |
 | DeepSeek Harness | 已验证辅助 | `T1` | `0.4.0-rc.1`（2026-12-29，桌面端实测 `@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`、`autoRecall: true` 注入 3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测）；保持已验证辅助定位，不作为正式承诺。 |
 | WorkBuddy 桌面端 | 已验证辅助 | `T1` | 历史证据 `5.13.2`（2026-12-21）；MCP-only，无公开 hooks，模型主动 `capture` 记为 `source: "agent"`；P0-06/P0-07 未复跑。 |
-| Cursor | 预览（仅配置生成） | — | 未验证；仅依据厂商文档生成配置结构，本地无 Cursor 运行证据，不展示 `T0` 或正式承诺。 |
 
 - **能力层级不是支持承诺**：`T0` / `T0*` / `T1` 只描述宿主可用的钩子/插件/MCP 机制；`preview` 与 `unverified` 宿主不展示能力层级。当前没有宿主标记为 `unverified`，但通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在正式支持范围内。
 - **夹具测试不是真实宿主 E2E**：`packages/cli/test/e2e-hosts.mjs`、`e2e-host-consistency.mjs`、`adapter-contracts.mjs`、`plugins.mjs`、`cross-agent-reuse.mjs` 以及可选 `zcode-desktop.mjs` 使用模拟载荷或回环桩，只守卫内核契约，不能作为真实宿主 E2E 证据；真实宿主验证脚本为 `node scripts/verify-host-e2e.mjs <host> --json` 与 `node scripts/verify-cross-agent-reuse.mjs all --json`（均可选、需要宿主可执行文件；缺宿主时跨宿主脚本标记 `skipped` 而非通过）。

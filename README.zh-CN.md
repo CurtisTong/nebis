@@ -6,7 +6,7 @@
 
 [English](README.md) | **简体中文**
 
-nebis 是一个本地、可审计的 **Agent Skills / Rules 供应链与采纳闸门**。它核验进入工作流的技能发布与变更是否带有离线可查的证据：由策略信任的 Ed25519 发布签名与重算后的清单摘要、管理员托管目录下的策略准入，以及变更提案的行为证据；每一次采纳、拒绝与分发都写入只追加的审计轨迹。它位于 Claude Code、Codex、Cursor、ZCode、opencode 等编码智能体之上而不替代它们，并保留从失败与用户纠正出发、经复盘与提案形成可审阅规则/SOP/技能的闭环；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
+nebis 是一个本地、可审计的 **Agent Skills / Rules 供应链与采纳闸门**。它核验进入工作流的技能发布与变更是否带有离线可查的证据：由策略信任的 Ed25519 发布签名与重算后的清单摘要、管理员托管目录下的策略准入，以及变更提案的行为证据；每一次采纳、拒绝与分发都写入只追加的审计轨迹。它位于 Claude Code、Codex、ZCode、opencode 等编码智能体之上而不替代它们，并保留从失败与用户纠正出发、经复盘与提案形成可审阅规则/SOP/技能的闭环；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
 
 ## 问题定位、适合谁与价值
 
@@ -32,7 +32,7 @@ npx @nebis/nebis demo --locale zh
 2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、整包 `packageDigest` 覆盖（`skills/<name>/` 下全部普通文件，拒绝符号链接；可用 `policy.skills.requirePackageDigest` 要求必填）、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）；每份信任报告还携带统一 `admissionResult` 契约（`decision`、`artifactDigest`、`policyDigest`、`checks`、`timestamp`）。`nebis export --pack` 用实际归档字节复核整包摘要，`ledger.jsonl` 记录带 `seq`、`eventId`、`prevHash`、`hash` 哈希链并对旧账本写入一次锚点；`nebis doctor` 与 `nebis report --skill-admissions --json|--write` 在链校验失败时 fail closed，并生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
 3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
 4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。`status --json` 以只读 `lifecycle.stages` 与 `nextActions` 展示 Capture → Reflect → Propose → Verify → Review → Recall 阶段状态与下一步；`today` 在存在待处理复盘批次或可学习记录时给出 `reflect` 动作；`propose`/`proposal list`/`proposal show` 输出 SPEC-19 `knowledgeState`（生命周期投影 + 正交 L1/L2/L3 验证等级；L3 仅在记录的基线/对照评估成立时出现），`knowledge --json` 的版本验证等级从已合入提案推导。以上是维护者隔离测试覆盖的生命周期视图，不证明内容正确、运行时安全或 L3 效果。
-5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、Cursor、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
+5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -98,9 +98,7 @@ nebis init
 | ZCode | `nebis setup --tool zcode --write`（已验证辅助） | 项目（Project） |
 | DeepSeek Harness | 先 `nebis init`，再按 [@nebis/dsh](packages/dsh/README.zh-CN.md) 配置插件（已验证辅助） | 取决于插件配置 |
 | WorkBuddy 桌面端 | 先 `nebis mcp --examples --host workbuddy`，再 `nebis adapters --apply --tool workbuddy [--write]`；用 `nebis export --pack workbuddy --write` 生成技能上传包（已验证辅助） | 用户（`~/.nebis`） |
-| Cursor | 先 `nebis init`，再 `nebis adapters --apply --tool cursor --scope project --write` —— 预览（仅配置生成，本地未实测宿主） | 项目（Project） |
-
-首批稳定试点宿主为 **Claude Code、Codex CLI 与 opencode**（正式承诺）。支持等级与能力层级分开展示；[Cursor](docs/testing/product-validation.zh-CN.md) 标记为**预览（仅配置生成）**，不再以 T0 或正式承诺形式展示。详见[宿主支持等级](#宿主支持等级)与[真实宿主验证记录](docs/testing/product-validation.zh-CN.md)。
+首批稳定试点宿主为 **Claude Code、Codex CLI 与 opencode**（正式承诺）。支持等级与能力层级分开展示。详见[宿主支持等级](#宿主支持等级)与[真实宿主验证记录](docs/testing/product-validation.zh-CN.md)。
 
 写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`T1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
@@ -262,7 +260,6 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 | ZCode | 已验证辅助 | **T0\*** | 仅按轮次触发钩子；无 `SessionEnd` |
 | DeepSeek Harness | 已验证辅助 | **T1** | 无 hooks 文件；通过 Cordis 插件监听 `session/event`（`turn/end`） |
 | WorkBuddy 桌面端 | 已验证辅助 | **T1** | MCP-only（`recall` / `capture` / `list_assets`）；无公开 hooks，模型主动 `capture` 记为 `source: "agent"` |
-| Cursor | **预览（仅配置生成）** | — | 配置结构仅依据厂商文档生成；hooks 默认失败放行，本地无 Cursor 实机运行 |
 
 ### 实际验证状态
 
@@ -272,7 +269,6 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 |---|:--:|:--:|:--:|:--:|---|
 | Claude Code | ✓ | ✓ | ✓ | ✓ | 2.1.358（2026-12-27）—— 真实 `claude -p` + 回环模型桩；召回注入 + SessionEnd 记录 |
 | Codex CLI | ✓ | ✓ | ✓ | ✓ | 0.179.0（2026-12-27）—— `/hooks` 授信后的 `codex exec` + 回环桩；召回 + 原生钩子记录 |
-| Cursor | · | · | · | · | 本地无安装包；依据厂商文档编写（仅配置生成预览） |
 | ZCode | ✓ | ✓ | · | · | 0.18.0（2026-12-21）—— `zcode -p` Stop 载荷；4.2.0 桌面端回环测试（历史辅助证据） |
 | opencode | ✓ | ✓ | ✓ | ✓ | 2.6.4（2026-12-27）—— `opencode run` 无头模式 + 回环桩；插件端到端写入记录 |
 | DeepSeek Harness | ✓ | ✓ | ✓ | ✓ | 0.4.0-rc.1（2026-12-29）—— Cordis 插件（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`）实测 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集（已验证辅助） |
@@ -503,7 +499,6 @@ nebis remote provider doctor
 - **跨 Agent 知识复用（P1-04）**：运行 `node scripts/verify-cross-agent-reuse.mjs all --json`（或单个宿主 id），把同一本地 store 迁移/导出到三个真实宿主项目，校验同版本召回、过期诱饵排除与跨项目隔离。缺少宿主二进制时如实标记 `skipped`（绝不伪造通过）；离线夹具在 `npm test` 中运行。证据见 [docs/testing/cross-agent-reuse-validation.zh-CN.md](docs/testing/cross-agent-reuse-validation.zh-CN.md)；opencode 2.x 不支持自动召回注入，按手动 CLI 召回记录。
 - **Codex CLI**：`nebis adapters --apply --write --tool codex` 写入 `~/.codex/hooks.json`，需在交互界面运行 `/hooks` 手动信任（命令行无法代为授信）。
 - **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已在 macOS 下完成测试覆盖，尚未在 Windows 实机运行。
-- **Cursor**：配置结构仅依据厂商文档编写，本地无实机安装包对照（`Cursor: nothing to diff against`，`schema documented, not run here`）；定位为**预览（仅配置生成）**，不是 T0 或正式承诺。
 - **DeepSeek Harness**：已在 DSH 0.4.0-rc.1 桌面端 profile（`@nebis/dsh@0.6.5`、`@nebis/cli@0.6.8`、启用 `autoRecall: true`）完成实测（`2026-12-29`）：`agent/pre-step` 命中并注入 3 条活跃用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`nebis doctor --json` 返回 `verdict=live` 且 `ledgerReconciliation` 通过（已验证辅助）。
 - **ZCode**：可选的桌面真机测试（不计入 `npm test`；`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2、复发证据、健康度与卸载流程；已验证辅助（历史证据，P0-06 未复跑）。
 - **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。已验证辅助（历史证据，P0-06 未复跑）。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。

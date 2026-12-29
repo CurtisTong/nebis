@@ -304,10 +304,9 @@ test('P0-09: known-limitations, product-validation, version matrix, READMEs and 
     'README.zh-CN.md': readmeZh,
   }
 
-  // Four support levels and Cursor preview must be consistent everywhere.
+  // Support levels and boundaries must be consistent everywhere; Cursor is kept
+  // internal in code and omitted from external host-support descriptions.
   for (const [name, text] of Object.entries(texts)) {
-    assert.match(text, /Cursor/, `${name} names Cursor`)
-    assert.match(text, /预览（仅配置生成）|Preview \(config only\)|preview \(config only\)/, `${name} marks Cursor as preview`)
     assert.doesNotMatch(text, /\|\s*Cursor\s*\|\s*\*{0,2}T0\*{0,2}\s*\|/, `${name} must not present Cursor as T0`)
     assert.match(text, /未验证|Unverified/, `${name} keeps the unverified level visible`)
     assert.ok(text.includes('>=20'), `${name} states Node >=20`)

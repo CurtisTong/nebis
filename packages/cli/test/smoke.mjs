@@ -4819,12 +4819,8 @@ check('the verification section matches what the adapters claim', () => {
   for (const id of ['cursor']) {
     if (!byId[id]) throw new Error(`${id} is not listed`)
   }
-  // `cursor` is documented-but-not-run here, and the section has to say so.
-  if (!/Cursor: nothing to diff against/.test(section) || !/DeepSeek Harness: a real turn/.test(section)) {
-    throw new Error('the unrun adapters are not named in the verification section')
-  }
-  if (!/schema documented,\n?\s*not run here|schema documented, not run here/.test(section)) {
-    throw new Error('the section does not use the same label as the tier table')
+  if (!/DeepSeek Harness: a real turn/.test(section)) {
+    throw new Error('the verified auxiliary adapters are not named in the verification section')
   }
   // Codex: trust is a GUI action and the plan says so.
   const codex = JSON.parse(

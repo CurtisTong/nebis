@@ -44,7 +44,6 @@
 | ZCode (`zcode`) | `verified-auxiliary` 已验证辅助 | `T0*` | `0.18.0` | `2026-12-21` | 历史辅助证据：`zcode -p` Stop 载荷；4.2.0 桌面端回环测试；P0-06 未复跑。 |
 | DeepSeek Harness (`deepseek-harness`) | `verified-auxiliary` 已验证辅助 | `T1` | `0.4.0-rc.1` | `2026-12-29` | 桌面端实测（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`、`autoRecall: true`）：`agent/pre-step` 注入 3 条记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入实时轮次观测，`doctor` `ledgerReconciliation` 通过。 |
 | WorkBuddy 桌面端 (`workbuddy`) | `verified-auxiliary` 已验证辅助 | `T1` | `5.13.2` | `2026-12-21` | 历史辅助证据：MCP 配置被接受、3/3 工具启用、真实 capture 与导出上架；P0-06 未复跑。 |
-| Cursor (`cursor`) | `preview` 预览（仅配置生成） | — | 未验证 | — | 未实测：仅按厂商文档生成配置；本地无 Cursor 宿主运行证据。 |
 
 **四级支持等级定义**（`SUPPORT_LEVELS`）：
 
@@ -73,7 +72,6 @@
 3. **技能包无版本绑定**：`@nebis/skill` 通过 Agent Skills 仓库分发，与特定 CLI 版本没有依赖约束；使用前应先确认 `nebis --version` 与文档一致。
 4. **宿主版本证据仅覆盖已验证版本**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 的正式承诺基于 2026-12-27 的隔离验证；更高或更低版本未验证，不得外推。Codex 新命令需在 `/hooks` 重新授信。
 5. **已验证辅助宿主状态区分**：ZCode、WorkBuddy 仍保持 2026-12-21 历史证据（未在 P0-06 复跑）；DeepSeek Harness 已于 2026-12-29 在 `0.4.0-rc.1` 桌面端复核 `autoRecall` 注入与 `turn/end` 采集，仍保持 `verified-auxiliary` 不自动升级为正式承诺。
-6. **Cursor 仅为配置生成预览**：无本地 Cursor 运行证据，支持等级为 `preview`，不展示能力层级承诺；不得称为已验证或正式支持。
 7. **opencode 版本差异**：2.x 仅记录轮次，不支持自动召回注入；1.x 的 `server()` 与召回路径保留代码但未重测。
 8. **Node 与模型边界**：Node `<20` 不支持；宿主验证使用本地回环模型桩，不代表真实模型推理质量、真实供应商网络或账号行为，仓库 CI 的离线红线与零运行时依赖不变。
 9. **额外第三方适配器**：通过 `NEBIS_ADAPTERS` / `NEBIS_ADAPTER_PATHS` 发现的第三方清单不在本矩阵正式支持范围内，即使声明 `supportLevel` 也需自行验证。

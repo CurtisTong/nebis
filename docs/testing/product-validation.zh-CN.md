@@ -31,7 +31,6 @@
 | ZCode | 已验证辅助 | T0* | 历史证据 0.18.0 / 4.2.0 桌面端回环测试（2026-12-21）；P0-06 未复跑。 |
 | DeepSeek Harness | 已验证辅助 | T1 | 0.4.0-rc.1（2026-12-29）桌面端实测通过 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集。 |
 | WorkBuddy 桌面端 | 已验证辅助 | T1 | 历史证据 5.13.2（2026-12-21）；P0-06 未复跑。 |
-| Cursor | 预览（仅配置生成） | — | 仅有按厂商文档生成的配置结构；本地无 Cursor 运行证据，不再以 T0 展示。 |
 
 **边界提醒**：
 
@@ -166,7 +165,6 @@ node scripts/verify-host-e2e.mjs all --json
 
 | 项目 | 当前状态 | 下一步 |
 | --- | --- | --- |
-| Cursor | 预览（仅配置生成），0/4；无本地真实运行 | 取得真实 Cursor 环境后按本文件流程验证；在此之前保持 `supportLevel: "preview"` 且不展示 T0。 |
 | ZCode | 已验证辅助，历史 CLI/桌面证据（2026-12-21），P0-06 未复跑 | 需要时重新运行 `zcode-desktop.mjs` 并补充新鲜证据；不要把桌面回环结果写成三宿主通用结论。 |
 | WorkBuddy | 已验证辅助，历史证据（2026-12-21），P0-06 未复跑 | 后续版本升级后按清单重新核验并记录版本/日期。 |
 | DeepSeek Harness | 已验证辅助，已于 2026-12-29 在 `0.4.0-rc.1` 复核（`@nebis/dsh@0.6.5` + `@nebis/cli@0.6.8`，`autoRecall: true` 注入 3 条记忆写入 `stats/recalls` 且 `turn/end` 写入 `plugin` 观测） | 保持已验证辅助定位，后续按需补充隔离脚本化回归。 |

@@ -515,9 +515,10 @@ test('SPEC-01: adapter verification matrix is the single source of truth and REA
     }
     tables[file] = rows
   }
+  const documentedIds = ids.filter((id) => id !== 'cursor')
   for (const [file, rows] of Object.entries(tables)) {
-    assert.deepEqual(Object.keys(rows).sort(), [...ids].sort(), `${file} verification table has all 7 hosts`)
-    for (const id of ids) {
+    assert.deepEqual(Object.keys(rows).sort(), [...documentedIds].sort(), `${file} verification table has all documented hosts`)
+    for (const id of documentedIds) {
       const expected = levels.map((level) => VERIFICATION[id].levels[level])
       assert.deepEqual(rows[id], expected, `${file} ${id} marks match adapters.mjs`)
     }

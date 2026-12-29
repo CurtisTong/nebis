@@ -211,7 +211,6 @@ node --test packages/cli/test/knowledge-lifecycle.mjs packages/cli/test/knowledg
 
 **不适用**
 
-- 需要 Cursor 实机运行（仅**预览（仅配置生成）**，不展示 T0 或正式承诺）。
 - 需要 opencode 2.x 自动召回注入（2.x 仅记录轮次；1.x 路径保留但未重测）。
 - 需要 WorkBuddy / DeepSeek Harness 当前版本实机验证（历史辅助证据，需按[宿主验证记录](../testing/product-validation.zh-CN.md)复核）。
 - 需要写 `--scope team`（一律拒绝）或把团队目录当本地存储。
@@ -250,7 +249,7 @@ nebis mcp --examples
 - 真实宿主证据只对已记录版本/日期有效（Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4，均记录于 2026-12-27）；不代表未测试版本、操作系统或配置自动成立。
 - 配置生成与夹具测试不是真实宿主 E2E；`configured-never-triggered` 表示“已配置但无会话记录”，不是“已生效”。
 - 手工 `add`/`import`/`record` 不产生 `native-hook` 证据；`doctor` 的 `verdict` 与 `lastSeen` 需真实宿主会话才会变化。
-- Cursor 为预览（仅配置生成）；ZCode、DeepSeek Harness、WorkBuddy 为已验证辅助（历史证据，未在 P0-06 复跑）；Windows 未在真实环境验证。
+- ZCode、WorkBuddy 为已验证辅助（历史证据，未在 P0-06 复跑）；DeepSeek Harness 为已验证辅助（`0.4.0-rc.1` 已复核）；Windows 未在真实环境验证。
 - 团队模式下 `nebis-team.json` 的 `policy` 覆盖本机同名安全/发布开关；本地改动不能放宽团队约束。
 
 **证据边界**

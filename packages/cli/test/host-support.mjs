@@ -137,7 +137,6 @@ test('P0-06: README, validation doc and docs index stay in sync with the support
   for (const [name, text] of [['README.md', readmeEn], ['README.zh-CN.md', readmeZh]]) {
     assert.match(text, /docs\/testing\/product-validation\.zh-CN\.md/, `${name} links the validation record`)
     assert.match(text, /scripts\/verify-host-e2e\.mjs/, `${name} names the real-host verification script`)
-    assert.match(text, /Cursor[^\n]*Preview \(config only\)|Cursor[^\n]*预览（仅配置生成）/, `${name} marks Cursor as preview`)
     assert.doesNotMatch(text, /\|\s*Cursor\s*\|\s*\*\*T0\*\*/, `${name} must not present Cursor as T0`)
   }
   assert.match(readmeEn, /Official commitment/)
