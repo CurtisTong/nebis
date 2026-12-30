@@ -555,6 +555,8 @@ export function verifyRestoredStoreConsistency({ root }: { root: string }) {
 
   const mergedProposals = readProposalBucket('merged')
   const rolledBackProposals = readProposalBucket('rolled_back')
+  const rejectedProposals = readProposalBucket('rejected')
+  const pendingProposals = readProposalBucket('pending')
   const skillsDir = path.join(root, 'skills')
   const skills = exists(skillsDir)
     ? fs.readdirSync(skillsDir, { withFileTypes: true })
@@ -587,6 +589,8 @@ export function verifyRestoredStoreConsistency({ root }: { root: string }) {
     ledgerFile,
     mergedProposals,
     rolledBackProposals,
+    rejectedProposals,
+    pendingProposals,
     memoryEntries,
     skills,
   })

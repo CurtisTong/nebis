@@ -149,14 +149,14 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 
 ---
 
-## 4. 命令面终态（45 个叶子命令 · 12 核心 + 3 分组）
+## 4. 命令面终态（46 个叶子命令 · 12 核心 + 3 分组）
 
 - **12 个核心命令（`nebis --help`）**：`add`、`today`、`recall`、`status`、`ui`、`import`、`reflect`、`proposal`、`export`、`setup`、`mcp`、`demo`。
 - **3 个命令分组**：
   - `asset`（14）：`skills`、`knowledge`、`propose`、`proposal`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence`
   - `remote`（5）：`provider`、`publish`、`pull`、`promote`、`team`
-  - `ops`（15）：`init`、`adapters`、`doctor`、`gc`、`backup`、`restore`、`audit`、`schedule`、`trace`、`explain`、`report`、`usage`、`hook`、`record`、`reflect-submit`
-- **分组限定子命令**：`backup`、`restore` 仅通过 `nebis ops backup` / `nebis ops restore` 调用，不新增顶层命令，也不进入顶层命令分发 `switch`；用于本地存储备份/恢复，默认先预览、`--write` 确认，拒绝覆盖既有备份，不备份锁/临时文件；默认 Safe 模式保留备份中不存在的新文件，`--exact --write` 将额外文件移入可逆的 `.restore-quarantine/<stamp>/` 并校验恢复后一致性。
+  - `ops`（16）：`init`、`adapters`、`doctor`、`gc`、`backup`、`restore`、`ledger`、`audit`、`schedule`、`trace`、`explain`、`report`、`usage`、`hook`、`record`、`reflect-submit`
+- **分组限定子命令**：`backup`、`restore` 与 `ledger` 仅通过 `nebis ops backup`、`nebis ops restore`、`nebis ops ledger checkpoint create|sign|verify` 调用，不新增顶层命令，也不进入顶层命令分发 `switch`；`backup`/`restore` 用于本地存储备份/恢复，默认先预览、`--write` 确认，拒绝覆盖既有备份，不备份锁/临时文件；默认 Safe 模式保留备份中不存在的新文件，`--exact --write` 将额外文件移入可逆的 `.restore-quarantine/<stamp>/` 并校验恢复后一致性；`ledger` 用于本地账本外部 Ed25519 Checkpoint 的生成、签名与验签（要求 `--out` 位于所有 store 之外，私钥不入库）。
 - **独立 UI 启动命令**：`nebis-ui`（指向 `packages/cli/ui/server.mjs`）。
 - **已移除**：`eval` 分组、18 个原 `eval` 命令、`reflection-usage`、`@nebis/ledger`。
 
@@ -181,3 +181,4 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 - **2026-12-24 Team CI Amendment（SPEC-08）**：在既有 `remote` 分组下新增 `team`（`policy-hash` / `validate`）作为通用团队仓库 CI 校验入口，`remote` 分组由 4 项增至 5 项（总叶子命令 43 个），默认 12 核心命令与 3 分组结构不变。
 - **2026-12-26 RFC-0003 Amendment**：P0 产品定位由 **AI Coding 知识资产治理层** 调整为 **Agent Skills / Rules 的离线供应链与采纳闸门**（详见 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)）；知识治理复盘闭环保留为采纳工作流，D1–D4、V1、命令面与离线红线不变。
 - **2026-12-27 Backup/Restore Amendment（P0-04，2026-12-28 补充 Exact 模式）**：在既有 `ops` 分组下新增 `backup` 与 `restore` 两个分组限定子命令（不新增顶层命令，不改默认 12 核心命令与 3 分组结构），为本地 `${project}/.nebis` 与 `~/.nebis` 提供先预览、`--write` 确认的离线备份/恢复；`ops` 由 13 项增至 15 项，总叶子命令 45 个。备份排除锁文件、事务活动日志与临时文件；恢复前校验 SHA-256 清单，默认 Safe 模式不删除备份中不存在的新文件，`--exact --write` 模式将额外文件移入可逆的 `.restore-quarantine/<stamp>/` 隔离目录并执行恢复后一致性校验。
+- **2026-12-29 Ledger Checkpoint Amendment（SPEC-21）**：在既有 `ops` 分组下新增分组限定子命令 `ledger`（`nebis ops ledger checkpoint create|sign|verify`），不新增顶层命令，不改默认 12 核心命令与 3 分组结构；`ops` 由 15 项增至 16 项，总叶子命令 46 个。用于将本地账本哈希链锚定到 store 之外的 Ed25519 外部 Checkpoint，使整链重写或截断可被独立检测（私钥仅在签名时读取，不写入 store）。

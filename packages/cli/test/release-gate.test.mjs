@@ -388,6 +388,9 @@ test('RELEASE-003: workflow target CLI passes env data safely and writes only va
     INPUT_ALLOW_UNTAGGED_PUBLISH: 'false',
     GITHUB_OUTPUT: output,
   }
+  for (const key of ['DSH_PROFILE_DIR', 'NEBIS_TEAM_DIR', 'NEBIS_REMOTE_DIR']) {
+    delete baseEnv[key]
+  }
   const inject = spawnSync(process.execPath, [script, 'target'], {
     cwd: repoRoot,
     env: { ...baseEnv, REQUESTED_PACKAGES: '$(id)' },

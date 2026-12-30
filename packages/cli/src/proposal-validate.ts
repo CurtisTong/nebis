@@ -24,7 +24,8 @@ import { findRelatedAssets } from './recall.js'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.js'
 import { discoverProjectRoot, findProjectRoot } from './scope.js'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.js'
-import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, readReplayLedgerRuns, readReplayTaskStatus, retireMemory, writeProposal, writeSkill } from './store.js'
+import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, layout, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, readReplayLedgerRuns, readReplayTaskStatus, retireMemory, writeProposal, writeSkill } from './store.js'
+import { verifyLedgerIntegrity } from './ledger.js'
 import { refusalOf } from './refusal.js'
 import { exists, oneLine, sha256, today } from './util.js'
 import { die, out, resolveContext } from './cli-core.js'
@@ -848,6 +849,8 @@ export function hydrateReplay(
   let integrityReason: string | null = null
   if (recordedRunDigest) {
     const computed = replayRunDigest(run)
+    const ledgerFile = layout(scope, { cwd }).ledger
+    const ledgerIntegrity = exists(ledgerFile) ? verifyLedgerIntegrity(ledgerFile) : null
     if (computed !== recordedRunDigest) {
       integrity = 'bad'
       integrityReason = 'run-digest-mismatch'
@@ -872,6 +875,9 @@ export function hydrateReplay(
         if (mismatch) {
           integrity = 'bad'
           integrityReason = mismatch
+        } else if (ledgerIntegrity && !ledgerIntegrity.ok) {
+          integrity = 'bad'
+          integrityReason = 'ledger-chain-damaged'
         }
       }
     }

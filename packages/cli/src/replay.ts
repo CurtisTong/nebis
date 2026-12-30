@@ -619,6 +619,10 @@ export function runReplay(
         legacy: rawContractBefore.legacyEvaluator === true,
         requiredAssertions: rawContractBefore.requiredAssertions ?? [],
         evaluatorDigest: rawContractBefore.evaluatorDigest ?? null,
+        evaluatorPath:
+          typeof rawContractBefore.evaluatorPath === 'string' && rawContractBefore.evaluatorPath.trim() !== ''
+            ? rawContractBefore.evaluatorPath.trim()
+            : null,
         hasEvaluatorPath:
           typeof rawContractBefore.evaluatorPath === 'string' && rawContractBefore.evaluatorPath.trim() !== '',
       }
@@ -631,6 +635,7 @@ export function runReplay(
         legacy: true,
         requiredAssertions: [],
         evaluatorDigest: null,
+        evaluatorPath: null,
         hasEvaluatorPath: false,
       }
   const receiptExpected = Boolean(
@@ -769,8 +774,23 @@ export function runReplay(
           side,
         }
         const check = checkEvaluatorReceipt(parsed, expected)
-        receiptOk = check.ok
-        evaluatorReason = check.reason
+        const evaluatorReferenced =
+          !contractFlags.evaluatorPath ||
+          (() => {
+            const norm = contractFlags.evaluatorPath.replace(/\\/g, '/').replace(/^\.\//, '')
+            const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+            const winEscaped = norm.replace(/\//g, '\\\\').replace(/[.*+?^${}()|[\]]/g, '\\$&')
+            const posixRe = new RegExp(`(?:^|[\\s"'=;|&(])(?:\\.\\/)?${escaped}(?=$|[\\s"'=;|&)])`)
+            const winRe = new RegExp(`(?:^|[\\s"'=;|&(])(?:\\.\\\\)?${winEscaped}(?=$|[\\s"'=;|&)])`)
+            return posixRe.test(cmd) || winRe.test(cmd)
+          })()
+        if (check.ok && !evaluatorReferenced) {
+          receiptOk = false
+          evaluatorReason = 'replay-evaluator-unbound'
+        } else {
+          receiptOk = check.ok
+          evaluatorReason = check.reason
+        }
         if (check.failedRequired.length > 0) failedRequired = check.failedRequired
         if (check.receipt) {
           receipt = {
@@ -784,7 +804,7 @@ export function runReplay(
         const binary =
           task.score.type === 'exit' ||
           (task.score.type === 'semantic' && (task.score?.mode ?? 'binary') === 'binary')
-        if (check.ok && check.receipt) {
+        if (receiptOk && check.receipt) {
           const claimedPass =
             task.score.type === 'exit'
               ? command.exit === (Number.isInteger(task.score.expect) ? task.score.expect : 0)

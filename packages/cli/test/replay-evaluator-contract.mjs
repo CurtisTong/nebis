@@ -265,7 +265,8 @@ test('REPLAY-002: a real checker with assertions + receipt passes; required/min/
   assert.equal(run.verdict, 'improved')
   assert.equal(passesGate(proposal, {}, run).pass, true)
 
-  // evaluatorPath declared but the command never runs it -> unbound.
+  // evaluatorPath declared but the command never runs it (even if it echoes
+  // NEBIS_EVALUATOR_DIGEST into a receipt) -> unbound.
   const notExecuted = task(cwd, {
     id: 'rt-not-executed',
     baseline: { cmd: 'node -e "process.exit(0)"' },
@@ -275,6 +276,17 @@ test('REPLAY-002: a real checker with assertions + receipt passes; required/min/
   const notExecutedRun = runReplay(notExecuted, { cwd, config: {} })
   assert.equal(notExecutedRun.evaluator.reason, 'replay-evaluator-unbound')
   assert.equal(passesGate(proposal, {}, notExecutedRun).reason, 'replay-evaluator-unbound')
+
+  const spoofedEcho = task(cwd, {
+    id: 'rt-spoofed-echo',
+    baseline: { cmd: emit('required 1 1 0 0 0') },
+    candidate: { cmd: emit('required 1 0 1 0 0'), artifact: 'after.md' },
+    contract: VALID_CONTRACT,
+  })
+  const spoofedEchoRun = runReplay(spoofedEcho, { cwd, config: {} })
+  assert.equal(spoofedEchoRun.evaluator.ok, false)
+  assert.equal(spoofedEchoRun.evaluator.reason, 'replay-evaluator-unbound')
+  assert.match(passesGate(proposal, {}, spoofedEchoRun).reason, /replay-evaluator-unbound/)
 
   const plainContract = {
     assertions: [{ id: 'candidate-behavior', description: 'x', required: true }],
@@ -442,7 +454,7 @@ console.log(side === 'candidate' ? 20 : 10)
     min_effect: 1,
     baseline: { cmd: 'node metric-fail.cjs baseline' },
     candidate: { cmd: 'node metric-fail.cjs candidate', artifact: 'after.md' },
-    contract: VALID_CONTRACT,
+    contract: { ...VALID_CONTRACT, evaluatorPath: 'metric-fail.cjs' },
   })
   const run = runReplay(metricTask, { cwd, config: {} })
   assert.equal(run.verdict, 'improved')

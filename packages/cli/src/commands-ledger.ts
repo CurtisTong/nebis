@@ -40,9 +40,29 @@ function requireString(flags: CliFlags, name: string, usage: string): string {
   return value
 }
 
+function resolveRealPath(target: string): string {
+  const abs = path.resolve(target)
+  const missing: string[] = []
+  let cur = abs
+  while (!exists(cur)) {
+    const parent = path.dirname(cur)
+    if (parent === cur) return abs
+    missing.unshift(path.basename(cur))
+    cur = parent
+  }
+  try {
+    const real = fs.realpathSync(cur)
+    return missing.length > 0 ? path.join(real, ...missing) : real
+  } catch {
+    return abs
+  }
+}
+
 function assertOutsideStore(outPath: string, cwd: string): void {
+  const resolvedOut = resolveRealPath(outPath)
   for (const { scope: other, root } of resolutionOrder({ cwd })) {
-    const rel = path.relative(root, outPath)
+    const resolvedRoot = resolveRealPath(root)
+    const rel = path.relative(resolvedRoot, resolvedOut)
     if (rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))) {
       die(
         `--out must be outside every nebis store (project/user/builtin); ${outPath} is inside the ${other} store (${root}). ` +

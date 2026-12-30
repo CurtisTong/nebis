@@ -15,7 +15,7 @@ import { discoverProjectRoot, shouldPromote } from './scope.js'
 import { admittedTeamSkills } from './skill-trust.js'
 import { teamForConfig } from './team.js'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.js'
-import { StoreRecoveryError, acquireStoreLock, appendLedger, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.js'
+import { StoreRecoveryError, acquireStoreLock, appendLedger, appendMemory, assertLedgerWritable, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.js'
 import { nowIso, oneLine, readJsonl } from './util.js'
 import { die, loadConfig, out, resolvedScope } from './cli-core.js'
 import type { SkillVersion, SkillVersionEntry } from './store.js'
@@ -461,6 +461,8 @@ export function cmdPromote(flags: CliFlags, cwd: string) {
         'user',
         () => {
           assertNoPendingStoreTx('user', { cwd, home })
+          assertLedgerWritable('user', { cwd, home })
+          const memoryFile = layout('user', { cwd, home }).memory
           const written = new Set(
             readMemory('user', { cwd, home })
               .filter((entry) => entry && entry.status === 'merged')
@@ -470,6 +472,9 @@ export function cmdPromote(flags: CliFlags, cwd: string) {
             if (promotion.readiness === 'blocked') continue
             if (written.has(promotion.claim)) continue
             written.add(promotion.claim)
+            assertLedgerWritable('user', { cwd, home })
+            const existedBefore = fs.existsSync(memoryFile)
+            const prevSize = existedBefore ? fs.statSync(memoryFile).size : 0
             const entry = appendMemory(
               'user',
               {
@@ -489,14 +494,23 @@ export function cmdPromote(flags: CliFlags, cwd: string) {
             // human action happened. `promote` was the only write path that left
             // nothing in the audit trail, so "when was this promoted, and from
             // where" was only recoverable from a file mtime.
-            appendLedger('user', {
-              ts: nowIso(),
-              scope: 'user',
-              event: 'memory:promote',
-              id: entry?.id ?? null,
-              claim: promotion.claim,
-              projects: promotion.projects,
-            }, { cwd, home })
+            try {
+              appendLedger('user', {
+                ts: nowIso(),
+                scope: 'user',
+                event: 'memory:promote',
+                id: entry?.id ?? null,
+                claim: promotion.claim,
+                projects: promotion.projects,
+              }, { cwd, home })
+            } catch (ledgerErr) {
+              // Compensate: do not leave an un-ledgered promoted memory row behind.
+              try {
+                if (existedBefore) fs.truncateSync(memoryFile, prevSize)
+                else fs.rmSync(memoryFile, { force: true })
+              } catch { /* best-effort rollback */ }
+              throw ledgerErr
+            }
           }
         },
         { cwd, home },

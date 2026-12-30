@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **编号** | SPEC-22 |
-| **状态** | 待开发（依赖 SPEC-21） |
+| **状态** | **已通过**（2026-12-29；两轴复评 0 blocking，证据见 [进度账本](./audit-remediation-progress.zh-CN.md)） |
 | **优先级** | **P0**（REPLAY-001、REPLAY-003）+ P1（REPLAY-015）+ P2（REPLAY-010/011/012/013） |
 | **依赖** | SPEC-21（Ledger 错误/恢复/幂等 eventId） |
 | **基线** | 审计基线 `e5f200f`；当前 HEAD `f963d30` |

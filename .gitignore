@@ -59,3 +59,5 @@ smoke-failures.json
 # a proposal draft written next to the code it describes; the real one lives in
 # the store
 /p-*.json
+# local audit scratch reports and repro scripts (may contain local machine paths)
+audit-2026-12-29/
