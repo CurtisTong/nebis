@@ -114,6 +114,12 @@ export function cmdRestore(flags: CliFlags, args: string[], cwd: string) {
             'run `nebis doctor --recover-tx --write` before restoring',
         )
       }
+      if (flags.write && plan.pendingRestoreJournal) {
+        throw new BackupError(
+          `store has an unfinished restore journal at ${path.join(root, '.restore-journal', 'active.json')}; ` +
+            'run `nebis doctor --recover-tx --write` before restoring',
+        )
+      }
       return plan
     }
     const result: RestorePlan | RestoreApplyResult = flags.write

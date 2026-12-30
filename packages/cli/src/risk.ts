@@ -12,7 +12,7 @@ import { oneLine } from './text.js'
 import { evaluateConfidence } from './lifecycle.js'
 import { evaluateEvidenceIndependence } from './evidence-trust.js'
 import { hasValidBeforeAfter } from './validate.js'
-import { resolveEvidenceEntry } from './evidence-chain.js'
+import { matchingSnapshotEntry, resolveEvidenceEntry } from './evidence-chain.js'
 import type { EvidenceEntryLike, EvidenceUsageLike } from './evidence-chain.js'
 import { DEFAULTS, resolveSkillVerification, teamRequiresReplay, validateBudget } from './risk-config.js'
 import { digestPinned, isolatedExecutor } from './risk-executor.js'
@@ -362,6 +362,9 @@ export function classify(
     const sessionMismatch: string[] = []
     const signalMismatch: string[] = []
     const sourceMismatch: string[] = []
+    const digestMismatch: string[] = []
+    const authInvalid: string[] = []
+    const authUnsigned: string[] = []
     const legacyUnseen: string[] = []
     const legacySignalUnobserved: string[] = []
     const legacyProjectMismatch: string[] = []
@@ -370,18 +373,30 @@ export function classify(
     const recordWeak: string[] = []
     const legacyAsserted: string[] = []
     const legacyWeak: string[] = []
-    for (const entry of evidence) {
+    for (let index = 0; index < evidence.length; index += 1) {
+      const entry = evidence[index]
       const hasId = typeof entry?.observationId === 'string' && entry.observationId !== ''
+      const frozen = matchingSnapshotEntry(proposal as unknown as Record<string, unknown>, entry, index)
+      const expectedRecordDigest =
+        frozen?.resolved === true && typeof frozen.recordDigest === 'string' ? frozen.recordDigest : null
       // One resolver for the gate, the preview and the auto-merge path. It
-      // namespaces ids by store, rejects duplicate ids as ambiguous and binds
-      // user-store rows to the project they were recorded in.
+      // namespaces ids by store, rejects duplicate ids as ambiguous, binds
+      // user-store rows to the project they were recorded in, and re-verifies
+      // live recordDigest against the frozen snapshot (EVD-01).
       const resolution = resolveEvidenceEntry(entry, evidenceUsage, {
         proposalScope: storeScope,
         cwd,
+        expectedRecordDigest,
       })
       if (!resolution.resolved) {
         if (resolution.ambiguous) ambiguous.push(resolution.observationId ?? 'unknown')
-        else if (resolution.reason === 'project-mismatch') {
+        else if (resolution.reason === 'auth-invalid') {
+          authInvalid.push(resolution.observationId ?? 'unknown')
+        } else if (resolution.reason === 'auth-unsigned') {
+          authUnsigned.push(resolution.observationId ?? 'unknown')
+        } else if (resolution.reason === 'record-digest-mismatch') {
+          digestMismatch.push(resolution.observationId ?? 'unknown')
+        } else if (resolution.reason === 'project-mismatch') {
           if (hasId) projectMismatch.push(resolution.observationId ?? 'unknown')
           else legacyProjectMismatch.push(resolution.session ?? 'unknown')
         } else if (resolution.reason === 'session-mismatch') sessionMismatch.push(resolution.observationId ?? 'unknown')
@@ -422,6 +437,9 @@ export function classify(
       }
     }
     if (ambiguous.length > 0) escalate.push(`evidence-observation-ambiguous(${list(ambiguous)})`)
+    if (authInvalid.length > 0) escalate.push(`evidence-auth-invalid(${list(authInvalid)})`)
+    if (authUnsigned.length > 0) escalate.push(`evidence-auth-unsigned(${list(authUnsigned)})`)
+    if (digestMismatch.length > 0) escalate.push(`evidence-record-digest-mismatch(${list(digestMismatch)})`)
     if (projectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(projectMismatch)})`)
     if (legacyProjectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(legacyProjectMismatch)})`)
     if (missing.length > 0) escalate.push(`evidence-observation-missing(${list(missing)})`)

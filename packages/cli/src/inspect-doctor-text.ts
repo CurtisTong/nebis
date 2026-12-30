@@ -10,12 +10,22 @@ import { renderSkillTrustLines } from './skill-trust.js'
 import { batchAge } from './store.js'
 import { oneLine } from './util.js'
 
+interface HostPropagationEntry {
+  host?: string
+  scope?: string
+  status?: string
+  revokedLinks?: string[]
+  revokedCopies?: Array<{ skill?: string; managed?: boolean }>
+  pendingCleanups?: Array<{ skill?: string }>
+}
+
 interface StaleExportsLike {
   revokedLinks?: Array<Record<string, unknown>>
   revokedPacks?: Array<Record<string, unknown>>
   revokedCopies?: Array<Record<string, unknown>>
   pendingCleanups?: Array<Record<string, unknown>>
   unmonitoredPacks?: Array<Record<string, unknown>>
+  hostPropagation?: HostPropagationEntry[]
   warnings?: Array<Record<string, unknown>>
   hostCacheWarning?: string | null
   revocationUpdatedAt?: string | null
@@ -90,6 +100,24 @@ export function renderStaleExportsLines(staleExports: Record<string, unknown> | 
     lines.push(
       zh ? 'WARNING — 自定义 --out 的 pack 位置未被监控:' : 'WARNING — out-of-store pack location is not monitored:',
       ...unmonitored.map((item) => `  ${oneLine(item.pack ?? '?')}  ${oneLine(item.outDir ?? '?')}  ${oneLine(item.warning ?? '')}`),
+      '',
+    )
+  }
+  const activeHosts = (stale.hostPropagation ?? []).filter(
+    (entry) => entry && entry.status && entry.status !== 'not-exported' && entry.status !== 'clean',
+  )
+  if (activeHosts.length > 0) {
+    lines.push(
+      zh ? '宿主撤销传播状态:' : 'host revocation propagation:',
+      ...activeHosts.map((entry) => {
+        const affected = [
+          ...(entry.revokedLinks ?? []),
+          ...(entry.revokedCopies ?? []).map((c) => c.skill ?? '?'),
+          ...(entry.pendingCleanups ?? []).map((c) => c.skill ?? '?'),
+        ].filter(Boolean)
+        const suffix = affected.length > 0 ? ` (${[...new Set(affected)].join(', ')})` : ''
+        return `  ${oneLine(entry.host ?? '?')} [${oneLine(entry.scope ?? '?')}]: ${oneLine(entry.status ?? '?')}${suffix}`
+      }),
       '',
     )
   }

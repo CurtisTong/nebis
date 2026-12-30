@@ -27,6 +27,7 @@ import { classifyEvidenceTier } from './evidence-trust.js'
 export type EvidenceStatus =
   | 'complete'
   | 'incomplete'
+  | 'tampered'
   | 'pruned-by-retention'
   | 'missing'
   | 'unverifiable'
@@ -44,6 +45,8 @@ export interface ObservedRecordLike {
   observedAt?: string | null
   queueDay?: string | null
   recordDigest?: string | null
+  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy'
+  authHostId?: string | null
   [key: string]: unknown
 }
 
@@ -130,6 +133,8 @@ export interface EvidenceStatusResult {
 export interface ResolveOptions {
   proposalScope?: string | null
   cwd?: string | null
+  /** Frozen recordDigest from evidenceSnapshot for live re-verification (EVD-01). */
+  expectedRecordDigest?: string | null
 }
 
 function hashText(text: string): string {
@@ -355,7 +360,7 @@ function sessionLegacyResolution(
 export function resolveEvidenceEntry(
   entry: EvidenceEntryLike,
   usage: EvidenceUsageLike | null | undefined,
-  { proposalScope = null, cwd = null }: ResolveOptions = {},
+  { proposalScope = null, cwd = null, expectedRecordDigest = null }: ResolveOptions = {},
 ): EvidenceResolution {
   const safeUsage: EvidenceUsageLike = usage ?? {}
   const root = safeUsage.observedProjectRoot ?? projectRootOf(cwd)
@@ -424,6 +429,50 @@ export function resolveEvidenceEntry(
   if (typeof entry.source === 'string' && entry.source !== '' && record.source !== entry.source) {
     return { ...base, index: 0, resolved: false, reason: 'source-mismatch', record, project, storeScope }
   }
+  const liveDigest = typeof record.recordDigest === 'string' ? record.recordDigest : null
+  // EVD-02: reject observations whose queue HMAC authentication failed or
+  // whose privileged source lacks a valid signature in an HMAC-enabled store.
+  if (record.authStatus === 'invalid') {
+    return {
+      ...base,
+      index: 0,
+      resolved: false,
+      reason: 'auth-invalid',
+      record,
+      project,
+      storeScope,
+      recordDigest: liveDigest,
+    }
+  }
+  if (record.authStatus === 'unsigned') {
+    return {
+      ...base,
+      index: 0,
+      resolved: false,
+      reason: 'auth-unsigned',
+      record,
+      project,
+      storeScope,
+      recordDigest: liveDigest,
+    }
+  }
+  // EVD-01: real-time recordDigest re-verification against the frozen snapshot.
+  // If the underlying queue row was modified after the proposal froze its digest,
+  // reject the evidence instead of accepting a tampered record.
+  if (typeof expectedRecordDigest === 'string' && expectedRecordDigest !== '') {
+    if (!liveDigest || liveDigest !== expectedRecordDigest) {
+      return {
+        ...base,
+        index: 0,
+        resolved: false,
+        reason: 'record-digest-mismatch',
+        record,
+        project,
+        storeScope,
+        recordDigest: liveDigest,
+      }
+    }
+  }
   const layers: Record<string, number> = { [record.source ?? 'unknown']: 1 }
   return {
     ...base,
@@ -436,8 +485,28 @@ export function resolveEvidenceEntry(
     tier: classifyEvidenceTier({ layers, observed: 1 }),
     project,
     storeScope,
-    recordDigest: typeof record.recordDigest === 'string' ? record.recordDigest : null,
+    recordDigest: liveDigest,
   }
+}
+
+/** Find the frozen snapshot entry matching an evidence item (by observationId). */
+export function matchingSnapshotEntry(
+  proposal: Record<string, unknown> | null | undefined,
+  entry: EvidenceEntryLike,
+  index: number,
+): EvidenceSnapshotEntry | null {
+  const snapshot = Array.isArray(proposal?.evidenceSnapshot)
+    ? (proposal.evidenceSnapshot as EvidenceSnapshotEntry[])
+    : []
+  if (snapshot.length === 0) return null
+  const id = typeof entry?.observationId === 'string' && entry.observationId !== '' ? entry.observationId : null
+  if (id !== null) {
+    const byId = snapshot.find((item) => item?.observationId === id)
+    if (byId) return byId
+  }
+  const atIndex = snapshot[index]
+  if (atIndex && (!id || atIndex.observationId === id)) return atIndex
+  return null
 }
 
 /** Resolve every evidence entry of a proposal. */
@@ -447,7 +516,17 @@ export function resolveEvidence(
   options: ResolveOptions = {},
 ): EvidenceResolution[] {
   const entries = Array.isArray(proposal?.evidence) ? (proposal.evidence as EvidenceEntryLike[]) : []
-  return entries.map((entry, index) => ({ ...resolveEvidenceEntry(entry, usage, options), index }))
+  return entries.map((entry, index) => {
+    const frozen = matchingSnapshotEntry(proposal, entry, index)
+    const expectedRecordDigest =
+      options.expectedRecordDigest !== undefined
+        ? options.expectedRecordDigest
+        : (frozen?.resolved === true && typeof frozen.recordDigest === 'string' ? frozen.recordDigest : null)
+    return {
+      ...resolveEvidenceEntry(entry, usage, { ...options, expectedRecordDigest }),
+      index,
+    }
+  })
 }
 
 function snapshotDateOf(snapshot: EvidenceSnapshotEntry): string | null {
@@ -487,7 +566,7 @@ export function evidenceStatusOf(
       : typeof proposal?.acceptedEvidenceStatus === 'string'
         ? proposal.acceptedEvidenceStatus
         : null
-    if (stored !== null && ['complete', 'incomplete', 'pruned-by-retention', 'missing', 'unverifiable'].includes(stored)) {
+    if (stored !== null && ['complete', 'incomplete', 'tampered', 'pruned-by-retention', 'missing', 'unverifiable'].includes(stored)) {
       const resolved = stored === 'complete' ? entries.length : 0
       return {
         status: stored as EvidenceStatus,
@@ -536,6 +615,9 @@ export function evidenceStatusOf(
   const resolutions = resolveEvidence(proposal, usage, options)
   const resolved = resolutions.filter((entry) => entry.resolved).length
   const total = resolutions.length
+  if (resolutions.some((entry) => entry.reason === 'record-digest-mismatch' || entry.reason === 'auth-invalid')) {
+    return { status: 'tampered', incomplete: true, resolved, total, legacy, resolutions, snapshot }
+  }
   if (resolved === total) {
     return { status: 'complete', incomplete: false, resolved, total, legacy, resolutions, snapshot }
   }

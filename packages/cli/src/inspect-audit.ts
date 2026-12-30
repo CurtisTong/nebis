@@ -18,10 +18,10 @@ import { MACHINE_LOCAL_ENTRIES, StoreRecoveryError, acquireStoreLock, appendLedg
 import { preflightTeamHostExport } from './skill-admission.js'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.js'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, resolvedScope } from './cli-core.js'
-import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
+import { configErrors, configValueWarnings, mergedLiveState, observedSessions, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 import { memoryHistory } from './govern-memory.js'
 import { policyHistory } from './govern-policy.js'
-import { evidenceDigestOf, proposalDigestOf } from './evidence-chain.js'
+import { evidenceDigestOf, proposalDigestOf, resolveEvidence } from './evidence-chain.js'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.js'
 import { statusTextZh } from './inspect-text.js'
@@ -212,6 +212,7 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
   } catch {
     /* an unreadable ledger leaves every proposal legacy rather than accusing it */
   }
+  const observed = observedSessions(scope, cwd)
   const rows: AuditRow[] = mergedProposals.map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
@@ -243,11 +244,24 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
     const snapshotDigest = Array.isArray(proposal.evidenceSnapshot)
       ? evidenceDigestOf(proposal.evidenceSnapshot as never)
       : null
+    const liveEvidenceResolutions = resolveEvidence(
+      proposal as unknown as Record<string, unknown>,
+      observed,
+      { proposalScope: scope, cwd },
+    )
+    const liveRecordTampered = liveEvidenceResolutions.some(
+      (entry) =>
+        entry.reason === 'record-digest-mismatch' ||
+        entry.reason === 'auth-invalid' ||
+        entry.reason === 'auth-unsigned',
+    )
     const evidenceDigestState = snapshotDigest === null
       ? 'legacy'
-      : typeof proposal.evidenceDigest === 'string' && proposal.evidenceDigest === snapshotDigest
-        ? 'ok'
-        : 'mismatch'
+      : liveRecordTampered
+        ? 'mismatch'
+        : typeof proposal.evidenceDigest === 'string' && proposal.evidenceDigest === snapshotDigest
+          ? 'ok'
+          : 'mismatch'
     // What a reviewer cannot get from `used`/`stale`: how strong the evidence is
     // (computed, never typed in) and whether the claim still applies.
     const memoryRow =

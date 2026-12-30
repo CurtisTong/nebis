@@ -13,14 +13,47 @@ import test from 'node:test'
 
 import {
   buildReleaseManifest,
+  integrityToSha512Hex,
   release,
   validateReleaseManifest,
+  verifyProvenanceAttestations,
   WORKSPACE_PACKAGES,
 } from '../../../.github/scripts/release.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const names = WORKSPACE_PACKAGES
 const sha = 'a'.repeat(40)
+const defaultRepo = 'https://github.com/CurtisTong/nebis'
+const defaultWorkflow = '.github/workflows/release.yml'
+
+function makeAttestation(pkg, {
+  commit = sha,
+  repository = defaultRepo,
+  workflow = defaultWorkflow,
+  ref = 'refs/tags/v1.2.3',
+  sha512Hex = integrityToSha512Hex(pkg.integrity),
+  subjectName = `pkg:npm/${encodeURIComponent(pkg.name)}@${pkg.version}`,
+} = {}) {
+  const statement = {
+    _type: 'https://in-toto.io/Statement/v1',
+    subject: [{ name: subjectName, digest: { sha512: sha512Hex } }],
+    predicateType: 'https://slsa.dev/provenance/v1',
+    predicate: {
+      buildDefinition: {
+        externalParameters: { workflow: { repository, ref, path: workflow } },
+        resolvedDependencies: [{ uri: `git+${repository}@${ref}`, digest: { gitCommit: commit } }],
+      },
+    },
+  }
+  return {
+    predicateType: 'https://slsa.dev/provenance/v1',
+    bundle: {
+      dsseEnvelope: {
+        payload: Buffer.from(JSON.stringify(statement)).toString('base64'),
+      },
+    },
+  }
+}
 
 function makePackages(overrides = {}) {
   return names.map((dir) => {
@@ -92,7 +125,7 @@ function fixture({ versions = {}, filter = null } = {}) {
         if (!pkg) throw new Error(`意料外的 provenance 查询 ${url}`)
         attestations.push({ name, version, signal: opts.signal })
         return io.provenance?.(pkg, url) ?? Response.json({
-          attestations: [{ predicateType: 'https://slsa.dev/provenance/v1' }],
+          attestations: [makeAttestation(pkg)],
         })
       }
       const pkg = packages.find(({ name, version: v }) =>
@@ -185,7 +218,17 @@ function completePackages(packages) {
     ...pkg,
     sha,
     gitHead: sha,
-    provenance: { url: `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`, present: true, count: 1, predicateTypes: ['https://slsa.dev/provenance/v1'] },
+    provenance: {
+      url: `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`,
+      present: true,
+      verified: true,
+      count: 1,
+      predicateTypes: ['https://slsa.dev/provenance/v1'],
+      subjectDigest: integrityToSha512Hex(pkg.integrity),
+      repository: defaultRepo.toLowerCase(),
+      workflow: defaultWorkflow,
+      commit: sha,
+    },
     files: ['package.json'],
   }))
 }

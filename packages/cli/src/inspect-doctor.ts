@@ -7,6 +7,7 @@ import os from 'node:os'
 import path from 'node:path'
 import { inspectAll, verificationBadge } from './adapters.js'
 import { applyGc } from './gc.js'
+import { readRestoreJournal, recoverRestoreJournal, restoreJournalPath } from './backup.js'
 import { chineseText } from './locale.js'
 import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, descriptionOf, generateMemorySkill, memorySkillText, selectTargets, targetRoot, teamDanglingLinks, tierOf } from './export.js'
 import { evaluateMandatoryBudget } from './recall.js'
@@ -164,6 +165,64 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         skills: listSkills(scope, { cwd }),
       })
     for (const scope of scopes) {
+      // LGR-01: recover any unfinished restore journal alongside store tx journals.
+      const storeRoot = layout(scope, { cwd }).root
+      const rjFile = restoreJournalPath(storeRoot)
+      if (exists(rjFile)) {
+        if (!flags.write) {
+          let rjPhase: string | null = null
+          let rjTxId: string | null = null
+          let rjError: string | undefined
+          try {
+            const parsed = readRestoreJournal(storeRoot)
+            rjPhase = parsed?.phase ?? null
+            rjTxId = parsed?.txId ?? null
+          } catch (err) {
+            rjError = (err as Error).message
+          }
+          results.push({
+            scope,
+            quarantined: false,
+            dryRun: true,
+            state: rjError ? 'corrupt' : 'valid',
+            originalFile: rjFile,
+            txId: rjTxId,
+            phase: rjPhase,
+            proposalId: null,
+            error: rjError,
+            action: rjPhase === 'applying' ? 'would-roll-back-restore' : 'would-clean-restore-journal',
+          })
+        } else {
+          try {
+            const rec = withStoreLock(scope, () => recoverRestoreJournal(storeRoot), { cwd })
+            results.push({
+              scope,
+              recovered: rec.recovered,
+              action: `restore-${rec.action}`,
+              quarantined: false,
+              state: 'valid',
+              originalFile: rjFile,
+              txId: rec.txId,
+              phase: rec.phase,
+              proposalId: null,
+              reconciliation: reconcileFor(scope),
+            })
+          } catch (err) {
+            failed = true
+            results.push({
+              scope,
+              recovered: false,
+              quarantined: false,
+              state: 'corrupt',
+              originalFile: rjFile,
+              txId: null,
+              phase: null,
+              proposalId: null,
+              error: (err as Error).message,
+            })
+          }
+        }
+      }
       const info = inspectStoreTx(scope, { cwd })
       if (info.state === TX_STATES.ABSENT) continue
       if (!flags.write) {
@@ -765,6 +824,38 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
 
   const pendingTransactions: PendingTransactionDefect[] = []
   for (const scope of ['project', 'user']) {
+    const storeRoot = layout(scope, { cwd }).root
+    const rjFile = restoreJournalPath(storeRoot)
+    if (exists(rjFile)) {
+      try {
+        const rj = readRestoreJournal(storeRoot)
+        if (rj) {
+          pendingTransactions.push({
+            scope,
+            file: rjFile,
+            txState: TX_STATES.VALID,
+            status: `restore-${rj.phase}`,
+            txId: rj.txId,
+            proposalId: null,
+            errorCode: 'ERR_RESTORE_JOURNAL_PENDING',
+            detail: `unfinished restore journal ${rj.txId} (phase=${rj.phase})`,
+            advice: 'run `nebis doctor --recover-tx --write` to roll back the interrupted restore to a consistent state',
+          })
+        }
+      } catch (err) {
+        pendingTransactions.push({
+          scope,
+          file: rjFile,
+          txState: 'corrupt',
+          status: 'corrupted',
+          txId: null,
+          proposalId: null,
+          errorCode: 'ERR_RESTORE_JOURNAL_CORRUPT',
+          detail: (err as Error).message,
+          advice: 'inspect `.restore-journal/active.json` and recover from backup before continuing',
+        })
+      }
+    }
     const info = inspectStoreTx(scope, { cwd })
     if (info.state === TX_STATES.ABSENT) continue
     if (info.state === TX_STATES.VALID && info.tx) {
@@ -884,6 +975,15 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
     const teamId = team.manifest?.id ?? cachedInfo?.teamId ?? null
     const revokedLinks: Array<Record<string, unknown>> = []
     const revokedCopies: Array<Record<string, unknown>> = []
+    const scannedHostSlots: Array<{
+      host: string
+      scope: string
+      root: string
+      rootExists: boolean
+      hasManagedExports: boolean
+      links: Array<Record<string, unknown>>
+      copies: Array<Record<string, unknown>>
+    }> = []
     for (const scope of ['project', 'user']) {
       for (const target of targetList) {
         let root: string
@@ -903,8 +1003,30 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
           targetId: target.id,
           includeCopies: true,
         })
-        for (const hit of scan.links) revokedLinks.push(Object.assign({ target: target.id, scope }, hit))
-        for (const hit of scan.copies) revokedCopies.push(Object.assign({ target: target.id, scope }, hit))
+        const hostLinks: Array<Record<string, unknown>> = []
+        const hostCopies: Array<Record<string, unknown>> = []
+        for (const hit of scan.links) {
+          const item = Object.assign({ target: target.id, scope }, hit)
+          revokedLinks.push(item)
+          hostLinks.push(item)
+        }
+        for (const hit of scan.copies) {
+          const item = Object.assign({ target: target.id, scope }, hit)
+          revokedCopies.push(item)
+          hostCopies.push(item)
+        }
+        const hasManagedExports = Object.values(hostManifest.entries ?? {}).some(
+          (entry) => entry && entry.target === target.id && (!entry.scope || entry.scope === scope),
+        )
+        scannedHostSlots.push({
+          host: target.id,
+          scope,
+          root,
+          rootExists: fs.existsSync(root),
+          hasManagedExports,
+          links: hostLinks,
+          copies: hostCopies,
+        })
       }
     }
     const revokedPacks: Array<Record<string, unknown>> = []
@@ -1003,12 +1125,60 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         : revokedEntries.length > 0
           ? 'cached'
           : 'unknown'
+    const hostPropagation = scannedHostSlots.map((slot) => {
+      const hostCleanups = pendingCleanups.filter(
+        (item) => item.scope === slot.scope && item.target === slot.host,
+      )
+      const unmanagedCopies = slot.copies.filter((item) => item.managed === false)
+      const managedCopies = slot.copies.filter((item) => item.managed !== false)
+      let status: 'propagated' | 'pending' | 'cleanup-failed' | 'unmanaged-copy' | 'clean' | 'not-exported'
+      if (hostCleanups.length > 0) status = 'cleanup-failed'
+      else if (slot.links.length > 0 || managedCopies.length > 0) status = 'pending'
+      else if (unmanagedCopies.length > 0) status = 'unmanaged-copy'
+      else if (scanRevocations.length > 0 && (slot.rootExists || slot.hasManagedExports)) status = 'propagated'
+      else if (!slot.rootExists && !slot.hasManagedExports) status = 'not-exported'
+      else status = 'clean'
+      return {
+        host: slot.host,
+        scope: slot.scope,
+        root: slot.root,
+        status,
+        revokedLinks: slot.links.map((item) => String(item.skill ?? '')).filter(Boolean),
+        revokedCopies: slot.copies.map((item) => ({
+          skill: String(item.skill ?? ''),
+          managed: Boolean(item.managed),
+          code: String(item.code ?? ''),
+        })),
+        pendingCleanups: hostCleanups.map((item) => ({
+          skill: String(item.skill ?? ''),
+          reason: String(item.reason ?? ''),
+          code: String(item.code ?? ''),
+        })),
+        cacheReloadRequired: scanRevocations.length > 0 && (slot.rootExists || slot.links.length > 0 || slot.copies.length > 0),
+      }
+    })
+    const activePropagation = hostPropagation.filter((entry) => entry.status !== 'not-exported')
+    const hostPropagationSummary = {
+      total: activePropagation.length,
+      propagated: activePropagation.filter((entry) => entry.status === 'propagated').length,
+      pending: activePropagation.filter((entry) => entry.status === 'pending').length,
+      unmanaged: activePropagation.filter((entry) => entry.status === 'unmanaged-copy').length,
+      failed: activePropagation.filter((entry) => entry.status === 'cleanup-failed').length,
+      stalePacks: revokedPacks.length,
+      allPropagated:
+        !teamUnavailable &&
+        revokedPacks.length === 0 &&
+        (scanRevocations.length === 0 ||
+          activePropagation.every((entry) => entry.status === 'propagated' || entry.status === 'clean')),
+    }
     const staleExports = {
       revokedLinks,
       revokedPacks,
       revokedCopies,
       pendingCleanups,
       unmonitoredPacks,
+      hostPropagation,
+      hostPropagationSummary,
       revocationUpdatedAt: updatedAt,
       revocationState,
       teamUnavailable,

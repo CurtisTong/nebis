@@ -10,7 +10,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { INDEX_SKILL, MEMORY_SKILL, appendCleanupFailure, applyExport, descriptionOf, generateIndexSkill, tierOf, formatExportPlan, MAX_CLAIM_CHARS, generateMemorySkill, planExport, renderMemorySkill, selectTargets, targetRoot, unusableSkill } from './export.js'
-import { markSnapshotsRevokedForStore, recordLocalTombstones, normalizeRevocations } from './export-links.js'
+import { markSnapshotsRevokedForStore, recordLocalTombstones, normalizeRevocations, readHostManifest, scanHostArtifacts } from './export-links.js'
 import { allAdapters } from './adapters.js'
 import { activeMemory, lifecycleOf } from './lifecycle.js'
 import { discoverProjectRoot } from './scope.js'
@@ -509,6 +509,72 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     lines.push('', `${refused.length} path(s) refused — existing files were not overwritten.`)
   }
 
+  // REV-01: Per-host revocation propagation confirmation across both selected
+  // targets and any other known hosts that may still hold stale revoked links/copies.
+  const storeRootForScan = layout(scope, { cwd: base, home }).root
+  const allKnownTargets = selectTargets({ all: true }, { cwd: base, home }) ?? []
+  const selectedIds = new Set(targets.map((t) => t.id))
+  const hostManifestForScan = readHostManifest(storeRootForScan)
+  const snapshotRootsForScan = [path.join(storeRootForScan, 'exports', 'snapshots')]
+  const teamRootsForScan = resolvedTeam.roots ?? (resolvedTeam.root ? [resolvedTeam.root] : [])
+  const revocationHosts = allKnownTargets.map((target) => {
+    const selected = selectedIds.has(target.id)
+    let root = ''
+    try {
+      root = targetRoot(target, { scope, cwd: base, home })
+    } catch {
+      return {
+        host: target.id,
+        selected,
+        root: '',
+        status: 'not-exported' as const,
+        removed: [] as string[],
+        pendingLinks: [] as string[],
+        unmanagedCopies: [] as string[],
+        failed: [] as string[],
+      }
+    }
+    const targetPlans = results.filter((r) => r.target === target.id)
+    const removed = targetPlans
+      .filter((r) => r.action === 'remove' && (r.applied || !flags.write) && (r.revocation || r.cleanup || r.copy))
+      .map((r) => r.skill)
+    const failed = targetPlans
+      .filter((r) => r.action === 'error' && (r.revocation || r.cleanup || r.copy))
+      .map((r) => r.skill)
+    const scan = scanHostArtifacts({
+      teamRoots: teamRootsForScan,
+      snapshotRoots: snapshotRootsForScan,
+      revocations: pruneEntries,
+      targetDir: root,
+      hostManifest: hostManifestForScan,
+      scope,
+      targetId: target.id,
+      includeCopies: true,
+    })
+    const pendingLinks = scan.links.map((hit) => String(hit.skill))
+    const managedCopies = scan.copies.filter((hit) => hit.managed !== false).map((hit) => String(hit.skill))
+    const unmanagedCopies = scan.copies.filter((hit) => hit.managed === false).map((hit) => String(hit.skill))
+    const rootExists = fs.existsSync(root)
+    let status: 'propagated' | 'would-propagate' | 'pending' | 'unmanaged-copy' | 'cleanup-failed' | 'clean' | 'not-exported'
+    if (failed.length > 0) status = 'cleanup-failed'
+    else if (pendingLinks.length > 0 || managedCopies.length > 0) {
+      status = selected && !flags.write && removed.length > 0 ? 'would-propagate' : 'pending'
+    } else if (unmanagedCopies.length > 0) status = 'unmanaged-copy'
+    else if (teamRevokedEntries.length > 0 && (rootExists || removed.length > 0)) status = 'propagated'
+    else if (!rootExists && removed.length === 0) status = 'not-exported'
+    else status = 'clean'
+    return {
+      host: target.id,
+      selected,
+      root,
+      status,
+      removed: [...new Set(removed)],
+      pendingLinks: [...new Set([...pendingLinks, ...managedCopies])],
+      unmanagedCopies: [...new Set(unmanagedCopies)],
+      failed: [...new Set(failed)],
+    }
+  })
+
   const payload = {
     scope,
     dryRun: !flags.write,
@@ -521,6 +587,10 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     revocation: {
       updatedAt: revokedUpdatedAt,
       warnings: revocationWarnings,
+      hosts: revocationHosts,
+      allHostsPropagated:
+        teamRevokedEntries.length === 0 ||
+        revocationHosts.every((h) => h.status === 'propagated' || h.status === 'clean' || h.status === 'not-exported'),
       entries: teamRevokedEntries.map((entry) => ({
         name: entry.name,
         version: entry.version ?? null,

@@ -19,16 +19,46 @@ export const BACKUP_FORMAT = 'nebis.backup'
 export const BACKUP_SCHEMA = 1
 export const BACKUP_MANIFEST = 'manifest.json'
 export const BACKUP_STORE_DIR = 'store'
+export const RESTORE_JOURNAL_DIR = '.restore-journal'
+export const RESTORE_JOURNAL_FILE = 'active.json'
 
 export const BACKUP_EXCLUDED = Object.freeze([
   '.lock',
   '.lock.steal',
   '.tx/active.json',
   '.tx/ledger-append.lock',
+  '.restore-journal/',
+  '.queue-hmac.key',
+  '.host-keys/',
   'publish/locks/',
   '*.tmp-*',
   '*.tmp',
 ])
+
+export interface RestoreJournalRecord {
+  schema: 1
+  txId: string
+  phase: 'preparing' | 'applying' | 'committed'
+  startedAt: string
+  backupDir: string
+  mode: 'exact' | 'safe'
+  quarantineDir: string | null
+  preimageDir: string
+  updatedFiles: Array<{ path: string; mode: number; sha256: string }>
+  createdFiles: string[]
+  quarantinedFiles: string[]
+}
+
+export interface RestoreJournalRecoveryResult {
+  recovered: boolean
+  action: 'none' | 'rolled-back' | 'cleaned-preparing' | 'cleaned-committed'
+  txId: string | null
+  phase: RestoreJournalRecord['phase'] | null
+  restoredFiles: string[]
+  removedCreatedFiles: string[]
+  unquarantinedFiles: string[]
+  consistency: ReturnType<typeof verifyRestoredStoreConsistency> | null
+}
 
 export interface BackupEntry {
   path: string
@@ -130,6 +160,7 @@ export interface RestorePlan {
   manifest: RestoreManifestSummary
   manifestFile: string
   pendingTransaction: boolean
+  pendingRestoreJournal?: boolean
   counts: { create: number; update: number; unchanged: number; extra: number }
   changes: RestoreChange[]
   extra: RestoreExtra[]
@@ -192,6 +223,8 @@ export function backupSkipReason(rel: string): string | null {
   if (base === '.lock' || base === '.lock.steal') return 'lock'
   if (posix === '.tx/active.json') return 'active-transaction'
   if (posix === '.tx/ledger-append.lock') return 'lock'
+  if (segments[0] === RESTORE_JOURNAL_DIR) return 'active-restore-journal'
+  if (posix === '.queue-hmac.key' || segments[0] === '.host-keys') return 'machine-local-secret'
   if (segments[0] === 'publish' && segments[1] === 'locks') return 'lock'
   if (base.includes('.tmp-') || base.endsWith('.tmp')) return 'temp'
   return null
@@ -466,7 +499,14 @@ export function planRestore({ backupDir, root, exact = false }: { backupDir: str
   }
   const inBackup = new Set(manifest.entries.map((entry) => entry.path))
   const extra = [...targetFiles.values()]
-    .filter((entry) => !inBackup.has(entry.path) && !entry.path.startsWith('.restore-quarantine/'))
+    .filter(
+      (entry) =>
+        !inBackup.has(entry.path) &&
+        !entry.path.startsWith('.restore-quarantine/') &&
+        !entry.path.startsWith(`${RESTORE_JOURNAL_DIR}/`) &&
+        entry.path !== '.queue-hmac.key' &&
+        !entry.path.startsWith('.host-keys/'),
+    )
     .sort((a, b) => a.path.localeCompare(b.path))
   const counts = {
     create: changes.filter((entry) => entry.action === 'create').length,
@@ -492,6 +532,7 @@ export function planRestore({ backupDir, root, exact = false }: { backupDir: str
     },
     manifestFile: verified.manifestFile,
     pendingTransaction: exists(path.join(root, '.tx', 'active.json')),
+    pendingRestoreJournal: exists(restoreJournalPath(root)),
     counts,
     changes,
     extra,
@@ -613,10 +654,202 @@ export function verifyRestoredStoreConsistency({ root }: { root: string }) {
   }
 }
 
-export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }: { plan: RestorePlan; backupDir: string; exact?: boolean }): RestoreApplyResult {
+export function restoreJournalPath(root: string): string {
+  return path.join(root, RESTORE_JOURNAL_DIR, RESTORE_JOURNAL_FILE)
+}
+
+export function readRestoreJournal(root: string): RestoreJournalRecord | null {
+  const file = restoreJournalPath(root)
+  if (!exists(file)) return null
+  let parsed: unknown
+  try {
+    parsed = JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (err) {
+    throw new BackupError(`corrupted restore journal at ${file}: ${(err as Error).message}`)
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw new BackupError(`invalid restore journal at ${file}`)
+  }
+  const rec = parsed as Partial<RestoreJournalRecord>
+  if (
+    rec.schema !== 1 ||
+    typeof rec.txId !== 'string' ||
+    !rec.txId ||
+    !['preparing', 'applying', 'committed'].includes(String(rec.phase)) ||
+    typeof rec.preimageDir !== 'string' ||
+    !Array.isArray(rec.updatedFiles) ||
+    !Array.isArray(rec.createdFiles) ||
+    !Array.isArray(rec.quarantinedFiles)
+  ) {
+    throw new BackupError(`invalid restore journal fields at ${file}`)
+  }
+  return rec as RestoreJournalRecord
+}
+
+function cleanupRestoreJournalDir(root: string): void {
+  const dir = path.join(root, RESTORE_JOURNAL_DIR)
+  try {
+    fs.rmSync(dir, { recursive: true, force: true })
+  } catch {
+    /* best-effort */
+  }
+}
+
+/**
+ * LGR-01: Recover a store left with an active restore journal after a crash.
+ *
+ * - `preparing`: no store files were mutated; clean up the journal.
+ * - `applying`: crash happened mid-restore; roll back every overwritten file
+ *   from preimages, remove newly created files, and unquarantine any extra
+ *   files moved so the store returns to its exact pre-restore legal state.
+ * - `committed`: all restore writes completed; clean up the journal.
+ */
+function assertContainedDir(baseDir: string, candidateDir: string, label: string): string {
+  const resolvedBase = path.resolve(baseDir)
+  const resolvedCand = path.resolve(candidateDir)
+  const rel = path.relative(resolvedBase, resolvedCand)
+  if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) {
+    throw new BackupError(`restore journal ${label} escapes ${resolvedBase}: ${candidateDir}`)
+  }
+  if (exists(resolvedCand)) {
+    const stat = fs.lstatSync(resolvedCand)
+    if (stat.isSymbolicLink() || !stat.isDirectory()) {
+      throw new BackupError(`restore journal ${label} is a symlink or non-directory: ${candidateDir}`)
+    }
+  }
+  return resolvedCand
+}
+
+export function recoverRestoreJournal(root: string): RestoreJournalRecoveryResult {
+  const journal = readRestoreJournal(root)
+  if (!journal) {
+    return {
+      recovered: false,
+      action: 'none',
+      txId: null,
+      phase: null,
+      restoredFiles: [],
+      removedCreatedFiles: [],
+      unquarantinedFiles: [],
+      consistency: null,
+    }
+  }
+  if (journal.phase === 'preparing') {
+    cleanupRestoreJournalDir(root)
+    return {
+      recovered: true,
+      action: 'cleaned-preparing',
+      txId: journal.txId,
+      phase: journal.phase,
+      restoredFiles: [],
+      removedCreatedFiles: [],
+      unquarantinedFiles: [],
+      consistency: verifyRestoredStoreConsistency({ root }),
+    }
+  }
+  if (journal.phase === 'committed') {
+    cleanupRestoreJournalDir(root)
+    return {
+      recovered: true,
+      action: 'cleaned-committed',
+      txId: journal.txId,
+      phase: journal.phase,
+      restoredFiles: [],
+      removedCreatedFiles: [],
+      unquarantinedFiles: [],
+      consistency: verifyRestoredStoreConsistency({ root }),
+    }
+  }
+  // phase === 'applying': roll back all partial writes to pre-restore state.
+  const safePreimageDir = assertContainedDir(path.join(root, RESTORE_JOURNAL_DIR), journal.preimageDir, 'preimageDir')
+  const safeQuarantineDir = journal.quarantineDir
+    ? assertContainedDir(path.join(root, '.restore-quarantine'), journal.quarantineDir, 'quarantineDir')
+    : null
+  const restoredFiles: string[] = []
+  const removedCreatedFiles: string[] = []
+  const unquarantinedFiles: string[] = []
+  for (const entry of journal.updatedFiles) {
+    assertSafeTarget(root, entry.path)
+    const preFile = path.join(safePreimageDir, ...entry.path.split('/'))
+    if (!exists(preFile)) {
+      throw new BackupError(`restore journal preimage missing for ${entry.path}`)
+    }
+    const preStat = fs.lstatSync(preFile)
+    if (preStat.isSymbolicLink() || !preStat.isFile()) {
+      throw new BackupError(`refusing to read symlink/non-file preimage for ${entry.path}`)
+    }
+    const bytes = fs.readFileSync(preFile)
+    if (sha256Bytes(bytes) !== entry.sha256) {
+      throw new BackupError(`restore journal preimage digest mismatch for ${entry.path}`)
+    }
+    writeBufferAtomic(path.join(root, ...entry.path.split('/')), bytes, entry.mode)
+    restoredFiles.push(entry.path)
+  }
+  for (const rel of journal.createdFiles) {
+    assertSafeTarget(root, rel)
+    const target = path.join(root, ...rel.split('/'))
+    if (exists(target)) {
+      fs.rmSync(target, { force: true })
+      removedCreatedFiles.push(rel)
+    }
+  }
+  if (safeQuarantineDir) {
+    for (const rel of journal.quarantinedFiles) {
+      assertSafeTarget(root, rel)
+      const qSrc = path.join(safeQuarantineDir, ...rel.split('/'))
+      const origDest = path.join(root, ...rel.split('/'))
+      if (exists(qSrc) && !exists(origDest)) {
+        const qStat = fs.lstatSync(qSrc)
+        if (qStat.isSymbolicLink() || !qStat.isFile()) {
+          throw new BackupError(`refusing to unquarantine symlink/non-file for ${rel}`)
+        }
+        fs.mkdirSync(path.dirname(origDest), { recursive: true })
+        fs.renameSync(qSrc, origDest)
+        unquarantinedFiles.push(rel)
+      }
+    }
+  }
+  cleanupRestoreJournalDir(root)
+  return {
+    recovered: true,
+    action: 'rolled-back',
+    txId: journal.txId,
+    phase: journal.phase,
+    restoredFiles,
+    removedCreatedFiles,
+    unquarantinedFiles,
+    consistency: verifyRestoredStoreConsistency({ root }),
+  }
+}
+
+export interface ApplyRestoreOptions {
+  plan: RestorePlan
+  backupDir: string
+  exact?: boolean
+  /** Optional fault-injection hook for testing crash recovery mid-restore. */
+  onBeforeWrite?: (relPath: string, index: number) => void
+  /** Optional fault-injection hook for testing crash recovery mid-quarantine. */
+  onBeforeQuarantine?: (relPath: string, index: number) => void
+}
+
+export function applyRestore({
+  plan,
+  backupDir,
+  exact = plan?.mode === 'exact',
+  onBeforeWrite,
+  onBeforeQuarantine,
+}: ApplyRestoreOptions): RestoreApplyResult {
+  if (exists(restoreJournalPath(plan.root))) {
+    throw new BackupError(
+      `unfinished restore journal at ${restoreJournalPath(plan.root)}; ` +
+        'run `nebis doctor --recover-tx --write` before restoring again',
+    )
+  }
   const verified = readBackup(backupDir)
   const byPath = new Map<string, BackupEntry>(verified.manifest.entries.map((entry): [string, BackupEntry] => [entry.path, entry]))
-  let written = 0
+
+  // Stage 1: verify every backup entry in full before mutating any file.
+  const stagedWrites: Array<{ change: RestoreChange; entry: BackupEntry; bytes: Buffer }> = []
   for (const change of plan.changes) {
     if (change.action === 'unchanged') continue
     const entry = byPath.get(change.path)
@@ -625,18 +858,71 @@ export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }
     if (bytes.length !== entry.size || sha256Bytes(bytes) !== entry.sha256) {
       throw new BackupError(`backup entry failed integrity check during restore: ${entry.path}`)
     }
-    const target = path.join(plan.root, ...entry.path.split('/'))
     assertSafeTarget(plan.root, entry.path)
+    stagedWrites.push({ change, entry, bytes })
+  }
+
+  // Stage 2: write Restore Journal (`preparing`) and capture preimages of all
+  // existing files that will be overwritten.
+  const stamp = `${Date.now().toString(36)}-${process.pid}-${crypto.randomBytes(3).toString('hex')}`
+  const txId = `restore-${stamp}`
+  const preimageDir = path.join(plan.root, RESTORE_JOURNAL_DIR, txId, 'preimage')
+  const extraList = exact && Array.isArray(plan.extra) ? plan.extra : []
+  const quarantineDir = extraList.length > 0 ? path.join(plan.root, '.restore-quarantine', stamp) : null
+  const updatedFiles: Array<{ path: string; mode: number; sha256: string }> = []
+  const createdFiles: string[] = []
+  const quarantinedFiles = extraList.map((extra) => extra.path)
+
+  const journalFile = restoreJournalPath(plan.root)
+  const journal: RestoreJournalRecord = {
+    schema: 1,
+    txId,
+    phase: 'preparing',
+    startedAt: new Date().toISOString(),
+    backupDir: verified.backupDir,
+    mode: exact ? 'exact' : 'safe',
+    quarantineDir,
+    preimageDir,
+    updatedFiles,
+    createdFiles,
+    quarantinedFiles,
+  }
+  writeBufferAtomic(journalFile, `${JSON.stringify(journal, null, 2)}\n`, 0o600)
+
+  for (const { change, entry } of stagedWrites) {
+    const target = path.join(plan.root, ...entry.path.split('/'))
+    if (exists(target)) {
+      const prevStat = fs.lstatSync(target)
+      const prevBytes = fs.readFileSync(target)
+      const prevSha = sha256Bytes(prevBytes)
+      const preDest = path.join(preimageDir, ...entry.path.split('/'))
+      writeBufferAtomic(preDest, prevBytes, prevStat.mode & 0o777)
+      updatedFiles.push({ path: entry.path, mode: prevStat.mode & 0o777, sha256: prevSha })
+    } else if (change.action === 'create') {
+      createdFiles.push(entry.path)
+    } else {
+      createdFiles.push(entry.path)
+    }
+  }
+
+  // Stage 3: transition journal to `applying` before touching any store file.
+  journal.phase = 'applying'
+  writeBufferAtomic(journalFile, `${JSON.stringify(journal, null, 2)}\n`, 0o600)
+
+  let written = 0
+  for (let i = 0; i < stagedWrites.length; i += 1) {
+    const { entry, bytes } = stagedWrites[i]
+    onBeforeWrite?.(entry.path, i)
+    const target = path.join(plan.root, ...entry.path.split('/'))
     writeBufferAtomic(target, bytes, entry.mode)
     written += 1
   }
   const quarantinedExtra: string[] = []
-  let quarantineDir: string | null = null
-  if (exact && Array.isArray(plan.extra) && plan.extra.length > 0) {
-    const stamp = `${Date.now().toString(36)}-${process.pid}-${crypto.randomBytes(2).toString('hex')}`
-    quarantineDir = path.join(plan.root, '.restore-quarantine', stamp)
-    for (const extra of plan.extra) {
+  if (quarantineDir && extraList.length > 0) {
+    for (let i = 0; i < extraList.length; i += 1) {
+      const extra = extraList[i]
       assertSafeTarget(plan.root, extra.path)
+      onBeforeQuarantine?.(extra.path, i)
       const src = path.join(plan.root, ...extra.path.split('/'))
       if (!exists(src)) continue
       const dest = path.join(quarantineDir, ...extra.path.split('/'))
@@ -645,6 +931,12 @@ export function applyRestore({ plan, backupDir, exact = plan?.mode === 'exact' }
       quarantinedExtra.push(extra.path)
     }
   }
+
+  // Stage 4: mark journal `committed` and remove it.
+  journal.phase = 'committed'
+  writeBufferAtomic(journalFile, `${JSON.stringify(journal, null, 2)}\n`, 0o600)
+  cleanupRestoreJournalDir(plan.root)
+
   const consistency = verifyRestoredStoreConsistency({ root: plan.root })
   return {
     ...plan,

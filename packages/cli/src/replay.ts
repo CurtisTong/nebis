@@ -391,11 +391,176 @@ export interface RunCommandOptions {
   env?: NodeJS.ProcessEnv
   executor?: ResolvedExecutor
   input?: string | Buffer
+  /** Direct argv executed by the kernel without a shell (RPL-02). */
+  directArgv?: readonly string[]
+}
+
+const SHELL_META_OUTSIDE_QUOTES = new Set([';', '|', '&', '$', '`', '(', ')', '<', '>', '\n', '\r', '#', '*', '?', '~', '!', '{', '}'])
+const DIRECT_INTERPRETERS = new Set(['node', 'python', 'python3', 'sh', 'bash', 'zsh', 'ruby', 'perl', 'bun', 'deno'])
+const RUNTIME_INJECTION_ENV = new Set([
+  'NODE_OPTIONS',
+  'NODE_PATH',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'PYTHONSTARTUP',
+  'PYTHONPATH',
+  'RUBYOPT',
+  'RUBYLIB',
+  'PERL5OPT',
+  'PERL5LIB',
+  'BASH_ENV',
+  'ENV',
+])
+
+/**
+ * Split a command line into argv tokens without invoking a shell.
+ * Returns `null` if any shell metacharacter, redirection, chaining, command
+ * substitution, comment, or unbalanced quote is present.
+ */
+function splitCommandStrict(cmd: string): string[] | null {
+  const tokens: string[] = []
+  let current = ''
+  let hasToken = false
+  let quote: "'" | '"' | null = null
+  for (let i = 0; i < cmd.length; i += 1) {
+    const ch = cmd[i]
+    if (quote === "'") {
+      if (ch === "'") quote = null
+      else current += ch
+      continue
+    }
+    if (quote === '"') {
+      if (ch === '"') {
+        quote = null
+      } else if (ch === '$' || ch === '`') {
+        return null
+      } else if (ch === '\\' && i + 1 < cmd.length && (cmd[i + 1] === '"' || cmd[i + 1] === '\\')) {
+        current += cmd[i + 1]
+        i += 1
+      } else {
+        current += ch
+      }
+      continue
+    }
+    if (ch === "'" || ch === '"') {
+      quote = ch
+      hasToken = true
+      continue
+    }
+    if (ch === ' ' || ch === '\t') {
+      if (hasToken) {
+        tokens.push(current)
+        current = ''
+        hasToken = false
+      }
+      continue
+    }
+    if (SHELL_META_OUTSIDE_QUOTES.has(ch)) return null
+    current += ch
+    hasToken = true
+  }
+  if (quote !== null) return null
+  if (hasToken) tokens.push(current)
+  return tokens.length > 0 ? tokens : null
+}
+
+function isAllowedDirectInterpreter(token: string): boolean {
+  if (!token || token.includes('=')) return false
+  if (token === process.execPath) return true
+  // Only bare interpreter names (no `/` or `\`) are allowed, preventing
+  // workspace-local trojans like `./node` or `/tmp/evil/sh` from spoofing
+  // direct evaluator execution.
+  if (token.includes('/') || token.includes('\\')) return false
+  const base = token.toLowerCase().replace(/\.exe$/, '')
+  return DIRECT_INTERPRETERS.has(base)
+}
+
+function resolveSystemInterpreter(
+  token: string,
+  parentEnv: NodeJS.ProcessEnv,
+  blockedRoots: readonly string[],
+): string | null {
+  if (token === process.execPath || token === 'node' || token === 'node.exe') return process.execPath
+  const pathEnv = parentEnv.PATH ?? ''
+  const dirs = pathEnv.split(path.delimiter).filter(Boolean)
+  for (const dir of dirs) {
+    const candidate = path.join(dir, token)
+    try {
+      const stat = fs.statSync(candidate)
+      if (!stat.isFile()) continue
+      const real = fs.realpathSync(candidate)
+      const insideBlocked = blockedRoots.some((root) => {
+        const rel = path.relative(root, real)
+        return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+      })
+      if (insideBlocked) continue
+      return real
+    } catch {
+      /* continue searching PATH */
+    }
+  }
+  return null
+}
+
+interface DirectEvaluatorExec {
+  argv: string[]
+  resolvedPath: string
+}
+
+/**
+ * RPL-02: Verify that `cmd` directly invokes `evaluatorPath` with no shell
+ * chaining, no env overrides, and no pre-script interpreter flags (such as
+ * `node -e` / `node -r` / `sh -c`), and return the exact argv for the kernel
+ * to spawn directly (`shell: false`).
+ */
+function resolveDirectEvaluatorExec(
+  cmd: string,
+  evaluatorPath: string,
+  sampleCwd: string,
+  executorType: 'local' | 'docker',
+  parentEnv: NodeJS.ProcessEnv,
+  workspaceRoot: string,
+): DirectEvaluatorExec | null {
+  const tokens = splitCommandStrict(cmd)
+  if (!tokens) return null
+  let expectedReal: string
+  try {
+    const resolved = resolveReplayPath(sampleCwd, evaluatorPath, 'task.contract.evaluatorPath')
+    const stat = fs.lstatSync(resolved)
+    if (!stat.isFile()) return null
+    expectedReal = fs.realpathSync(resolved)
+  } catch {
+    return null
+  }
+  const matchesTarget = (token: string): boolean => {
+    if (!token || token.startsWith('-')) return false
+    try {
+      const candidate = path.isAbsolute(token) ? token : path.resolve(sampleCwd, token)
+      return fs.realpathSync(candidate) === expectedReal
+    } catch {
+      return false
+    }
+  }
+  if (matchesTarget(tokens[0])) {
+    const targetArg = executorType === 'docker' ? evaluatorPath : expectedReal
+    return { argv: [targetArg, ...tokens.slice(1)], resolvedPath: expectedReal }
+  }
+  if (tokens.length >= 2 && isAllowedDirectInterpreter(tokens[0]) && matchesTarget(tokens[1])) {
+    if (executorType === 'local') {
+      const runtime = resolveSystemInterpreter(tokens[0], parentEnv, [sampleCwd, workspaceRoot])
+      if (!runtime) return null
+      return { argv: [runtime, expectedReal, ...tokens.slice(2)], resolvedPath: expectedReal }
+    }
+    return { argv: [tokens[0], evaluatorPath, ...tokens.slice(2)], resolvedPath: expectedReal }
+  }
+  return null
 }
 
 export function runCommand(
   cmd: string,
-  { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input }: RunCommandOptions,
+  { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input, directArgv }: RunCommandOptions,
 ): ReplayCommandResult {
   const started = Date.now()
   let result: SpawnSyncReturns<string>
@@ -418,9 +583,12 @@ export function runCommand(
             mountSource: executor.mountSource ?? cwd,
             containerName,
             cmd,
+            directArgv,
           }),
         }
-      : { file: SHELL.file, args: [...SHELL.args, cmd] }
+      : Array.isArray(directArgv) && directArgv.length > 0
+        ? { file: directArgv[0], args: directArgv.slice(1) }
+        : { file: SHELL.file, args: [...SHELL.args, cmd] }
   try {
     result = spawnSync(invocation.file, invocation.args, {
       cwd,
@@ -504,6 +672,7 @@ interface ReplaySampleInternal extends ReplaySampleResult {
   receiptOk?: boolean
   evaluatorReason?: string | null
   failedRequired?: string[]
+  kernelExecuted?: boolean
   workdirBefore?: string | null
   workdirAfter?: string | null
   stateChanged?: boolean
@@ -641,6 +810,10 @@ export function runReplay(
   const receiptExpected = Boolean(
     task.contract && contractFlags.assertions.length > 0 && contractFlags.receiptRequired && !contractFlags.legacy,
   )
+  const evaluatorFileDigestBefore =
+    contractFlags.evaluatorPath
+      ? sha256Bytes(fs.readFileSync(resolveReplayPath(taskCwd, contractFlags.evaluatorPath, 'task.contract.evaluatorPath')))
+      : null
   const envFingerprint = environmentDigest(parentEnv, executor, {
     cwd: taskCwd,
     passed,
@@ -719,7 +892,31 @@ export function runReplay(
       const workdirBefore = workspaceDigest(sampleCwd).digest
       const sampleEnv: NodeJS.ProcessEnv = { ...env }
       let receiptFile: string | null = null
-      if (receiptExpected) {
+      let directExec: DirectEvaluatorExec | null = null
+      let evaluatorBound = true
+      if (receiptExpected && contractFlags.evaluatorPath) {
+        // RPL-02: when evaluatorPath is declared, the kernel resolves and
+        // spawns the evaluator directly without a shell. Commands that try to
+        // spoof binding via text/comments/chaining/eval flags or hijack the
+        // runtime via PATH/NODE_OPTIONS/etc. are not bound and never receive
+        // the evaluator digest or receipt path.
+        directExec = resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath, sampleCwd, executor.type, parentEnv, base)
+        const hasPathOverride = Object.keys(task.env ?? {}).some((key) => key.toUpperCase() === 'PATH')
+        if (!directExec) {
+          evaluatorBound = false
+        } else if (hasPathOverride || Object.keys(sampleEnv).some((key) => RUNTIME_INJECTION_ENV.has(key.toUpperCase()))) {
+          evaluatorBound = false
+          directExec = null
+        } else if (evaluatorFileDigestBefore) {
+          try {
+            const liveDigest = sha256Bytes(fs.readFileSync(directExec.resolvedPath))
+            if (liveDigest !== evaluatorFileDigestBefore) evaluatorBound = false
+          } catch {
+            evaluatorBound = false
+          }
+        }
+      }
+      if (receiptExpected && evaluatorBound) {
         // The evaluator learns the two digests it must echo; the receipt itself
         // goes to a per-sample file (or the last stdout line for exit cards).
         sampleEnv.NEBIS_EVALUATOR_DIGEST = contractFlags.evaluatorDigest ?? ''
@@ -744,6 +941,7 @@ export function runReplay(
         env: sampleEnv,
         executor: effectiveExecutor,
         input: artifact?.bytes,
+        ...(directExec && evaluatorBound ? { directArgv: directExec.argv } : {}),
       })
       const scored = scoreOf(task, command, artifact?.digest)
       let receipt: ReplaySampleInternal['receipt']
@@ -770,21 +968,12 @@ export function runReplay(
           minAssertions: contractFlags.minAssertions,
           rejectEmptyAssertions: contractFlags.rejectEmptyAssertions,
           requiredAssertions: contractFlags.requiredAssertions,
+          declaredAssertions: contractFlags.assertions.map((assertion) => assertion.id),
           hasEvaluatorPath: contractFlags.hasEvaluatorPath,
           side,
         }
         const check = checkEvaluatorReceipt(parsed, expected)
-        const evaluatorReferenced =
-          !contractFlags.evaluatorPath ||
-          (() => {
-            const norm = contractFlags.evaluatorPath.replace(/\\/g, '/').replace(/^\.\//, '')
-            const escaped = norm.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-            const winEscaped = norm.replace(/\//g, '\\\\').replace(/[.*+?^${}()|[\]]/g, '\\$&')
-            const posixRe = new RegExp(`(?:^|[\\s"'=;|&(])(?:\\.\\/)?${escaped}(?=$|[\\s"'=;|&)])`)
-            const winRe = new RegExp(`(?:^|[\\s"'=;|&(])(?:\\.\\\\)?${winEscaped}(?=$|[\\s"'=;|&)])`)
-            return posixRe.test(cmd) || winRe.test(cmd)
-          })()
-        if (check.ok && !evaluatorReferenced) {
+        if (!evaluatorBound) {
           receiptOk = false
           evaluatorReason = 'replay-evaluator-unbound'
         } else {
@@ -838,6 +1027,7 @@ export function runReplay(
         ...(receiptOk !== undefined ? { receiptOk } : {}),
         ...(evaluatorReason ? { evaluatorReason } : {}),
         ...(failedRequired ? { failedRequired } : {}),
+        ...(directExec && evaluatorBound ? { kernelExecuted: true } : {}),
         workdirBefore,
         workdirAfter,
         stateChanged: workdirBefore !== workdirAfter,
@@ -1039,6 +1229,11 @@ export function runReplay(
       evaluatorDigest: contractFlags.evaluatorDigest,
       inputDigest: baselineInputDigest,
       requiredAssertions: contractFlags.requiredAssertions,
+      kernelExecuted: Boolean(
+        contractFlags.hasEvaluatorPath &&
+          allSampleResults.length > 0 &&
+          allSampleResults.every((entry) => entry.kernelExecuted === true),
+      ),
       receipts,
       samples: evaluatorSamples,
     }

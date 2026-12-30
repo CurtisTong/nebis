@@ -207,6 +207,9 @@ usage.jsonl
 .tx/
 .ledger-quarantine/
 .restore-quarantine/
+.restore-journal/
+.queue-hmac.key
+.host-keys/
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */
@@ -463,6 +466,14 @@ export function readPendingStoreTx(scope: string, opts: StoreScopeOptions = {}):
  * unfinished or corrupted transaction journal left behind by a prior crash.
  */
 export function assertNoPendingStoreTx(scope: string, opts: StoreScopeOptions = {}): null {
+  const restoreJournal = path.join(layout(scope, opts).root, '.restore-journal', 'active.json')
+  if (exists(restoreJournal)) {
+    throw new StoreRecoveryError(
+      `unfinished restore journal at ${restoreJournal} in ${scope} scope; ` +
+        'run `nebis doctor --recover-tx --write` to roll back the interrupted restore before writing',
+      { txState: TX_STATES.VALID },
+    )
+  }
   const tx = readPendingStoreTx(scope, opts)
   if (!tx) return null
   throw new StoreRecoveryError(

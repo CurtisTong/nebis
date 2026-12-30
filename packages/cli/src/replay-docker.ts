@@ -154,6 +154,8 @@ export interface DockerArgsOptions {
   envNames?: string[]
   extraArgs?: string[]
   cmd: string
+  /** Optional direct argv executed by the kernel without `sh -c` (RPL-02). */
+  directArgv?: readonly string[]
   stdin?: boolean
   mount?: string
   mountSource?: string
@@ -167,6 +169,7 @@ export function dockerArgs({
   envNames = [],
   extraArgs = [],
   cmd,
+  directArgv,
   stdin = false,
   mount = 'rw',
   mountSource = cwd,
@@ -210,6 +213,10 @@ export function dockerArgs({
   }
   args.push('-e', 'HOME=/tmp', '-e', 'TMPDIR=/tmp')
   args.push(...safeExtraArgs)
-  args.push(image as string, 'sh', '-c', cmd)
+  if (Array.isArray(directArgv) && directArgv.length > 0) {
+    args.push(image as string, ...directArgv)
+  } else {
+    args.push(image as string, 'sh', '-c', cmd)
+  }
   return args
 }

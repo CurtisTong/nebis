@@ -97,6 +97,8 @@ export interface ReceiptExpectation {
   minAssertions: number
   rejectEmptyAssertions: boolean
   requiredAssertions: string[]
+  /** Declared assertion ids from `task.contract.assertions` (RPL-01). */
+  declaredAssertions?: readonly string[]
   hasEvaluatorPath: boolean
   /** Baseline is expected to fail required assertions; candidate must pass them. */
   side?: 'baseline' | 'candidate'
@@ -126,6 +128,8 @@ export interface ReplayEvaluatorSummary {
   requiredAssertions: string[]
   failedRequired: string[]
   receipts: { baseline: number; candidate: number; valid: number; expected: number }
+  /** True when the kernel directly spawned `evaluatorPath` without a shell (RPL-02). */
+  kernelExecuted?: boolean
   [key: string]: unknown
 }
 
@@ -572,10 +576,15 @@ export function checkEvaluatorReceipt(
   // not a valid evaluator receipt.
   if (!Array.isArray(raw.assertions)) return invalid()
   const assertions: Array<{ id: string; passed: boolean }> = []
+  const seenAssertionIds = new Set<string>()
   for (const entry of raw.assertions) {
     if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return invalid()
     const item = entry as Record<string, unknown>
     if (typeof item.id !== 'string' || !item.id.trim() || typeof item.passed !== 'boolean') return invalid()
+    // RPL-01: reject duplicate assertion IDs so receipts cannot pad total/minAssertions
+    // or shadow a failing required assertion with an earlier passing duplicate.
+    if (seenAssertionIds.has(item.id)) return invalid()
+    seenAssertionIds.add(item.id)
     assertions.push({ id: item.id, passed: item.passed })
   }
   if (assertions.length !== raw.total) return invalid()
@@ -593,6 +602,15 @@ export function checkEvaluatorReceipt(
   }
   if (expected.inputDigest && receipt.inputDigest !== expected.inputDigest) {
     return { ok: false, reason: 'replay-input-changed', receipt, failedRequired: [] }
+  }
+  // RPL-01: every assertion reported by the receipt must be a member of the
+  // contract's declared assertion set, so undeclared assertions cannot satisfy
+  // total/minAssertions or pass silently.
+  if (Array.isArray(expected.declaredAssertions)) {
+    const declaredSet = new Set(expected.declaredAssertions)
+    if (assertions.some((entry) => !declaredSet.has(entry.id))) {
+      return { ok: false, reason: 'replay-evaluator-invalid', receipt, failedRequired: [] }
+    }
   }
   if (receipt.total === 0 && expected.rejectEmptyAssertions) {
     return { ok: false, reason: 'replay-empty-assertions', receipt, failedRequired: [] }

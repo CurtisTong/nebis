@@ -34,6 +34,27 @@ function makeLockpackages(packages, cliVersion) {
 const error = (code) => Object.assign(new Error(code), { stderr: `npm error code ${code}` })
 const absent = () => new Response(null, { status: 404 })
 
+function makeProvenanceResponse(pkg, { commit = sha, repository = 'https://github.com/CurtisTong/nebis', workflow = '.github/workflows/release.yml', ref = 'refs/tags/v1.2.3' } = {}) {
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const statement = {
+    _type: 'https://in-toto.io/Statement/v1',
+    subject: [{ name: `pkg:npm/${encodeURIComponent(pkg.name)}@${pkg.version}`, digest: { sha512: sha512Hex } }],
+    predicateType: 'https://slsa.dev/provenance/v1',
+    predicate: {
+      buildDefinition: {
+        externalParameters: { workflow: { repository, ref, path: workflow } },
+        resolvedDependencies: [{ uri: `git+${repository}@${ref}`, digest: { gitCommit: commit } }],
+      },
+    },
+  }
+  return Response.json({
+    attestations: [{
+      predicateType: 'https://slsa.dev/provenance/v1',
+      bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString('base64') } },
+    }],
+  })
+}
+
 // 所有外部调用均由替身提供。时钟只在显式等待时向前推进。
 function fixture({ versions = {}, filter = null } = {}) {
   const packages = makePackages(versions)
@@ -73,7 +94,7 @@ function fixture({ versions = {}, filter = null } = {}) {
         const pkg = packages.find((item) => item.name === name && item.version === ver)
         if (!pkg) throw new Error(`意料外的 provenance 查询 ${url}`)
         attestations.push({ name, version: ver, signal: opts.signal })
-        return io.provenance?.(pkg, url) ?? Response.json({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1' }] })
+        return io.provenance?.(pkg, url) ?? makeProvenanceResponse(pkg)
       }
       const pkg = packages.find(({ name, version: v }) =>
         url === `${registry}/${encodeURIComponent(name)}` ||

@@ -163,6 +163,14 @@ escalation from a serious one without opening the file.
 - `evidence-observation-ambiguous(<ids>)`: the same `observationId` appears in
   more than one retained row (for example across stores). The kernel fails
   closed instead of picking one by traversal order.
+- `evidence-record-digest-mismatch(<ids>)`: the live queue record's
+  `recordDigest` no longer matches the digest frozen in `evidenceSnapshot` at
+  propose time, indicating the original queue record was modified after filing.
+- `evidence-auth-invalid(<ids>)`: the queue record's HMAC authentication tag
+  (`auth`) failed verification against the store/host key or disagreed with the
+  claimed `source`/`hostId`.
+- `evidence-auth-unsigned(<ids>)`: a queue row claiming a privileged source
+  (`native-hook` or `plugin`) lacks an HMAC signature in an HMAC-enabled store.
 - `evidence-not-independent(<sessions-or-tasks>)`: multiple evidence entries
   share the same session or task id; duplicate citations from one session/task
   do not count as independent evidence and do not inflate derived confidence.
@@ -361,13 +369,13 @@ one it overrode (`gate:replay-not-improved(tie)`):
   `replay-required-assertion-failed`: the receipt's assertion set is empty,
   smaller than `minAssertions`, or missing a required assertion.
 - `replay-evaluator-invalid` / `replay-evaluator-unbound`: the evaluator
-  produced no parseable `nebis-evaluator-receipt/v1` receipt, or its
-  `evaluatorDigest` does not bind the declared evaluator/command digest (a
-  missing receipt on a card that declared `evaluatorPath` is `unbound`). The
-  kernel passes the expected digests to the command via environment variables,
-  so a command that echoes them without actually executing `evaluatorPath` is
-  not detected: the receipt binds the declared digest, not the act of running
-  that file.
+  produced no parseable `nebis-evaluator-receipt/v1` receipt, reported duplicate
+  or undeclared assertion IDs, or its `evaluatorDigest` does not bind the
+  declared evaluator/command digest (a missing receipt on a card that declared
+  `evaluatorPath` is `unbound`). When `evaluatorPath` is declared, the kernel
+  resolves and spawns the evaluator directly without a shell (`evaluator.kernelExecuted`),
+  rejecting command-text spoofing, wrapper flags, workspace-local trojan
+  interpreters, and runtime-injection environment overrides.
 - `replay-input-changed`: the receipt's `inputDigest` does not match the
   recorded input.
 - `replay-state-contaminated`: a sample wrote to the shared workspace; the

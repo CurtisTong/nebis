@@ -306,11 +306,21 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     const ledgerDigest = typeof last?.proposalDigest === 'string' ? last.proposalDigest : null
     const status = ledgerDigest === null ? 'legacy' : ledgerDigest === computed ? 'ok' : 'mismatch'
     const snapshot = Array.isArray(found.evidenceSnapshot) ? evidenceDigestOf(found.evidenceSnapshot as never) : null
+    const observed = observedSessions(scope, cwd)
+    const liveResolutions = resolveEvidence(storedProposal, observed, { proposalScope: scope, cwd })
+    const recordDigestTampered = liveResolutions.some(
+      (entry) =>
+        entry.reason === 'record-digest-mismatch' ||
+        entry.reason === 'auth-invalid' ||
+        entry.reason === 'auth-unsigned',
+    )
     const evidenceStatus = snapshot === null
       ? 'legacy'
-      : typeof found.evidenceDigest === 'string' && found.evidenceDigest === snapshot
-        ? 'ok'
-        : 'mismatch'
+      : recordDigestTampered
+        ? 'mismatch'
+        : typeof found.evidenceDigest === 'string' && found.evidenceDigest === snapshot
+          ? 'ok'
+          : 'mismatch'
     finish(
       {
         id,
@@ -330,7 +340,14 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       ].join('\n'),
       status === 'mismatch'
         ? { code: 3, error: `${id} proposal digest mismatch: the file changed after the ledger recorded it` }
-        : {},
+        : evidenceStatus === 'mismatch'
+          ? {
+              code: 3,
+              error: recordDigestTampered
+                ? `${id} evidence record digest mismatch: original queue record was modified`
+                : `${id} evidence digest mismatch: evidenceSnapshot does not match evidenceDigest`,
+            }
+          : {},
     )
     return
   }

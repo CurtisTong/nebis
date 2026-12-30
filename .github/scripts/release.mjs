@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process'
-import { createHash } from 'node:crypto'
+import { createHash, verify as cryptoVerify, X509Certificate } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -67,10 +67,215 @@ export function validatePackageLock({ rootDir = process.cwd(), readJson: read = 
   return { root, lock, manifests }
 }
 
-function computePackageDigest({ name, version, integrity, files = [] }) {
+export function computePackageDigest({ name, version, integrity, files = [] }) {
   return createHash('sha256')
     .update(JSON.stringify({ name, version, integrity, files: [...files].sort() }))
     .digest('hex')
+}
+
+export function integrityToSha512Hex(integrity) {
+  if (typeof integrity !== 'string' || !integrity.startsWith('sha512-')) return null
+  const b64 = integrity.slice('sha512-'.length)
+  if (!b64) return null
+  const buf = Buffer.from(b64, 'base64')
+  return buf.length === 64 ? buf.toString('hex') : null
+}
+
+function normalizeRepoUrl(url) {
+  if (typeof url !== 'string' || !url.trim()) return null
+  return url
+    .trim()
+    .replace(/^git\+/, '')
+    .replace(/@.*$/, '')
+    .replace(/\.git$/i, '')
+    .replace(/\/+$/, '')
+    .toLowerCase()
+}
+
+function normalizeWorkflowPath(value) {
+  if (typeof value !== 'string' || !value.trim()) return null
+  return value.trim().replace(/^\.\//, '')
+}
+
+function dssePae(payloadType, payloadBytes) {
+  const typeBytes = Buffer.from(String(payloadType), 'utf8')
+  const header = Buffer.from(`DSSEv1 ${typeBytes.length} `, 'utf8')
+  const mid = Buffer.from(` ${payloadBytes.length} `, 'utf8')
+  return Buffer.concat([header, typeBytes, mid, payloadBytes])
+}
+
+/**
+ * If a Sigstore/Fulcio X.509 certificate is attached in `bundle.verificationMaterial`,
+ * cryptographically verify the DSSE PAE signature with Node's built-in `node:crypto`.
+ */
+function verifyDsseSignatureIfMaterialPresent(bundle, dsseEnvelope, payloadBytes) {
+  const vm = bundle?.verificationMaterial
+  if (!vm || typeof vm !== 'object') return { ok: true, cryptoVerified: false }
+  const certB64 =
+    vm?.certificate?.rawBytes ??
+    vm?.x509CertificateChain?.certificates?.[0]?.rawBytes ??
+    null
+  if (typeof certB64 !== 'string' || !certB64.trim()) return { ok: true, cryptoVerified: false }
+  const sigs = Array.isArray(dsseEnvelope?.signatures) ? dsseEnvelope.signatures : []
+  if (sigs.length === 0) return { ok: false, reason: 'missing-dsse-signature' }
+  const payloadType = typeof dsseEnvelope?.payloadType === 'string' && dsseEnvelope.payloadType
+    ? dsseEnvelope.payloadType
+    : 'application/vnd.in-toto+json'
+  const pae = dssePae(payloadType, payloadBytes)
+  let cert
+  try {
+    cert = new X509Certificate(Buffer.from(certB64, 'base64'))
+  } catch {
+    return { ok: false, reason: 'invalid-signing-certificate' }
+  }
+  for (const sigEntry of sigs) {
+    if (typeof sigEntry?.sig !== 'string' || !sigEntry.sig.trim()) continue
+    const sigBytes = Buffer.from(sigEntry.sig, 'base64')
+    try {
+      if (cryptoVerify('sha256', pae, cert.publicKey, sigBytes) || cryptoVerify(null, pae, cert.publicKey, sigBytes)) {
+        return { ok: true, cryptoVerified: true }
+      }
+    } catch {
+      /* try next signature */
+    }
+  }
+  return { ok: false, reason: 'invalid-dsse-signature' }
+}
+
+/**
+ * REL-02: Verify SLSA provenance attestations against the expected package
+ * tarball sha512, source repository, commit SHA, and workflow path.
+ */
+export function verifyProvenanceAttestations(
+  pkg,
+  attestations,
+  {
+    expectedRepository = null,
+    expectedWorkflow = '.github/workflows/release.yml',
+    expectedRef = null,
+  } = {},
+) {
+  const list = Array.isArray(attestations) ? attestations : []
+  if (list.length === 0) {
+    return { verified: false, reason: 'no-attestations' }
+  }
+  const expectedSha512 = integrityToSha512Hex(pkg?.integrity)
+  if (!expectedSha512) {
+    return { verified: false, reason: 'invalid-package-integrity' }
+  }
+  const expectedRepo = normalizeRepoUrl(expectedRepository)
+  const expectedWf = normalizeWorkflowPath(expectedWorkflow)
+  const expectedCommit = typeof pkg?.sha === 'string' && /^[0-9a-f]{40}$/i.test(pkg.sha)
+    ? pkg.sha.toLowerCase()
+    : null
+
+  const slsaItems = list.filter(
+    (item) => typeof item?.predicateType === 'string' && item.predicateType.startsWith('https://slsa.dev/provenance/'),
+  )
+  if (slsaItems.length === 0) {
+    return { verified: false, reason: 'missing-slsa-provenance' }
+  }
+
+  let lastReason = 'invalid-provenance-bundle'
+  for (const item of slsaItems) {
+    const dsseEnvelope = item?.bundle?.dsseEnvelope
+    const payloadB64 = dsseEnvelope?.payload
+    if (typeof payloadB64 !== 'string' || !payloadB64.trim()) {
+      lastReason = 'missing-dsse-payload'
+      continue
+    }
+    const payloadBytes = Buffer.from(payloadB64, 'base64')
+    const sigCheck = verifyDsseSignatureIfMaterialPresent(item?.bundle, dsseEnvelope, payloadBytes)
+    if (!sigCheck.ok) {
+      lastReason = sigCheck.reason
+      continue
+    }
+    let statement
+    try {
+      statement = JSON.parse(payloadBytes.toString('utf8'))
+    } catch {
+      lastReason = 'invalid-dsse-payload-json'
+      continue
+    }
+    const subjects = Array.isArray(statement?.subject) ? statement.subject : []
+    const matchedSubject = subjects.find((subj) => {
+      const subjHex = typeof subj?.digest?.sha512 === 'string' ? subj.digest.sha512.toLowerCase() : null
+      if (subjHex !== expectedSha512) return false
+      if (typeof subj?.name !== 'string' || !subj.name) return false
+      let decodedName = subj.name
+      try { decodedName = decodeURIComponent(subj.name) } catch { /* keep raw */ }
+      return decodedName === `pkg:npm/${pkg.name}@${pkg.version}` || decodedName.endsWith(`/${pkg.name}@${pkg.version}`)
+    })
+    if (!matchedSubject) {
+      lastReason = 'subject-digest-or-name-mismatch'
+      continue
+    }
+
+    const predicate = statement?.predicate ?? {}
+    let repository = null
+    let workflow = null
+    let commit = null
+    let ref = null
+
+    if (predicate.buildDefinition && typeof predicate.buildDefinition === 'object') {
+      const extWf = predicate.buildDefinition.externalParameters?.workflow ?? {}
+      repository = typeof extWf.repository === 'string' ? extWf.repository : null
+      workflow = typeof extWf.path === 'string' ? extWf.path : null
+      ref = typeof extWf.ref === 'string' ? extWf.ref : null
+      const deps = Array.isArray(predicate.buildDefinition.resolvedDependencies)
+        ? predicate.buildDefinition.resolvedDependencies
+        : []
+      const repoNorm = normalizeRepoUrl(repository)
+      for (const dep of deps) {
+        const depCommit = dep?.digest?.gitCommit ?? dep?.digest?.sha1 ?? null
+        if (typeof depCommit !== 'string' || !/^[0-9a-f]{40}$/i.test(depCommit)) continue
+        const depRepo = normalizeRepoUrl(dep?.uri)
+        if (!repoNorm || !depRepo || depRepo === repoNorm) {
+          commit = depCommit.toLowerCase()
+          if (!repository && typeof dep?.uri === 'string') repository = dep.uri.replace(/^git\+/, '').replace(/@[^/]+$/, '')
+          break
+        }
+      }
+      if (!commit) {
+        const ghSha = predicate.buildDefinition.internalParameters?.github?.sha
+        if (typeof ghSha === 'string' && /^[0-9a-f]{40}$/i.test(ghSha)) commit = ghSha.toLowerCase()
+      }
+    } else if (predicate.invocation?.configSource) {
+      const cfg = predicate.invocation.configSource
+      repository = typeof cfg.uri === 'string' ? cfg.uri.replace(/^git\+/, '').replace(/@[^/]+$/, '') : null
+      workflow = typeof cfg.entryPoint === 'string' ? cfg.entryPoint : null
+      const rawCommit = cfg.digest?.sha1 ?? cfg.digest?.gitCommit ?? null
+      if (typeof rawCommit === 'string' && /^[0-9a-f]{40}$/i.test(rawCommit)) commit = rawCommit.toLowerCase()
+    }
+
+    const repoNorm = normalizeRepoUrl(repository)
+    const wfNorm = normalizeWorkflowPath(workflow)
+    if (!repoNorm || (expectedRepo && repoNorm !== expectedRepo)) {
+      lastReason = `repository-mismatch(${repository ?? 'missing'})`
+      continue
+    }
+    if (!commit || (expectedCommit && commit !== expectedCommit)) {
+      lastReason = `commit-mismatch(${commit ?? 'missing'})`
+      continue
+    }
+    if (!wfNorm || (expectedWf && wfNorm !== expectedWf)) {
+      lastReason = `workflow-mismatch(${workflow ?? 'missing'})`
+      continue
+    }
+    if (expectedRef && (!ref || ref !== expectedRef)) {
+      lastReason = `ref-mismatch(${ref ?? 'missing'})`
+      continue
+    }
+    return {
+      verified: true,
+      subjectDigest: expectedSha512,
+      repository: repoNorm,
+      workflow: wfNorm,
+      commit,
+      ...(ref ? { ref } : {}),
+    }
+  }
+  return { verified: false, reason: lastReason }
 }
 
 function workflowRunFromEnv(env = process.env) {
@@ -146,10 +351,21 @@ export function buildReleaseManifest({
       ? [...data.files]
       : Array.isArray(manifest.files) ? [...manifest.files] : []
     const provenance = data.provenance ?? null
-    const packageDigest = data.packageDigest
-      ?? (integrity ? computePackageDigest({ name: manifest.name, version, integrity, files }) : null)
+    const computedDigest = integrity ? computePackageDigest({ name: manifest.name, version, integrity, files }) : null
+    if (data.packageDigest && computedDigest && data.packageDigest !== computedDigest) {
+      throw new Error(`${manifest.name} packageDigest 与计算摘要不一致（期望 ${computedDigest}，实际 ${data.packageDigest}）`)
+    }
+    const packageDigest = data.packageDigest ?? computedDigest
     const entry = { version, integrity, gitHead, provenance, files, packageDigest }
     if (data.status) entry.status = data.status
+    if (
+      gitSha &&
+      gitHead &&
+      data.status !== 'skipped-historical' &&
+      String(gitHead).toLowerCase() !== String(gitSha).toLowerCase()
+    ) {
+      throw new Error(`${manifest.name} gitHead (${gitHead}) 与发布 gitSha (${gitSha}) 不一致`)
+    }
     packageEntries[manifest.name] = entry
   }
   const head = gitSha
@@ -183,7 +399,10 @@ export function buildReleaseManifest({
 /**
  * RELEASE-002: reject incomplete manifests before they become release records.
  */
-export function validateReleaseManifest(manifest, { requireProvenance = true } = {}) {
+export function validateReleaseManifest(
+  manifest,
+  { requireProvenance = true, expectedRepository = null, expectedWorkflow = null } = {},
+) {
   const problems = []
   if (!manifest || typeof manifest !== 'object') throw new Error('发布清单校验失败：清单不是对象')
   if (manifest.schema !== 1) problems.push(`schema 应为 1，实际 ${manifest.schema}`)
@@ -191,6 +410,9 @@ export function validateReleaseManifest(manifest, { requireProvenance = true } =
     if (typeof manifest[field] !== 'string' || !manifest[field].trim()) {
       problems.push(`缺少 ${field}`)
     }
+  }
+  if (typeof manifest.gitSha === 'string' && manifest.gitSha.trim() && !/^[0-9a-f]{40}$/i.test(manifest.gitSha)) {
+    problems.push(`gitSha 格式无效: ${manifest.gitSha}`)
   }
   const entries = manifest.packages && typeof manifest.packages === 'object' ? manifest.packages : {}
   const names = Object.keys(entries)
@@ -206,14 +428,63 @@ export function validateReleaseManifest(manifest, { requireProvenance = true } =
     }
     if (typeof entry.gitHead !== 'string' || !/^[0-9a-f]{40}$/i.test(entry.gitHead)) {
       problems.push(`${name} 缺少 gitHead`)
+    } else if (
+      entry.status !== 'skipped-historical' &&
+      typeof manifest.gitSha === 'string' &&
+      /^[0-9a-f]{40}$/i.test(manifest.gitSha) &&
+      entry.gitHead.toLowerCase() !== manifest.gitSha.toLowerCase()
+    ) {
+      problems.push(`${name} gitHead (${entry.gitHead}) 与 manifest.gitSha (${manifest.gitSha}) 不一致`)
     }
     if (!Array.isArray(entry.files)) problems.push(`${name} 缺少 files[]`)
-    if (typeof entry.packageDigest !== 'string' || !entry.packageDigest) problems.push(`${name} 缺少 packageDigest`)
-    if (requireProvenance) {
+    if (typeof entry.packageDigest !== 'string' || !/^[0-9a-f]{64}$/i.test(entry.packageDigest)) {
+      problems.push(`${name} 缺少 packageDigest`)
+    } else if (
+      typeof entry.version === 'string' &&
+      entry.version &&
+      typeof entry.integrity === 'string' &&
+      entry.integrity.startsWith('sha512-') &&
+      Array.isArray(entry.files)
+    ) {
+      const expectedDigest = computePackageDigest({
+        name,
+        version: entry.version,
+        integrity: entry.integrity,
+        files: entry.files,
+      })
+      if (entry.packageDigest !== expectedDigest) {
+        problems.push(`${name} packageDigest 不一致（期望 ${expectedDigest}，实际 ${entry.packageDigest}）`)
+      }
+    }
+    if (requireProvenance && entry.status !== 'skipped-historical') {
       if (!entry.provenance || typeof entry.provenance !== 'object') {
         problems.push(`${name} 缺少 provenance`)
-      } else if (entry.provenance.present !== true && entry.status !== 'skipped-historical') {
+      } else if (entry.provenance.present !== true) {
         problems.push(`${name} provenance 未确认（present !== true）`)
+      } else if (entry.provenance.verified !== true) {
+        problems.push(`${name} provenance 身份与来源未通过核验（${entry.provenance.reason ?? 'verified !== true'}）`)
+      } else {
+        const expectedSha512 = integrityToSha512Hex(entry.integrity)
+        if (!expectedSha512 || typeof entry.provenance.subjectDigest !== 'string' || entry.provenance.subjectDigest !== expectedSha512) {
+          problems.push(`${name} provenance subjectDigest 缺失或与 integrity 不一致`)
+        }
+        if (
+          typeof entry.provenance.commit !== 'string' ||
+          !/^[0-9a-f]{40}$/i.test(entry.provenance.commit) ||
+          (typeof entry.gitHead === 'string' && entry.provenance.commit.toLowerCase() !== entry.gitHead.toLowerCase())
+        ) {
+          problems.push(`${name} provenance commit (${entry.provenance.commit ?? '缺失'}) 与 gitHead (${entry.gitHead}) 不一致`)
+        }
+        if (typeof entry.provenance.repository !== 'string' || !entry.provenance.repository.trim()) {
+          problems.push(`${name} provenance 缺少 repository`)
+        } else if (expectedRepository && normalizeRepoUrl(entry.provenance.repository) !== normalizeRepoUrl(expectedRepository)) {
+          problems.push(`${name} provenance repository (${entry.provenance.repository}) 与期望不符`)
+        }
+        if (typeof entry.provenance.workflow !== 'string' || !entry.provenance.workflow.trim()) {
+          problems.push(`${name} provenance 缺少 workflow`)
+        } else if (expectedWorkflow && normalizeWorkflowPath(entry.provenance.workflow) !== normalizeWorkflowPath(expectedWorkflow)) {
+          problems.push(`${name} provenance workflow (${entry.provenance.workflow}) 与期望不符`)
+        }
       }
     }
   }
@@ -646,12 +917,38 @@ async function readProvenance(pkg, io) {
   const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
   if (io.getProvenance) return io.getProvenance(pkg, url)
   const response = await io.get(url, { signal: AbortSignal.timeout(20_000), redirect: 'error' })
-  if (response.status === 404) return { url, present: false, count: 0, predicateTypes: [] }
+  if (response.status === 404) return { url, present: false, verified: false, reason: 'not-found', count: 0, predicateTypes: [] }
   if (!response.ok) throw new Error(`${pkg.id} provenance 查询失败 HTTP ${response.status}`)
   const body = await response.json()
   const attestations = Array.isArray(body?.attestations) ? body.attestations : []
   const predicateTypes = [...new Set(attestations.map((item) => item?.predicateType).filter(Boolean))]
-  return { url, present: attestations.length > 0, count: attestations.length, predicateTypes }
+  const expectedRepository = io.expectedRepository
+    ?? (process.env.GITHUB_REPOSITORY
+      ? `${process.env.GITHUB_SERVER_URL || 'https://github.com'}/${process.env.GITHUB_REPOSITORY}`
+      : 'https://github.com/CurtisTong/nebis')
+  const expectedWorkflow = io.expectedWorkflow ?? '.github/workflows/release.yml'
+  const expectedRef = io.ref ?? process.env.GITHUB_REF ?? process.env.RELEASE_REF ?? null
+  const check = verifyProvenanceAttestations(pkg, attestations, {
+    expectedRepository,
+    expectedWorkflow,
+    expectedRef: typeof expectedRef === 'string' && expectedRef.startsWith('refs/tags/') ? expectedRef : null,
+  })
+  return {
+    url,
+    present: attestations.length > 0,
+    verified: check.verified,
+    count: attestations.length,
+    predicateTypes,
+    ...(check.verified
+      ? {
+          subjectDigest: check.subjectDigest,
+          repository: check.repository,
+          workflow: check.workflow,
+          commit: check.commit,
+          ...(check.ref ? { ref: check.ref } : {}),
+        }
+      : { reason: check.reason }),
+  }
 }
 
 async function verify(packages, io) {

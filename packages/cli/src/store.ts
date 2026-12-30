@@ -47,6 +47,7 @@ import {
 import { LedgerWriteError, type FileModeOption } from './ledger.js'
 import { replayDefinitionKey, replayRunDigest } from './replay-contract.js'
 import { evidenceDigestOf, evidenceStatusOf, proposalDigestOf, snapshotEvidence } from './evidence-chain.js'
+import { signQueueRecord } from './queue-auth.js'
 import type { EvidenceUsageLike } from './evidence-chain.js'
 
 export * from './store-lock.js'
@@ -704,7 +705,14 @@ export function skillVersions(scope: string, name: string, opts: StoreScopeOptio
 
 export function appendQueue(scope: string, record: unknown, opts: StoreScopeOptions = {}): string {
   const paths = layout(scope, opts)
-  return appendJsonl(path.join(paths.queue, `${today()}.jsonl`), record, writeMode(scope))
+  const rec = record && typeof record === 'object' && !Array.isArray(record) ? (record as Record<string, unknown>) : null
+  // Native-hook records written through `nebis hook` are signed with a
+  // dedicated per-host key (`.host-keys/<tool>.key`) so host identities are
+  // cryptographically distinct from the store-wide key used by other sources.
+  const signed = rec
+    ? signQueueRecord(paths.root, rec, { useHostKey: rec.source === 'native-hook' })
+    : record
+  return appendJsonl(path.join(paths.queue, `${today()}.jsonl`), signed, writeMode(scope))
 }
 
 export function readQueue(scope: string, date: string = today(), opts: StoreScopeOptions = {}): QueueRecord[] {

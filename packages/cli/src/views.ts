@@ -19,6 +19,7 @@ import { LedgerWriteError } from './ledger.js'
 import { readJson } from './util.js'
 import { out } from './cli-core.js'
 import { evidenceRecordDigest } from './evidence-chain.js'
+import { verifyQueueRecordAuth } from './queue-auth.js'
 import type { EvidenceSessionScope } from './evidence-chain.js'
 import type { ConfigSource, ScopeName } from './scope.js'
 import type { MemoryRecord, QueueRecord, SkillVersionEntry, StoredProposal } from './store.js'
@@ -71,6 +72,8 @@ export type ObservedQueueRecord = {
   observedAt?: string | null
   queueDay?: string | null
   recordDigest?: string | null
+  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy'
+  authHostId?: string | null
   [key: string]: unknown
 }
 
@@ -520,8 +523,10 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
   // a row with an unreadable timestamp is still an observation.
   for (const current of new Set([scope, 'project', 'user'])) {
     try {
+      const storeRoot = layout(current, { cwd }).root
       for (const { day, record } of readQueueRowEntries(current, { cwd })) {
         if (typeof record?.session !== 'string' || record.session === '') continue
+        const authCheck = verifyQueueRecordAuth(storeRoot, record as unknown as Record<string, unknown>)
         // Records written before the field cannot be classified; `unknown` is
         // not `agent`, so they neither vouch nor accuse.
         const source =
@@ -574,6 +579,8 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
             observedAt,
             queueDay: day,
             recordDigest: evidenceRecordDigest(record),
+            authStatus: authCheck.status,
+            authHostId: authCheck.hostId,
           }
           const key = `${current}:${recordId}`
           // Keep the first row for a namespaced key; the index below carries

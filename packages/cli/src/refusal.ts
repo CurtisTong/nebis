@@ -319,6 +319,18 @@ export const REFUSAL_ADVICE: Record<string, BilingualText> = {
     en: 'the same observationId exists in more than one retained row; the kernel will not pick one for you',
     zh: '同一个 observationId 在保留的队列里出现了多次；内核不会替你挑其中一条',
   },
+  'evidence-record-digest-mismatch': {
+    en: 'the live queue record digest no longer matches the frozen evidenceSnapshot digest; the original observation was modified',
+    zh: '队列中原始记录的摘要与提案冻结的 evidenceSnapshot 不一致，原始观测记录已被修改',
+  },
+  'evidence-auth-invalid': {
+    en: 'the queue record HMAC authentication failed or disagreed with its claimed host/source identity',
+    zh: '队列记录的 HMAC 认证未通过，或与其声称的宿主/来源身份不一致',
+  },
+  'evidence-auth-unsigned': {
+    en: 'a privileged host/plugin queue record lacks an HMAC signature in an authenticated store',
+    zh: '启用 HMAC 认证的存储中，声称来自宿主/插件的队列记录缺少有效签名',
+  },
   'add-over-existing': {
     en: 'the target now exists, so an add would overwrite it; re-propose it as an amend',
     zh: '目标现在已经存在，新建会覆盖它；改成「改写」重新提案',
@@ -483,6 +495,9 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^evidence-observation-source-mismatch/i, 'evidence-observation-source-mismatch', 'evidence'],
   [/^evidence-project-mismatch/i, 'evidence-project-mismatch', 'evidence'],
   [/^evidence-observation-ambiguous/i, 'evidence-observation-ambiguous', 'evidence'],
+  [/^evidence-record-digest-mismatch/i, 'evidence-record-digest-mismatch', 'evidence'],
+  [/^evidence-auth-invalid/i, 'evidence-auth-invalid', 'evidence'],
+  [/^evidence-auth-unsigned/i, 'evidence-auth-unsigned', 'evidence'],
   [/^memory base hash mismatch/i, 'memory-base-hash-mismatch', 'evidence'],
 
   [/^base hash mismatch/i, 'base-hash-mismatch', 'stale'],
