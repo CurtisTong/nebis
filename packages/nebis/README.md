@@ -2,11 +2,11 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-`npx @nebis/nebis` entry point.
+`npx @nebis/nebis` entry point for **nebis** — the local, auditable security supply-chain and verification gate for Agent Skills and rules.
 
 The bare name `nebis` is refused by npm as too similar to existing packages (`redis`,
-`tebs`), so this metapackage lives under the scope. The kernel lives in
-`@nebis/cli`. This package exists only to make that invocation work and to pin
+`tebs`), so this metapackage lives under the scope. The offline kernel lives in
+`@nebis/cli`; this package exists only to make `npx @nebis/nebis` work and pin
 a compatible kernel version.
 
 Try the offline loop without installing anything:

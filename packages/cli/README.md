@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-`@nebis/cli` is the local command-line kernel for nebis, the offline supply-chain and adoption gate for Agent Skills and rules. It checks team release signatures and digests, captures session signals, validates proposals, and generates reports without model calls, network connections, or credentials.
+`@nebis/cli` is the local command-line kernel for nebis, the offline **security supply-chain and verification gate** for Agent Skills and rules. It verifies team release signatures, whole-package digests, policy admission, and versioned revocations, captures session signals, validates proposals, and writes a hash-chained local audit trail—without model calls, network connections, or credentials.
 
 Requires **Node.js 20+**. Install globally and run the isolated demo (or run `npx @nebis/nebis` without installing; see the main README for npx hook wiring):
 

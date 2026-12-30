@@ -2,7 +2,7 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-The `nebis` skill for the Agent Skills ecosystem ([agentskills.io](https://agentskills.io/specification)). Pairs with `@nebis/cli`.
+The `nebis` skill for the Agent Skills ecosystem ([agentskills.io](https://agentskills.io/specification)). Pairs with `@nebis/cli`—the offline security supply-chain and verification gate for Agent Skills and rules.
 
 ## Install
 

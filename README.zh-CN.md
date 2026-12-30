@@ -6,33 +6,52 @@
 
 [English](README.md) | **简体中文**
 
-nebis 是一个本地、可审计的 **Agent Skills / Rules 供应链与采纳闸门**。它核验进入工作流的技能发布与变更是否带有离线可查的证据：由策略信任的 Ed25519 发布签名与重算后的清单摘要、管理员托管目录下的策略准入，以及变更提案的行为证据；每一次采纳、拒绝与分发都写入只追加的审计轨迹。它位于 Claude Code、Codex、ZCode、opencode 等编码智能体之上而不替代它们，并保留从失败与用户纠正出发、经复盘与提案形成可审阅规则/SOP/技能的闭环；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。CLI 内核不调用模型、不发起联网请求，默认也不会在未经审阅时自动采纳任何改动。
+nebis 是一个本地、可审计的 **Agent Skills / Rules 安全供应链与复核闸门**。在技能发布或规则变更进入你的编码智能体（Claude Code、Codex CLI、opencode、ZCode 等）之前，内核先离线核验可查证据：受信任的 Ed25519 发布签名与整包摘要、托管团队策略准入、版本化撤销状态，以及变更提案的行为证据；每一次采纳、拒绝、撤销与分发都记入哈希链本地账本。
+
+它位于编码智能体之上而不替代它们，**不调用模型、不发起联网请求、默认不自动采纳任何未经审阅的改动**；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。
 
 ## 问题定位、适合谁与价值
 
-**问题定位。** 规则与技能以文件形式在会话、项目与宿主之间复制流转。安装成功或签名有效本身并不能说明：审阅之后改了什么、哪条团队策略批准了这次发布、提案的行为证据是什么，以及当前生效的是哪个可回滚版本。未经审阅的改动和直接粘贴的聊天指令也不会留下可审计的轨迹。
+**问题定位。** 规则与技能通常以复制文件或粘贴聊天指令的方式进入 AI 编程工具。仅仅“安装成功”或“签名有效”，回答不了四个关键问题：审阅后改了什么、哪条团队策略批准了它、提案有哪些证据支撑，以及当前生效的是哪个可回滚版本。
 
-**适合谁。** 使用 Claude Code、Codex CLI 或 opencode 并需要共享规则与技能的个人、维护者与小团队；通过 Git+CI、MCP/宿主与数据契约把内核作为采纳子系统嵌入的平台工程师；以及希望使用离线、本地优先且无需云账号存储的个人用户。它不适合期待运行时沙箱、通用 prompt-injection 扫描器、自主技能生成或托管 SaaS 控制面的用户。
+**适合谁。** 使用 Claude Code、Codex CLI 或 opencode、需要跨宿主共享可信规则与技能的个人与小团队；希望通过 Git+CI、MCP 与 JSON 契约嵌入离线采纳闸门的平台工程师；以及偏好本地优先、无需云账号的开发者。它**不适合**期待运行时沙箱、通用 prompt-injection 检测、自主技能生成或托管 SaaS 控制面的用户。
 
-**价值。** nebis 用离线可核验的证据把住技能发布与变更提案，把每次采集、拒绝、合入与回滚记入哈希链本地账本，并把采集到的失败与纠正沉淀为经人工审阅的规则、SOP 与技能。内核不调用模型、不发起联网请求，默认不会在未经审阅时采纳任何改动。
+**价值。** 用同一道离线闸门守住发布完整性、策略准入、变更证据与审计账本——无法验证即 fail-closed 拒绝——同时保留“采集 → 复盘 → 提案”闭环，把真实失败与用户纠正沉淀为经人工审阅的规则、SOP 与技能。
+
+### 一眼看清：nebis 复核什么，又不证明什么
+
+| 复核维度 | 离线能证明什么 | 明确**不证明**什么（边界） |
+|---|---|---|
+| **发布复核** | Ed25519 发布签名、整包 `packageDigest`（覆盖全部普通文件）、清单与 `publishedAt` 完整性 | 不证明单个作者身份，也不证明技能内容绝对无害 |
+| **策略与撤销复核** | 团队白黑名单、版本化 tombstone 撤销、跨 `project`/`user` 作用域的统一策略准入 | 无内置 RBAC/SSO；无法即时撤回已在运行中 Agent 加载的上下文 |
+| **证据复核** | 真实会话观测 `evidence[]`、前后对比（L1）或 Evaluator Contract 回放（L2） | 不证明真实业务收益（L3）；逻辑空转的自证 checker 仍是边界 |
+| **审计与恢复复核** | 哈希链 `ledger.jsonl`、外置签名 Checkpoint、事务性崩溃恢复 | 属于本地防篡改证据，不是远端公证；无法对抗本机同权限恶意进程 |
+| **运行复核（未观测）** | `runtimeConformance` 固定标注为 `unobserved`；静态发现标注 `heuristic` | 不做运行时拦截、不做宿主沙箱，也不是通用 prompt-injection 检测 |
 
 ## 快速上手
 
-需要 **Node.js 20+**。完整 15 分钟首次价值路径（安装 → 采集 → 提案 → 审阅 → 导出 → 召回）、每步成功判定与常见卡点见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。先在隔离临时目录体验不改动当前项目的回放演示：
+需要 **Node.js 20+**。完整 15 分钟首次价值路径（含每步成功判定与排错）见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。
+
+**30 秒无侵入体验**（在隔离临时目录运行，不改动当前项目）：
 
 ```bash
 npx @nebis/nebis demo --locale zh
 ```
 
-正常会看到 `0/3 → 3/3` 的回放结果和 1 份待审提案；演示结束后自动清理临时目录。
+正常会看到 `0/3 → 3/3` 的回放结果与 1 份待审提案；演示结束后自动清理临时目录。
 
-在项目中使用 nebis：
+**5 步接入项目：**
 
-1. **安装并接入宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），按[安装](#安装)连接宿主。
-2. **验证托管技能目录**：将 `NEBIS_TEAM_DIR` 指向包含 `nebis-team.json` 的团队 Git 仓库，再运行 `nebis remote team validate` 或 `nebis doctor --skills --json`，离线逐技能核验发布摘要、整包 `packageDigest` 覆盖（`skills/<name>/` 下全部普通文件，拒绝符号链接；可用 `policy.skills.requirePackageDigest` 要求必填）、Ed25519 签名、信任公钥、撤销状态、团队策略（含技能/签名者白黑名单与限时静态发现审批豁免）、frontmatter 与启发式静态发现；`nebis export --write`、`export --pack --write` 及自动导出/刷新钩子在写入宿主可见内容前应用同一准入门禁，团队源不合规时主导出命令返回退出码 `3`（清理既有不合规链接并写入 `skill:admission` ledger 事件，不可用 `--force` 绕过）；每份信任报告还携带统一 `admissionResult` 契约（`decision`、`artifactDigest`、`policyDigest`、`checks`、`timestamp`）。`nebis export --pack` 用实际归档字节复核整包摘要，`ledger.jsonl` 记录带 `seq`、`eventId`、`prevHash`、`hash` 哈希链并对旧账本写入一次锚点；`nebis doctor` 与 `nebis report --skill-admissions --json|--write` 在链校验失败时 fail closed，并生成离线 JSON / 自包含 HTML 审计报告，不新增顶层命令。
-3. **确认采集生效**：完成一次真实会话后检查 [Doctor 状态](#doctor-状态)。
-4. **记录、验收与复用**：运行 `nebis add "对外报价必须注明含税"` 一步记录、采纳并导出（记忆规则支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--skill <name>` 记技能，`--draft` 仅留待审）。运行 `nebis today` 或 `nebis proposal list` 审阅改动（`proposal show` 明确显示验证状态与相似规则提示，`knowledge` 给出下线建议），`nebis ui --write` 生成离线 AI 资产库页面（`nebis-ui` 启动本机 `127.0.0.1` 写回桥接；先预览导出计划再确认写入），或在智能体中使用 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)。`status --json` 以只读 `lifecycle.stages` 与 `nextActions` 展示 Capture → Reflect → Propose → Verify → Review → Recall 阶段状态与下一步；`today` 在存在待处理复盘批次或可学习记录时给出 `reflect` 动作；`propose`/`proposal list`/`proposal show` 输出 SPEC-19 `knowledgeState`（生命周期投影 + 正交 L1/L2/L3 验证等级；L3 仅在记录的基线/对照评估成立时出现），`knowledge --json` 的版本验证等级从已合入提案推导。以上是维护者隔离测试覆盖的生命周期视图，不证明内容正确、运行时安全或 L3 效果。
-5. **其他任意宿主（MCP / 导入）**：支持 stdio MCP 的客户端（Claude Code、WorkBuddy 等）可直接用 `nebis mcp --examples` 接入（提供 `recall`、`capture`——记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`——与 `list_assets`）；封闭或网页端可通过 `nebis import --draft --write` 导入粘贴的对话或 JSON 草案。
+1. **安装并连接宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），执行 `nebis init`，按[安装](#安装)连接 Claude Code、Codex CLI、opencode 等宿主。
+2. **核验托管团队技能目录**：将 `NEBIS_TEAM_DIR` 指向含 `nebis-team.json` 的团队 Git 仓库，运行 `nebis remote team validate` 或 `nebis doctor --skills --json`。
+   - 离线核验 Ed25519 签名、整包 `packageDigest`、信任公钥、版本化撤销、团队白黑名单、frontmatter 与 `heuristic` 静态发现。
+   - `nebis export --write`、`export --pack --write` 与自动导出钩子共用同一准入门禁（不合规返回退出码 `3`，不可 `--force` 绕过），并写入哈希链 `ledger.jsonl`；可用 `nebis report --skill-admissions --json|--write` 生成离线 JSON/HTML 审计报告。
+3. **确认采集生效**：完成一次真实会话后运行 `nebis doctor --json`（见 [Doctor 状态](#doctor-状态)）。
+4. **记录、审阅与复用**：
+   - 一步录入：`nebis add "对外报价必须注明含税"`（支持 `--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`、`--skill <name>` 与 `--draft`）。
+   - 日常审阅：`nebis today` / `nebis proposal list` / `nebis proposal show <id>`（展示验证状态、`knowledgeState` 与相似规则提示）；或用 `nebis ui --write` 与 `nebis-ui`（本机 `127.0.0.1` 写回桥接）可视化浏览和治理。
+   - 配合智能体使用：加载 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)；用 `nebis status --json` 查看 `lifecycle.stages` 与 `nextActions`。
+5. **接入任意 MCP 宿主或导入对话**：用 `nebis mcp --examples` 接入任意 stdio MCP 客户端（提供 `recall`、`capture`、`list_assets`），或用 `nebis import --draft --write` 导入粘贴的对话片段与 JSON 草案。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
@@ -49,9 +68,11 @@ npx @nebis/nebis demo --locale zh
 
 ## 两条核心价值工作流与共享底座
 
-- **Skill Trust Lifecycle（信任）**——技能进入宿主前核验发布完整性、整包摘要、Ed25519 签名与策略准入（`remote team validate`、`doctor --skills`、`export`、`export --pack`）。
-- **Knowledge Lifecycle（学习）**——从宿主采集失败与纠正，在新会话中复盘，经证据审阅后才合入提案。
-- **共享底座（审计与内核）**——两条工作流共用同一离线内核、准入策略、证据模型与哈希链账本，并支持导出离线审计报告（`report --skill-admissions`、`doctor`）。
+| 层次 | 解决什么 | 主要命令 |
+|---|---|---|
+| **Skill Trust Lifecycle（信任）** | 技能进入宿主前核验发布完整性、整包摘要、Ed25519 签名、版本化撤销与策略准入 | `remote team validate`、`doctor --skills`、`export`、`export --pack` |
+| **Knowledge Lifecycle（学习）** | 从宿主采集失败与用户纠正，在新会话复盘，经证据审阅后才合入提案 | `reflect`、`propose`、`proposal`、`replay`、`recall` |
+| **共享底座（审计与内核）** | 两条工作流共用同一离线内核、统一有效策略、证据模型与哈希链账本 | `doctor`、`audit`、`report --skill-admissions`、`ops backup/restore`、`ops ledger checkpoint` |
 
 ## 工作原理
 

@@ -2,7 +2,7 @@
 
 [English](README.md) | **简体中文**
 
-面向 Agent Skills 生态（[agentskills.io](https://agentskills.io/specification)）的 `nebis` 技能，需配合 `@nebis/cli` 使用。
+面向 Agent Skills 生态（[agentskills.io](https://agentskills.io/specification)）的 `nebis` 技能，需配合 `@nebis/cli`（Agent Skills / Rules 的离线安全供应链与复核闸门）使用。
 
 ## 安装
 

@@ -6,19 +6,33 @@
 
 **English** | [简体中文](README.zh-CN.md)
 
-nebis is a local, auditable **supply-chain and adoption gate for Agent Skills and rules**. It verifies that skill releases and changes entering your workflow carry offline, checkable evidence: a trusted Ed25519 release signature with a recomputed manifest digest, policy admission under a managed team catalogue, and behavior evidence for proposed changes. Every adoption, refusal, and distribution is recorded in an append-only ledger. It sits above coding agents (Claude Code, Codex, ZCode, opencode, etc.) without replacing them, and it still keeps the capture → reflection → proposal workflow for turning observed failures and user corrections into reviewed rules, playbooks, and skills. It runs standalone or as the adoption subsystem of a team AI Coding Platform. The CLI kernel makes no model calls, opens no network connections, and adopts nothing without review by default.
+nebis is a local, auditable **security supply-chain and verification gate for Agent Skills and rules**. Before a skill release or rule change enters your coding agent (Claude Code, Codex CLI, opencode, ZCode, etc.), the kernel checks offline, verifiable evidence: trusted Ed25519 release signatures and whole-package digests, managed team policy admission, versioned revocations, and behavior evidence for proposed edits. Every adoption, refusal, revocation, and export is recorded in a hash-chained local ledger.
+
+It sits above coding agents without replacing them, makes **no model calls**, opens **no network connections**, and **adopts nothing without review by default**. It runs standalone or as the adoption subsystem of a team AI Coding Platform.
 
 ## Problem, audience and value
 
-**The problem.** Rules and skills reach coding agents as files copied between sessions, projects and hosts. A passing install or a valid signature does not by itself show what changed since review, which team policy admitted the release, what evidence supports a proposed behavior change, or which version is active and can be rolled back. Unreviewed changes and pasted chat instructions leave no auditable trail.
+**The problem.** Rules and skills usually reach coding agents as copied files or pasted chat instructions. A passing install or valid signature alone does not answer four questions: what changed since review, which team policy admitted it, what evidence supports a proposed edit, and which version is currently active and rollback-ready.
 
-**Who it is for.** Maintainers and small teams running Claude Code, Codex CLI or opencode with shared rules and skills; platform engineers embedding the kernel as an adoption subsystem through the Git+CI, MCP/host and data contracts; and individuals who want an offline, local-first store with no cloud account. It is not for users expecting runtime sandboxing, a general prompt-injection scanner, autonomous skill generation, or a hosted SaaS control plane.
+**Who it is for.** Developers and small teams running Claude Code, Codex CLI, or opencode who want trusted, shared skills and rules across hosts; platform engineers embedding an offline adoption gate via Git+CI, MCP, and JSON contracts; and individuals who want a local-first, zero-cloud asset store. It is **not** for users expecting runtime sandboxing, general prompt-injection detection, autonomous skill generation, or a hosted SaaS control plane.
 
-**The value.** The kernel gates skill releases and proposed changes with offline, checkable evidence, keeps every capture, refusal, merge and rollback in a hash-chained local ledger, and turns captured failures and corrections into reviewed rules, playbooks and skills. The kernel makes no model calls, opens no network connections and adopts nothing without review by default.
+**The value.** One offline gate verifies release integrity, team policy admission, change evidence, and auditability—and fails closed when evidence is missing or tampered with—while keeping the local capture → reflection → proposal loop to turn real failures and corrections into reviewed rules and skills.
+
+### At a glance: what the gate verifies (and what it does not)
+
+| Check | What is verified offline | What is **not** claimed (boundary) |
+|---|---|---|
+| **Release** | Ed25519 release signature, `packageDigest` over all regular files, manifest & `publishedAt` integrity | Does not prove individual author identity or that skill content is inherently safe |
+| **Policy & revocation** | Team allow/deny lists, versioned tombstones, policy overrides across project and `user` scopes | No built-in RBAC/SSO; revocation applies on the next export, load, or session rather than mid-turn in an already-running agent |
+| **Change evidence** | Observed session `evidence[]`, before/after pairs (L1), or Evaluator Contract replay (L2) | Not a proof of real-world task gain (L3); weak self-consistent checkers remain a boundary |
+| **Audit & recovery** | Hash-chained `ledger.jsonl`, external signed checkpoints, transactional recovery | Local tamper evidence, not remote notarization; cannot defeat an equal-privilege local process |
+| **Runtime (unobserved)** | `runtimeConformance` is always reported as `unobserved`; static findings are labelled `heuristic` | No runtime interception, no host sandbox, and no general prompt-injection detection |
 
 ## Quick start
 
-Requires **Node.js 20+**. For the complete 15-minute first-value path—install → capture → proposal → review → export → recall—with expected results, success checks and troubleshooting, follow the [first-value guide](docs/guides/first-value.zh-CN.md) (Chinese; the commands are copy-pasteable). To try the replay demo in an isolated temporary directory without touching your project:
+Requires **Node.js 20+**. For a copy-pasteable 15-minute walkthrough with expected outputs and troubleshooting, see the [first-value guide](docs/guides/first-value.zh-CN.md).
+
+**Try it in 30 seconds** (isolated temporary directory, leaves your project untouched):
 
 ```bash
 npx @nebis/nebis demo --locale en
@@ -26,13 +40,18 @@ npx @nebis/nebis demo --locale en
 
 Expect a `0/3 → 3/3` replay result and one pending proposal; temporary files are cleaned up automatically.
 
-To start using nebis in a project:
+**Use nebis in 5 steps:**
 
-1. **Install & connect a host**: `npm i -g @nebis/cli` (or run `npx @nebis/nebis` directly), then see [Install](#install).
-2. **Verify a managed skill catalogue**: point `NEBIS_TEAM_DIR` at a team Git repository with `nebis-team.json`, then run `nebis remote team validate` or `nebis doctor --skills --json` to check per-skill release digests, whole-skill `packageDigest` coverage (every regular file under `skills/<name>/`, no symlinks; `policy.skills.requirePackageDigest` can require it), Ed25519 signatures, trusted keys, revoked skills, team policy (including skill/signer allow/deny lists and time-bounded static-finding approvals), frontmatter, and heuristic static findings offline. `nebis export --write`, `export --pack --write` and automatic host-export hooks apply the same admission gate before writing host-visible content and refuse non-compliant team sources with exit code 3 (cleaning stale links and recording a `skill:admission` ledger event; no `--force` bypass); every trust report also carries the shared `admissionResult` contract (`decision`, `artifactDigest`, `policyDigest`, `checks`, `timestamp`). `nebis export --pack` verifies the package digest against the exact archive bytes, and `ledger.jsonl` records are hash-chained (`seq`, `eventId`, `prevHash`, `hash`) with legacy anchoring; `nebis doctor` and `nebis report --skill-admissions --json|--write` fail closed on a broken chain and produce the offline JSON/self-contained HTML audit report without adding a top-level command.
-3. **Verify capture**: Finish one real session and check [Doctor states](#doctor-states).
-4. **Record, review & reuse**: Run `nebis add "Always state tax on quotes"` to record, accept, and export a rule in one step (`--when <text>`, `--not-when <text>`, `--tags a,b`, `--aliases a,b`, `--valid-until YYYY-MM-DD` for memory applicability bounds and recall aliases; `--skill <name>` for a playbook; `--draft` to keep pending). Run `nebis today` / `nebis proposal list` to review changes (`proposal show` reports explicit verification status and related-rule hints; `knowledge` reports retire suggestions), `nebis ui --write` for the offline AI asset library page (`nebis-ui` for the local `127.0.0.1` write-back bridge; its preview export shows the plan before `--write`), or use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent. `status --json` adds read-only `lifecycle.stages` and `nextActions` across Capture → Reflect → Propose → Verify → Review → Recall; `today` surfaces open reflection batches, `propose`/`proposal list`/`proposal show` carry the SPEC-19 `knowledgeState` (projected lifecycle + orthogonal L1/L2/L3 verification; L3 only from a recorded baseline/control evaluation), and `knowledge --json` versions derive their verification level from the merged proposal that produced them. These are maintenance-tested lifecycle views, not proof of correctness, runtime safety or L3 effect.
-5. **Any other host (MCP / import)**: Connect any MCP-capable client (Claude Code, WorkBuddy, etc.) with `nebis mcp --examples` (exposes `recall`, `capture` — including optional `when` / `notWhen` / `tags` / `aliases` / `validUntil` for memory rules — and `list_assets`), or import pasted chat snippets / JSON drafts via `nebis import --draft --write`.
+1. **Install & connect a host**: `npm i -g @nebis/cli` (or use `npx @nebis/nebis`), then run `nebis init` and follow [Install](#install) to wire Claude Code, Codex CLI, opencode, or another host.
+2. **Verify a managed team skill catalogue**: Point `NEBIS_TEAM_DIR` at a team Git repository containing `nebis-team.json`, then run `nebis remote team validate` or `nebis doctor --skills --json`.
+   - Checks release signatures, whole-skill `packageDigest`, trusted keys, versioned revocations, team policy allow/deny lists, frontmatter, and `heuristic` static findings offline.
+   - `nebis export --write`, `export --pack --write`, and auto-export hooks enforce the same admission gate (exit code `3` on failure, no `--force` bypass) and record `skill:admission` events in the hash-chained `ledger.jsonl`. Generate offline JSON/HTML audit reports with `nebis report --skill-admissions --json|--write`.
+3. **Confirm host capture**: Finish one real coding session and check `nebis doctor --json` (see [Doctor states](#doctor-states)).
+4. **Record, review & reuse**:
+   - Quick capture: `nebis add "Always state tax on quotes"` (supports `--when`, `--not-when`, `--tags`, `--aliases`, `--valid-until`, `--skill <name>`, and `--draft`).
+   - Daily review: `nebis today` / `nebis proposal list` / `nebis proposal show <id>` (shows explicit verification status, `knowledgeState`, and related-rule hints), or browse/govern visually via `nebis ui --write` and `nebis-ui` (`127.0.0.1` local write-back bridge).
+   - Agent-assisted workflow: use the [`nebis` skill](packages/skill/skills/nebis/SKILL.md) with your agent. Check stage progress via `nebis status --json` (`lifecycle.stages` and `nextActions`).
+5. **Connect any MCP host or import snippets**: Run `nebis mcp --examples` for any stdio MCP client (`recall`, `capture`, `list_assets`), or import pasted chat snippets / JSON drafts with `nebis import --draft --write`.
 
 ## Contents
 
@@ -47,9 +66,11 @@ To start using nebis in a project:
 
 ## Two value workflows and a shared foundation
 
-- **Skill Trust Lifecycle (Trust)** — Verify release integrity, whole-skill package digests, Ed25519 signatures and policy admission before a skill reaches a host (`remote team validate`, `doctor --skills`, `export`, `export --pack`).
-- **Knowledge Lifecycle (Learn)** — Capture failures and corrections from hosts, reflect in a fresh session, and review evidenced proposals before anything is merged.
-- **Shared Foundation (Audit & Kernel)** — One offline kernel, admission policy, evidence model and hash-chained ledger backing both workflows, with offline audit reports (`report --skill-admissions`, `doctor`).
+| Layer | Purpose | Main commands |
+|---|---|---|
+| **Skill Trust Lifecycle (Trust)** | Verify release integrity, whole-skill digests, Ed25519 signatures, revocations, and policy admission before any skill reaches a host | `remote team validate`, `doctor --skills`, `export`, `export --pack` |
+| **Knowledge Lifecycle (Learn)** | Capture failures and user corrections from hosts, reflect in a fresh session, and review evidenced proposals before merging | `reflect`, `propose`, `proposal`, `replay`, `recall` |
+| **Shared Foundation (Audit & Kernel)** | One offline kernel, unified effective policy, evidence model, and hash-chained ledger backing both workflows | `doctor`, `audit`, `report --skill-admissions`, `ops backup/restore`, `ops ledger checkpoint` |
 
 ## How it works
 

@@ -2,9 +2,9 @@
 
 [English](README.md) | **简体中文**
 
-`npx @nebis/nebis` 入口。
+`npx @nebis/nebis` 入口 —— **nebis** 是 Agent Skills / Rules 的本地、可审计安全供应链与复核闸门。
 
-裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以本元包放在 scope 下。内核位于 `@nebis/cli`。本包的存在只是为了让这种调用方式可用，并固定一个兼容的内核版本。
+裸名 `nebis` 被 npm 以“与既有包过于相似”（`redis`、`tebs`）为由拒绝，所以本元包放在 scope 下。离线内核位于 `@nebis/cli`，本包仅用于提供 `npx @nebis/nebis` 调用入口并锁定兼容的内核版本。
 
 无需安装即可体验离线闭环：
 
