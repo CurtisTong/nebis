@@ -365,6 +365,7 @@ export function classify(
     const digestMismatch: string[] = []
     const authInvalid: string[] = []
     const authUnsigned: string[] = []
+    const authUnverifiable: string[] = []
     const legacyUnseen: string[] = []
     const legacySignalUnobserved: string[] = []
     const legacyProjectMismatch: string[] = []
@@ -394,6 +395,8 @@ export function classify(
           authInvalid.push(resolution.observationId ?? 'unknown')
         } else if (resolution.reason === 'auth-unsigned') {
           authUnsigned.push(resolution.observationId ?? 'unknown')
+        } else if (resolution.reason === 'auth-unverifiable') {
+          authUnverifiable.push(resolution.observationId ?? 'unknown')
         } else if (resolution.reason === 'record-digest-mismatch') {
           digestMismatch.push(resolution.observationId ?? 'unknown')
         } else if (resolution.reason === 'project-mismatch') {
@@ -439,6 +442,7 @@ export function classify(
     if (ambiguous.length > 0) escalate.push(`evidence-observation-ambiguous(${list(ambiguous)})`)
     if (authInvalid.length > 0) escalate.push(`evidence-auth-invalid(${list(authInvalid)})`)
     if (authUnsigned.length > 0) escalate.push(`evidence-auth-unsigned(${list(authUnsigned)})`)
+    if (authUnverifiable.length > 0) escalate.push(`evidence-auth-unverifiable(${list(authUnverifiable)})`)
     if (digestMismatch.length > 0) escalate.push(`evidence-record-digest-mismatch(${list(digestMismatch)})`)
     if (projectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(projectMismatch)})`)
     if (legacyProjectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(legacyProjectMismatch)})`)

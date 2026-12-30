@@ -312,7 +312,8 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       (entry) =>
         entry.reason === 'record-digest-mismatch' ||
         entry.reason === 'auth-invalid' ||
-        entry.reason === 'auth-unsigned',
+        entry.reason === 'auth-unsigned' ||
+        entry.reason === 'auth-unverifiable',
     )
     const evidenceStatus = snapshot === null
       ? 'legacy'

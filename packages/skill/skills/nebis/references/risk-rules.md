@@ -171,6 +171,10 @@ escalation from a serious one without opening the file.
   claimed `source`/`hostId`.
 - `evidence-auth-unsigned(<ids>)`: a queue row claiming a privileged source
   (`native-hook` or `plugin`) lacks an HMAC signature in an HMAC-enabled store.
+- `evidence-auth-unverifiable(<ids>)`: the queue record was restored from
+  another machine whose machine-local HMAC key was excluded from the backup and
+  is not present locally; import the original key to verify or run audited
+  migration re-signing.
 - `evidence-not-independent(<sessions-or-tasks>)`: multiple evidence entries
   share the same session or task id; duplicate citations from one session/task
   do not count as independent evidence and do not inflate derived confidence.

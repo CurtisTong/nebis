@@ -45,7 +45,7 @@ export interface ObservedRecordLike {
   observedAt?: string | null
   queueDay?: string | null
   recordDigest?: string | null
-  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy'
+  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy' | 'unverifiable'
   authHostId?: string | null
   [key: string]: unknown
 }
@@ -456,6 +456,18 @@ export function resolveEvidenceEntry(
       recordDigest: liveDigest,
     }
   }
+  if (record.authStatus === 'unverifiable') {
+    return {
+      ...base,
+      index: 0,
+      resolved: false,
+      reason: 'auth-unverifiable',
+      record,
+      project,
+      storeScope,
+      recordDigest: liveDigest,
+    }
+  }
   // EVD-01: real-time recordDigest re-verification against the frozen snapshot.
   // If the underlying queue row was modified after the proposal froze its digest,
   // reject the evidence instead of accepting a tampered record.
@@ -617,6 +629,9 @@ export function evidenceStatusOf(
   const total = resolutions.length
   if (resolutions.some((entry) => entry.reason === 'record-digest-mismatch' || entry.reason === 'auth-invalid')) {
     return { status: 'tampered', incomplete: true, resolved, total, legacy, resolutions, snapshot }
+  }
+  if (resolutions.some((entry) => entry.reason === 'auth-unverifiable')) {
+    return { status: 'unverifiable', incomplete: true, resolved, total, legacy, resolutions, snapshot }
   }
   if (resolved === total) {
     return { status: 'complete', incomplete: false, resolved, total, legacy, resolutions, snapshot }

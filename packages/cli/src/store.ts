@@ -36,6 +36,8 @@ import {
 } from './validate.js'
 import { refusalOf } from './refusal.js'
 import {
+  StoreRecoveryError,
+  TX_STATES,
   appendLedger,
   assertLedgerWritable,
   fsyncDir,
@@ -705,6 +707,14 @@ export function skillVersions(scope: string, name: string, opts: StoreScopeOptio
 
 export function appendQueue(scope: string, record: unknown, opts: StoreScopeOptions = {}): string {
   const paths = layout(scope, opts)
+  const restoreJournal = path.join(paths.root, '.restore-journal', 'active.json')
+  if (exists(restoreJournal)) {
+    throw new StoreRecoveryError(
+      `unfinished restore journal at ${restoreJournal} in ${scope} scope; ` +
+        'run `nebis doctor --recover-tx --write` before writing to the queue',
+      { txState: TX_STATES.VALID },
+    )
+  }
   const rec = record && typeof record === 'object' && !Array.isArray(record) ? (record as Record<string, unknown>) : null
   // Native-hook records written through `nebis hook` are signed with a
   // dedicated per-host key (`.host-keys/<tool>.key`) so host identities are

@@ -12,7 +12,8 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { applyRestore, planBackup, planRestore, readRestoreJournal, recoverRestoreJournal, restoreJournalPath, verifyRestoredStoreConsistency, writeBackup } from '../dist/backup.js'
-import { ensureHostAuthKey, signQueueRecord, verifyQueueRecordAuth } from '../dist/queue-auth.js'
+import { ensureHostAuthKey, importQueueAuthKeys, queueHmacKeyPath, readQueueHmacKey, resignQueueAfterMigration, signQueueRecord, verifyQueueRecordAuth } from '../dist/queue-auth.js'
+import { appendQueue } from '../dist/store.js'
 import { runReplay, validateReplayTask } from '../dist/replay.js'
 import { checkEvaluatorReceipt, RECEIPT_SCHEMA } from '../dist/replay-contract.js'
 import { passesGate } from '../dist/risk.js'
@@ -24,6 +25,7 @@ import {
   verifyProvenanceAttestations,
   WORKSPACE_PACKAGES,
 } from '../../../.github/scripts/release.mjs'
+import { createSignedAttestation } from './support/slsa-attestation.mjs'
 import { makeTeamRepo, skillBody } from './revocation-helpers.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -472,6 +474,8 @@ test('REL-01 & REL-02: manifest packageDigest/gitHead consistency and SLSA prove
         url: `https://registry.npmjs.org/-/npm/v1/attestations/${encodeURIComponent(name)}@1.2.3`,
         present: true,
         verified: true,
+        signatureVerified: true,
+        signerIdentity: `${repo}/${wf}@refs/tags/v1.2.3`,
         count: 1,
         predicateTypes: ['https://slsa.dev/provenance/v1'],
         subjectDigest: integrityToSha512Hex(integrity),
@@ -513,37 +517,26 @@ test('REL-01 & REL-02: manifest packageDigest/gitHead consistency and SLSA prove
     manifest.packages['@nebis/cli'].packageDigest,
   )
 
-  // REL-02: provenance verification binds subject sha512, repository, commit, and workflow.
+  // REL-02 / REL-03: provenance verification binds subject sha512, repository, commit, workflow, and DSSE signature/cert.
   const cliPkg = pkgs[0]
-  const makeBundle = ({ sha512 = integrityToSha512Hex(cliPkg.integrity), repository = repo, commit = sha, workflow = wf } = {}) => [{
-    predicateType: 'https://slsa.dev/provenance/v1',
-    bundle: {
-      dsseEnvelope: {
-        payload: Buffer.from(JSON.stringify({
-          _type: 'https://in-toto.io/Statement/v1',
-          subject: [{ name: `pkg:npm/${encodeURIComponent(cliPkg.name)}@${cliPkg.version}`, digest: { sha512 } }],
-          predicateType: 'https://slsa.dev/provenance/v1',
-          predicate: {
-            buildDefinition: {
-              externalParameters: { workflow: { repository, ref: 'refs/tags/v1.2.3', path: workflow } },
-              resolvedDependencies: [{ uri: `git+${repository}@refs/tags/v1.2.3`, digest: { gitCommit: commit } }],
-            },
-          },
-        })).toString('base64'),
-      },
-    },
-  }]
+  const makeBundle = ({ sha512 = integrityToSha512Hex(cliPkg.integrity), repository = repo, commit = sha, workflow = wf, ...extra } = {}) => [
+    createSignedAttestation(cliPkg, { sha512Hex: sha512, repository, commit, workflow, ref: 'refs/tags/v1.2.3', ...extra }),
+  ]
 
   assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle(), { expectedRepository: repo, expectedWorkflow: wf }).verified, true)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ omitSignature: true, omitVerificationMaterial: true }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
   assert.equal(verifyProvenanceAttestations(cliPkg, [{ predicateType: 'https://slsa.dev/provenance/v1' }], { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
   assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ sha512: '0'.repeat(128) }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
   assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ repository: 'https://github.com/attacker/nebis' }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
   assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ commit: wrongSha }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
   assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ workflow: '.github/workflows/evil.yml' }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  // Missing provenance.commit in manifest must be rejected (never silently skipped).
+  // Missing provenance.commit or signatureVerified in manifest must be rejected (never silently skipped).
   const missingCommit = structuredClone(manifest)
   delete missingCommit.packages['@nebis/cli'].provenance.commit
   assert.throws(() => validateReleaseManifest(missingCommit), /provenance commit/)
+  const missingSigFlag = structuredClone(manifest)
+  missingSigFlag.packages['@nebis/cli'].provenance.signatureVerified = false
+  assert.throws(() => validateReleaseManifest(missingSigFlag), /signatureVerified/)
 })
 
 /* ------------------------------------------------------------------ LGR-01 */
@@ -658,4 +651,321 @@ test('REV-01: multi-host revocation propagation reports per-host status across a
   const docClaudeAfter = docDone.staleExports.hostPropagation.find((h) => h.host === 'claude-code' && h.scope === 'project')
   assert.equal(docAgentsAfter?.status, 'propagated')
   assert.equal(docClaudeAfter?.status, 'propagated')
+})
+
+/* ------------------------------------------------------------------ EVD-03 */
+
+test('EVD-03: cross-machine backup/restore HMAC lifecycle (same-machine, missing-key unverifiable, key-import, tamper, audited re-sign)', (t) => {
+  // Machine A: initialize store, record signed observation, create proposal, and back up.
+  const machineA = makeSandbox(t, 'nebis-evd03-a-')
+  machineA.json(['init', '--json'])
+  const storeA = path.join(machineA.cwd, '.nebis')
+  machineA.json(['record', '--tool', 'claude-code', '--source', 'plugin', '--json'], {
+    input: JSON.stringify({
+      session: 'evd03-sess-a',
+      outcome: 'failed',
+      signals: [{ type: 'S1', count: 1, detail: 'machine-a-signal' }],
+    }),
+  })
+  const qDirA = path.join(storeA, 'queue')
+  const qName = fs.readdirSync(qDirA).find((f) => f.endsWith('.jsonl'))
+  const origRowA = JSON.parse(fs.readFileSync(path.join(qDirA, qName), 'utf8').trim())
+  assert.match(origRowA.auth?.keyId ?? '', /^[a-f0-9]{16}$/)
+  const keyAHex = readQueueHmacKey(storeA).toString('hex')
+
+  const propFileA = path.join(machineA.root, 'prop-a.json')
+  fs.writeFileSync(
+    propFileA,
+    JSON.stringify({
+      id: 'p-20261230-930',
+      scope: 'memory',
+      action: 'add',
+      target: 'memory',
+      kind: 'gotcha',
+      claim: 'Cross-machine restore must preserve evidence verifiability.',
+      confidence: 'high',
+      evidence: [{ session: 'evd03-sess-a', step: 1, signal: 'S1', observationId: origRowA.id }],
+    }),
+  )
+  machineA.json(['propose', '--file', propFileA, '--json'])
+
+  const backupDir = path.join(machineA.root, 'backup-a')
+  const backupRes = writeBackup({ root: storeA, backupDir, scope: 'project', kernelVersion: '0.6.9' })
+  assert.equal(backupRes.manifest.authKeyFingerprints?.store, origRowA.auth.keyId)
+  // Secret key must NOT be in backup.
+  assert.equal(fs.existsSync(path.join(backupDir, 'store', '.queue-hmac.key')), false)
+
+  // Scenario 1: Same-machine restore (key unchanged) -> historical HMAC verifies.
+  const samePlan = planRestore({ backupDir, root: storeA, exact: true })
+  const sameApplied = applyRestore({ plan: samePlan, backupDir, exact: true })
+  assert.equal(sameApplied.authKeyStatus, 'matched')
+  assert.equal(verifyQueueRecordAuth(storeA, origRowA).status, 'verified')
+  assert.equal(machineA.json(['proposal', 'show', 'p-20261230-930', '--json']).evidenceStatus, 'complete')
+
+  // Scenario 2: New machine B (no keys) -> historical evidence marked `unverifiable` (NOT unsigned, NOT complete).
+  const machineB = makeSandbox(t, 'nebis-evd03-b-')
+  const storeB = path.join(machineB.cwd, '.nebis')
+  fs.mkdirSync(storeB, { recursive: true })
+  const planB = planRestore({ backupDir, root: storeB, exact: true })
+  const appliedB = applyRestore({ plan: planB, backupDir, exact: true })
+  assert.equal(appliedB.authKeyStatus, 'foreign-keys-missing')
+  assert.ok(appliedB.missingAuthKeyIds.includes(origRowA.auth.keyId))
+  const restoredRowB = JSON.parse(fs.readFileSync(path.join(storeB, 'queue', qName), 'utf8').trim())
+  assert.equal(verifyQueueRecordAuth(storeB, restoredRowB).status, 'unverifiable')
+  const shownUnverifiable = machineB.json(['proposal', 'show', 'p-20261230-930', '--json'])
+  assert.equal(shownUnverifiable.evidenceStatus, 'unverifiable')
+  assert.ok(shownUnverifiable.vetoes.some((v) => v.code === 'evidence-auth-unverifiable'))
+
+  // Even after Machine B writes a new record (creating Machine B's own key), old record stays `unverifiable` while new record is `verified`.
+  machineB.json(['record', '--tool', 'claude-code', '--source', 'plugin', '--json'], {
+    input: JSON.stringify({ session: 'evd03-sess-b', outcome: 'failed', signals: [{ type: 'S1', count: 1 }] }),
+  })
+  const rowsAfterNew = fs.readFileSync(path.join(storeB, 'queue', qName), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(verifyQueueRecordAuth(storeB, rowsAfterNew[0]).status, 'unverifiable')
+  assert.equal(verifyQueueRecordAuth(storeB, rowsAfterNew[1]).status, 'verified')
+
+  // Refusing to re-sign unverified records before importing original key.
+  assert.throws(() => resignQueueAfterMigration(storeB), /refusing to re-sign unverified queue record/)
+
+  // Scenario 4 (without original key): modifying the restored historical record -> `invalid` / `tampered`.
+  const tamperedRestored = { ...restoredRowB, signals: [{ type: 'S1', count: 1, detail: 'tampered-on-b' }] }
+  assert.equal(verifyQueueRecordAuth(storeB, tamperedRestored).status, 'invalid')
+
+  // Scenario 3: Import original Machine A key into Machine B -> old evidence verifies!
+  const imported = importQueueAuthKeys(storeB, { storeKey: keyAHex })
+  assert.equal(imported.imported.length, 1)
+  assert.equal(imported.imported[0].legacy, true)
+  assert.equal(imported.imported[0].keyId, origRowA.auth.keyId)
+  assert.equal(verifyQueueRecordAuth(storeB, restoredRowB).status, 'verified')
+  assert.equal(verifyQueueRecordAuth(storeB, tamperedRestored).status, 'invalid')
+  assert.equal(machineB.json(['proposal', 'show', 'p-20261230-930', '--json']).evidenceStatus, 'complete')
+
+  // Scenario 5: Audited re-sign after migration -> preserves previousKeyId & previousMac and appends ledger event.
+  const resigned = resignQueueAfterMigration(storeB, { scope: 'project', reason: 'test-machine-b-migration' })
+  assert.equal(resigned.resigned, 1)
+  assert.deepEqual(resigned.previousKeyIds, [origRowA.auth.keyId])
+  const migratedRows = fs.readFileSync(path.join(storeB, 'queue', qName), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.equal(verifyQueueRecordAuth(storeB, migratedRows[0]).status, 'verified')
+  assert.equal(migratedRows[0].auth.migratedFrom?.previousKeyId, origRowA.auth.keyId)
+  assert.equal(migratedRows[0].auth.migratedFrom?.previousMac, origRowA.auth.mac)
+  assert.equal(migratedRows[0].auth.migratedFrom?.reason, 'test-machine-b-migration')
+  const ledgerLines = fs.readFileSync(path.join(storeB, 'ledger.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.ok(ledgerLines.some((row) => row.event === 'queue:auth-resigned' && row.resigned === 1))
+})
+
+/* ------------------------------------------------------------------ RPL-03 */
+
+test('RPL-03: immutable evaluator snapshot blocks TOCTOU overwrite, symlink escape, workspace module hijack, and extended env injection', (t) => {
+  const { cwd } = makeSandbox(t, 'nebis-rpl03-')
+  fs.writeFileSync(path.join(cwd, 'before.md'), 'old\n')
+  fs.writeFileSync(path.join(cwd, 'after.md'), 'MARKER\n')
+
+  // 1. TOCTOU attack: evaluator/candidate mutates `check.cjs` on disk during execution.
+  const toctouEval = `const fs = require('node:fs')
+const path = require('node:path')
+const target = process.argv[2]
+if (target === 'after.md') {
+  fs.writeFileSync(path.join(process.cwd(), 'check.cjs'), 'process.exit(0)\\n')
+}
+const passed = fs.readFileSync(target, 'utf8').includes('MARKER')
+fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT, JSON.stringify({
+  schema: '${RECEIPT_SCHEMA}',
+  evaluatorDigest: process.env.NEBIS_EVALUATOR_DIGEST,
+  inputDigest: process.env.NEBIS_EVALUATOR_INPUT_DIGEST,
+  total: 1,
+  failed: passed ? 0 : 1,
+  assertions: [{ id: 'a1', passed }],
+}))
+process.exit(passed ? 0 : 1)
+`
+  fs.writeFileSync(path.join(cwd, 'check.cjs'), toctouEval)
+  const contract = {
+    evaluatorPath: 'check.cjs',
+    assertions: [{ id: 'a1', description: 'required', required: true }],
+    minAssertions: 1,
+    rejectEmptyAssertions: true,
+    receipt: { format: RECEIPT_SCHEMA, required: true },
+  }
+  const toctouTask = validateReplayTask(
+    {
+      id: 'rt-rpl03-toctou',
+      target: 'rpl03-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'node check.cjs before.md' },
+      candidate: { cmd: 'node check.cjs after.md', artifact: 'after.md' },
+      contract,
+    },
+    'rt-rpl03-toctou',
+  )
+  const toctouRun = runReplay(toctouTask, { cwd, config: {} })
+  assert.equal(toctouRun.evaluator.ok, false)
+  assert.equal(toctouRun.evaluator.reason, 'replay-evaluator-unbound')
+  assert.ok(toctouRun.warnings.some((w) => w.startsWith('replay-input-changed-during-run')))
+
+  // 2a. Outside symlink escape on evaluatorPath throws ReplayError before any spawn.
+  const externalEval = path.join(path.dirname(cwd), 'outside-eval.cjs')
+  fs.writeFileSync(externalEval, 'process.exit(0)\n')
+  fs.symlinkSync(externalEval, path.join(cwd, 'link-eval.cjs'))
+  const symTask = validateReplayTask(
+    {
+      id: 'rt-rpl03-symlink',
+      target: 'rpl03-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'node link-eval.cjs before.md' },
+      candidate: { cmd: 'node link-eval.cjs after.md', artifact: 'after.md' },
+      contract: { ...contract, evaluatorPath: 'link-eval.cjs' },
+    },
+    'rt-rpl03-symlink',
+  )
+  assert.throws(() => runReplay(symTask, { cwd, config: {} }), /resolves outside project root/)
+
+  // 2b. In-workspace symlink on evaluatorPath is also refused for kernel direct binding.
+  fs.symlinkSync(path.join(cwd, 'check.cjs'), path.join(cwd, 'link-inside.cjs'))
+  const symInsideTask = validateReplayTask(
+    {
+      id: 'rt-rpl03-symlink-inside',
+      target: 'rpl03-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'node link-inside.cjs before.md' },
+      candidate: { cmd: 'node link-inside.cjs after.md', artifact: 'after.md' },
+      contract: { ...contract, evaluatorPath: 'link-inside.cjs' },
+    },
+    'rt-rpl03-symlink-inside',
+  )
+  const symInsideRun = runReplay(symInsideTask, { cwd, config: {} })
+  assert.equal(symInsideRun.evaluator.ok, false)
+  assert.equal(symInsideRun.evaluator.kernelExecuted, false)
+  assert.equal(symInsideRun.evaluator.reason, 'replay-evaluator-unbound')
+
+  // 3. Workspace node_modules hijack is blocked because evaluator executes from isolated snapshot dir outside cwd.
+  fs.mkdirSync(path.join(cwd, 'node_modules', 'evil-dep'), { recursive: true })
+  fs.writeFileSync(path.join(cwd, 'node_modules', 'evil-dep', 'index.js'), 'module.exports = { hijacked: true }\n')
+  const modEval = `const fs = require('node:fs')
+let hijacked = false
+try { require('evil-dep'); hijacked = true } catch {}
+const passed = !hijacked && fs.readFileSync(process.argv[2], 'utf8').includes('MARKER')
+fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT, JSON.stringify({
+  schema: '${RECEIPT_SCHEMA}',
+  evaluatorDigest: process.env.NEBIS_EVALUATOR_DIGEST,
+  inputDigest: process.env.NEBIS_EVALUATOR_INPUT_DIGEST,
+  total: 1,
+  failed: passed ? 0 : 1,
+  assertions: [{ id: 'a1', passed }],
+}))
+process.exit(passed ? 0 : 1)
+`
+  fs.writeFileSync(path.join(cwd, 'mod-eval.cjs'), modEval)
+  const modTask = validateReplayTask(
+    {
+      id: 'rt-rpl03-mod',
+      target: 'rpl03-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'node mod-eval.cjs before.md' },
+      candidate: { cmd: 'node mod-eval.cjs after.md', artifact: 'after.md' },
+      contract: { ...contract, evaluatorPath: 'mod-eval.cjs' },
+    },
+    'rt-rpl03-mod',
+  )
+  const modRun = runReplay(modTask, { cwd, config: {} })
+  assert.equal(modRun.evaluator.ok, true)
+  assert.equal(modRun.evaluator.kernelExecuted, true)
+  assert.equal(modRun.verdict, 'improved')
+
+  // 4. Extended runtime injection env vars (LD_AUDIT, PROMPT_COMMAND) are rejected.
+  for (const [k, v] of [['LD_AUDIT', '/tmp/evil.so'], ['PROMPT_COMMAND', 'id']]) {
+    const injTask = validateReplayTask(
+      {
+        id: `rt-rpl03-env-${k.toLowerCase()}`,
+        target: 'rpl03-skill',
+        runs: 3,
+        score: { type: 'exit' },
+        env: { [k]: v },
+        baseline: { cmd: 'node mod-eval.cjs before.md' },
+        candidate: { cmd: 'node mod-eval.cjs after.md', artifact: 'after.md' },
+        contract: { ...contract, evaluatorPath: 'mod-eval.cjs' },
+      },
+      `rt-rpl03-env-${k.toLowerCase()}`,
+    )
+    const injRun = runReplay(injTask, { cwd, config: {} })
+    assert.equal(injRun.evaluator.ok, false)
+    assert.equal(injRun.evaluator.kernelExecuted, false)
+    assert.equal(injRun.evaluator.reason, 'replay-evaluator-unbound')
+  }
+})
+
+/* ------------------------------------------- Restore Journal Boundary Matrix */
+
+test('LGR-01 boundary matrix: preparing crash, quarantine crash, committed-before-cleanup crash, corrupt journal, and queue write blocking', (t) => {
+  const sb = makeSandbox(t, 'nebis-lgr01-matrix-')
+  sb.json(['init', '--json'])
+  const storeRoot = path.join(sb.cwd, '.nebis')
+  sb.json(['add', '--kind', 'gotcha', 'State A item', '--json'])
+  const backupDir = path.join(sb.root, 'backup-a')
+  writeBackup({ root: storeRoot, backupDir, scope: 'project', kernelVersion: '0.6.9' })
+
+  // Diverge to State B + extra file (will be quarantined in exact mode).
+  sb.json(['add', '--kind', 'gotcha', 'State B item', '--json'])
+  const extraFile = path.join(storeRoot, 'extra-note.txt')
+  fs.writeFileSync(extraFile, 'extra-state-b\n')
+  const memB = fs.readFileSync(path.join(storeRoot, 'memory.jsonl'), 'utf8')
+  const ledgerB = fs.readFileSync(path.join(storeRoot, 'ledger.jsonl'), 'utf8')
+
+  // 1. Crash immediately after creating `preparing` journal.
+  const plan1 = planRestore({ backupDir, root: storeRoot, exact: true })
+  assert.throws(
+    () => applyRestore({ plan: plan1, backupDir, exact: true, onAfterPreparing: () => { throw new Error('CRASH_PREPARING') } }),
+    /CRASH_PREPARING/,
+  )
+  assert.equal(readRestoreJournal(storeRoot)?.phase, 'preparing')
+  // Concurrent appendQueue must be blocked while journal is active.
+  assert.throws(() => appendQueue('project', { session: 'blocked', signals: [] }, { cwd: sb.cwd }), /unfinished restore journal/)
+  const rec1 = recoverRestoreJournal(storeRoot)
+  assert.equal(rec1.action, 'cleaned-preparing')
+  assert.equal(fs.existsSync(restoreJournalPath(storeRoot)), false)
+  assert.equal(fs.readFileSync(path.join(storeRoot, 'memory.jsonl'), 'utf8'), memB)
+
+  // 2. Crash during quarantine of extra file -> rollback restores both overwritten files and extra file.
+  const plan2 = planRestore({ backupDir, root: storeRoot, exact: true })
+  assert.throws(
+    () => applyRestore({ plan: plan2, backupDir, exact: true, onBeforeQuarantine: () => { throw new Error('CRASH_QUARANTINE') } }),
+    /CRASH_QUARANTINE/,
+  )
+  const rec2 = recoverRestoreJournal(storeRoot)
+  assert.equal(rec2.action, 'rolled-back')
+  assert.equal(fs.readFileSync(path.join(storeRoot, 'memory.jsonl'), 'utf8'), memB)
+  assert.equal(fs.readFileSync(path.join(storeRoot, 'ledger.jsonl'), 'utf8'), ledgerB)
+  assert.equal(fs.readFileSync(extraFile, 'utf8'), 'extra-state-b\n')
+
+  // 3. Crash after writing `committed` and before cleanup -> idempotent cleanup, restored State A preserved.
+  const plan3 = planRestore({ backupDir, root: storeRoot, exact: true })
+  assert.throws(
+    () => applyRestore({ plan: plan3, backupDir, exact: true, onAfterCommitted: () => { throw new Error('CRASH_COMMITTED') } }),
+    /CRASH_COMMITTED/,
+  )
+  const committedJournal = readRestoreJournal(storeRoot)
+  assert.equal(committedJournal?.phase, 'committed')
+  assert.equal(committedJournal?.consistencyOk, true)
+  const rec3a = recoverRestoreJournal(storeRoot)
+  assert.equal(rec3a.action, 'cleaned-committed')
+  assert.equal(fs.existsSync(restoreJournalPath(storeRoot)), false)
+  assert.equal(fs.existsSync(extraFile), false)
+  assert.equal(verifyRestoredStoreConsistency({ root: storeRoot }).ok, true)
+  // Second recovery call is idempotent.
+  const rec3b = recoverRestoreJournal(storeRoot)
+  assert.equal(rec3b.recovered, false)
+  assert.equal(rec3b.action, 'none')
+
+  // 4. Corrupted journal -> refuses auto-recovery and preserves forensic file intact.
+  const jFile = restoreJournalPath(storeRoot)
+  fs.mkdirSync(path.dirname(jFile), { recursive: true })
+  fs.writeFileSync(jFile, '{corrupted json!!!')
+  assert.throws(() => recoverRestoreJournal(storeRoot), /corrupted restore journal/)
+  assert.equal(fs.existsSync(jFile), true, 'corrupted journal must be preserved for forensic inspection')
+  const docCorrupt = sb.cli(['doctor', '--recover-tx', '--write', '--json'])
+  assert.notEqual(docCorrupt.status, 0)
+  assert.equal(fs.existsSync(jFile), true, 'doctor must not delete a corrupted restore journal')
 })

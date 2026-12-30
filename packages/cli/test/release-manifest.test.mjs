@@ -19,6 +19,7 @@ import {
   verifyProvenanceAttestations,
   WORKSPACE_PACKAGES,
 } from '../../../.github/scripts/release.mjs'
+import { createSignedAttestation, getTestFulcioCa } from './support/slsa-attestation.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const names = WORKSPACE_PACKAGES
@@ -26,33 +27,15 @@ const sha = 'a'.repeat(40)
 const defaultRepo = 'https://github.com/CurtisTong/nebis'
 const defaultWorkflow = '.github/workflows/release.yml'
 
-function makeAttestation(pkg, {
-  commit = sha,
-  repository = defaultRepo,
-  workflow = defaultWorkflow,
-  ref = 'refs/tags/v1.2.3',
-  sha512Hex = integrityToSha512Hex(pkg.integrity),
-  subjectName = `pkg:npm/${encodeURIComponent(pkg.name)}@${pkg.version}`,
-} = {}) {
-  const statement = {
-    _type: 'https://in-toto.io/Statement/v1',
-    subject: [{ name: subjectName, digest: { sha512: sha512Hex } }],
-    predicateType: 'https://slsa.dev/provenance/v1',
-    predicate: {
-      buildDefinition: {
-        externalParameters: { workflow: { repository, ref, path: workflow } },
-        resolvedDependencies: [{ uri: `git+${repository}@${ref}`, digest: { gitCommit: commit } }],
-      },
-    },
-  }
-  return {
-    predicateType: 'https://slsa.dev/provenance/v1',
-    bundle: {
-      dsseEnvelope: {
-        payload: Buffer.from(JSON.stringify(statement)).toString('base64'),
-      },
-    },
-  }
+function makeAttestation(pkg, opts = {}) {
+  return createSignedAttestation(pkg, {
+    commit: sha,
+    repository: defaultRepo,
+    workflow: defaultWorkflow,
+    ref: 'refs/tags/v1.2.3',
+    sha512Hex: integrityToSha512Hex(pkg.integrity),
+    ...opts,
+  })
 }
 
 function makePackages(overrides = {}) {
@@ -222,6 +205,8 @@ function completePackages(packages) {
       url: `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`,
       present: true,
       verified: true,
+      signatureVerified: true,
+      signerIdentity: `${defaultRepo}/${defaultWorkflow}@refs/tags/v1.2.3`,
       count: 1,
       predicateTypes: ['https://slsa.dev/provenance/v1'],
       subjectDigest: integrityToSha512Hex(pkg.integrity),
@@ -412,4 +397,73 @@ test('RELEASE-002/008: publish writes provisional manifest listing actual target
   assert.equal(full.manifestsWritten[1].options.provisional, false)
   assert.ok(Object.values(finalVerified.packages).every((entry) => entry.provenance?.present === true))
   assert.doesNotThrow(() => validateReleaseManifest(finalVerified))
+})
+
+test('REL-03: SLSA provenance rejects missing signature, forged signature, wrong/broken/expired cert, and wrong workflow identity', () => {
+  const pkg = { ...makePackages()[0], sha }
+  const opts = {
+    expectedRepository: defaultRepo,
+    expectedWorkflow: defaultWorkflow,
+    expectedRef: 'refs/tags/v1.2.3',
+    trustedRoots: [getTestFulcioCa().cert],
+  }
+
+  // 1. Valid signature + certificate chain + workflow identity + payload -> verified
+  const valid = verifyProvenanceAttestations(pkg, [makeAttestation(pkg)], opts)
+  assert.equal(valid.verified, true)
+  assert.equal(valid.signatureVerified, true)
+  assert.equal(valid.signerIdentity, `${defaultRepo}/${defaultWorkflow}@refs/tags/v1.2.3`)
+
+  // 2. Payload only (no verificationMaterial, no signatures) -> MUST NOT verify
+  const payloadOnly = verifyProvenanceAttestations(
+    pkg,
+    [makeAttestation(pkg, { omitSignature: true, omitVerificationMaterial: true })],
+    opts,
+  )
+  assert.equal(payloadOnly.verified, false)
+  assert.equal(payloadOnly.reason, 'missing-verification-material')
+
+  // 3. Certificate present but signatures missing -> rejected
+  const missingSig = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { omitSignature: true })], opts)
+  assert.equal(missingSig.verified, false)
+  assert.equal(missingSig.reason, 'missing-dsse-signature')
+
+  // 4. Verification material present but certificate missing -> rejected
+  const missingCert = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { omitCertificate: true })], opts)
+  assert.equal(missingCert.verified, false)
+  assert.equal(missingCert.reason, 'missing-signing-certificate')
+
+  // 5. Forged DSSE signature -> rejected
+  const forged = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { forgedSignature: true })], opts)
+  assert.equal(forged.verified, false)
+  assert.equal(forged.reason, 'invalid-dsse-signature')
+
+  // 6. Wrong certificate (public key does not match signer) -> rejected
+  const wrongCert = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { wrongCertificate: true })], opts)
+  assert.equal(wrongCert.verified, false)
+  assert.equal(wrongCert.reason, 'invalid-dsse-signature')
+
+  // 7. Broken certificate chain -> rejected
+  const brokenChain = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { brokenChain: true })], opts)
+  assert.equal(brokenChain.verified, false)
+  assert.equal(brokenChain.reason, 'invalid-certificate-chain')
+
+  // 8. Valid signature & cert, but certificate SAN workflow identity mismatches -> rejected
+  const wrongIdentity = verifyProvenanceAttestations(
+    pkg,
+    [makeAttestation(pkg, { signerIdentity: `${defaultRepo}/.github/workflows/evil.yml@refs/tags/v1.2.3` })],
+    opts,
+  )
+  assert.equal(wrongIdentity.verified, false)
+  assert.equal(wrongIdentity.reason, 'certificate-identity-mismatch')
+
+  // 9. Expired certificate -> rejected
+  const expired = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { expired: true })], opts)
+  assert.equal(expired.verified, false)
+  assert.equal(expired.reason, 'expired-or-not-yet-valid-certificate')
+
+  // 10. Not-yet-valid certificate -> rejected
+  const notYetValid = verifyProvenanceAttestations(pkg, [makeAttestation(pkg, { notYetValid: true })], opts)
+  assert.equal(notYetValid.verified, false)
+  assert.equal(notYetValid.reason, 'expired-or-not-yet-valid-certificate')
 })

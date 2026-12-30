@@ -14,6 +14,15 @@ import path from 'node:path'
 import { exists, sha256Bytes } from './util.js'
 import { JSONL_TAIL_STATES, inspectJsonlTail, reconcileLedgerWithStore, verifyLedgerIntegrity } from './ledger.js'
 import type { ReconcileMemoryRef, ReconcileProposalRef } from './ledger.js'
+import {
+  LEGACY_KEYS_DIR,
+  QUEUE_AUTH_ORIGIN_FILE,
+  collectAuthKeyFingerprints,
+  readLegacyAuthKey,
+  writeRestoreAuthOrigin,
+  type AuthKeyFingerprints,
+} from './queue-auth.js'
+import { canonicalJson } from './replay-contract.js'
 
 export const BACKUP_FORMAT = 'nebis.backup'
 export const BACKUP_SCHEMA = 1
@@ -28,8 +37,10 @@ export const BACKUP_EXCLUDED = Object.freeze([
   '.tx/active.json',
   '.tx/ledger-append.lock',
   '.restore-journal/',
+  '.restore-auth-origin.json',
   '.queue-hmac.key',
   '.host-keys/',
+  '.legacy-keys/',
   'publish/locks/',
   '*.tmp-*',
   '*.tmp',
@@ -47,6 +58,7 @@ export interface RestoreJournalRecord {
   updatedFiles: Array<{ path: string; mode: number; sha256: string }>
   createdFiles: string[]
   quarantinedFiles: string[]
+  consistencyOk?: boolean
 }
 
 export interface RestoreJournalRecoveryResult {
@@ -91,6 +103,7 @@ export interface BackupManifest {
   bytes?: number
   excludedPatterns?: string[]
   skipped?: BackupSkippedEntry[]
+  authKeyFingerprints?: AuthKeyFingerprints
   [key: string]: unknown
 }
 
@@ -180,6 +193,8 @@ export type RestoreApplyResult = Omit<RestorePlan, 'dryRun'> & {
   quarantinedExtra: string[]
   quarantineDir: string | null
   consistency: ReturnType<typeof verifyRestoredStoreConsistency>
+  authKeyStatus?: 'matched' | 'foreign-keys-missing' | 'none'
+  missingAuthKeyIds?: string[]
 }
 
 interface RestoredMemoryEntry extends ReconcileMemoryRef {
@@ -224,7 +239,8 @@ export function backupSkipReason(rel: string): string | null {
   if (posix === '.tx/active.json') return 'active-transaction'
   if (posix === '.tx/ledger-append.lock') return 'lock'
   if (segments[0] === RESTORE_JOURNAL_DIR) return 'active-restore-journal'
-  if (posix === '.queue-hmac.key' || segments[0] === '.host-keys') return 'machine-local-secret'
+  if (posix === QUEUE_AUTH_ORIGIN_FILE) return 'machine-local-secret'
+  if (posix === '.queue-hmac.key' || segments[0] === '.host-keys' || segments[0] === LEGACY_KEYS_DIR) return 'machine-local-secret'
   if (segments[0] === 'publish' && segments[1] === 'locks') return 'lock'
   if (base.includes('.tmp-') || base.endsWith('.tmp')) return 'temp'
   return null
@@ -343,6 +359,7 @@ export function writeBackup({ root, backupDir, scope, kernelVersion = null, crea
       sourceRoot: root,
       kernelVersion,
       excludedPatterns: [...BACKUP_EXCLUDED],
+      authKeyFingerprints: collectAuthKeyFingerprints(root),
       count: collected.count,
       bytes: collected.bytes,
       entries: collected.entries,
@@ -504,8 +521,10 @@ export function planRestore({ backupDir, root, exact = false }: { backupDir: str
         !inBackup.has(entry.path) &&
         !entry.path.startsWith('.restore-quarantine/') &&
         !entry.path.startsWith(`${RESTORE_JOURNAL_DIR}/`) &&
+        entry.path !== QUEUE_AUTH_ORIGIN_FILE &&
         entry.path !== '.queue-hmac.key' &&
-        !entry.path.startsWith('.host-keys/'),
+        !entry.path.startsWith('.host-keys/') &&
+        !entry.path.startsWith(`${LEGACY_KEYS_DIR}/`),
     )
     .sort((a, b) => a.path.localeCompare(b.path))
   const counts = {
@@ -540,13 +559,35 @@ export function planRestore({ backupDir, root, exact = false }: { backupDir: str
   } as RestorePlan
 }
 
-function writeBufferAtomic(target: string, bytes: Buffer | string, mode?: number): void {
-  fs.mkdirSync(path.dirname(target), { recursive: true })
-  const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`
+function fsyncDirBestEffort(dir: string): void {
   try {
-    fs.writeFileSync(tmp, bytes, { mode: mode ?? 0o600 })
+    const fd = fs.openSync(dir, 'r')
+    try {
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    /* best-effort on platforms that disallow directory fsync */
+  }
+}
+
+function writeBufferAtomic(target: string, bytes: Buffer | string, mode?: number): void {
+  const dir = path.dirname(target)
+  fs.mkdirSync(dir, { recursive: true })
+  const tmp = `${target}.tmp-${process.pid}-${Date.now().toString(36)}-${crypto.randomBytes(2).toString('hex')}`
+  const buf = Buffer.isBuffer(bytes) ? bytes : Buffer.from(bytes, 'utf8')
+  try {
+    const fd = fs.openSync(tmp, 'w', mode ?? 0o600)
+    try {
+      fs.writeSync(fd, buf)
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
     fs.chmodSync(tmp, mode ?? 0o600)
     fs.renameSync(tmp, target)
+    fsyncDirBestEffort(dir)
   } catch (err) {
     try { fs.rmSync(tmp, { force: true }) } catch { /* ignore */ }
     throw err
@@ -808,6 +849,12 @@ export function recoverRestoreJournal(root: string): RestoreJournalRecoveryResul
         unquarantinedFiles.push(rel)
       }
     }
+    try {
+      const remaining = fs.readdirSync(safeQuarantineDir)
+      if (remaining.length === 0) fs.rmSync(safeQuarantineDir, { recursive: true, force: true })
+    } catch {
+      /* best-effort cleanup of empty quarantine dir */
+    }
   }
   cleanupRestoreJournalDir(root)
   return {
@@ -826,18 +873,88 @@ export interface ApplyRestoreOptions {
   plan: RestorePlan
   backupDir: string
   exact?: boolean
+  /** Optional fault-injection hook right after writing the `preparing` journal. */
+  onAfterPreparing?: () => void
   /** Optional fault-injection hook for testing crash recovery mid-restore. */
   onBeforeWrite?: (relPath: string, index: number) => void
   /** Optional fault-injection hook for testing crash recovery mid-quarantine. */
   onBeforeQuarantine?: (relPath: string, index: number) => void
+  /** Optional fault-injection hook right after writing `committed` and before journal cleanup. */
+  onAfterCommitted?: () => void
+}
+
+function recordCrossMachineAuthOrigin(
+  root: string,
+  backupDir: string,
+  manifest: BackupManifest,
+): { authKeyStatus: 'matched' | 'foreign-keys-missing' | 'none'; missingAuthKeyIds: string[] } {
+  const localFp = collectAuthKeyFingerprints(root)
+  const localKeyIds = new Set<string>()
+  if (localFp.store) localKeyIds.add(localFp.store)
+  for (const kid of Object.values(localFp.hosts)) localKeyIds.add(kid)
+
+  const expectedKeyIds = new Set<string>()
+  const backupFp = manifest.authKeyFingerprints
+  if (backupFp?.store) expectedKeyIds.add(backupFp.store)
+  for (const kid of Object.values(backupFp?.hosts ?? {})) expectedKeyIds.add(kid)
+
+  const restoredRecordDigests: Record<string, string> = {}
+  const queueDir = path.join(root, 'queue')
+  let hasSignedQueueRecords = false
+  if (exists(queueDir)) {
+    for (const name of fs.readdirSync(queueDir).filter((f) => f.endsWith('.jsonl')).sort()) {
+      const lines = fs.readFileSync(path.join(queueDir, name), 'utf8').split('\n').filter((l) => l.trim() !== '')
+      for (const line of lines) {
+        try {
+          const rec = JSON.parse(line) as Record<string, unknown>
+          const auth = rec?.auth as Record<string, unknown> | undefined
+          if (!auth || typeof auth !== 'object') continue
+          hasSignedQueueRecords = true
+          if (typeof auth.keyId === 'string' && /^[a-f0-9]{16}$/.test(auth.keyId)) {
+            expectedKeyIds.add(auth.keyId)
+          }
+          if (typeof rec.id === 'string' && rec.id !== '') {
+            restoredRecordDigests[rec.id] = crypto.createHash('sha256').update(canonicalJson(rec)).digest('hex')
+          }
+        } catch {
+          /* skip unparseable lines; consistency check handles them */
+        }
+      }
+    }
+  }
+
+  const missingKeyIds = [...expectedKeyIds]
+    .filter((kid) => !localKeyIds.has(kid) && readLegacyAuthKey(root, kid) === null)
+    .sort()
+
+  const originFile = path.join(root, QUEUE_AUTH_ORIGIN_FILE)
+  if (missingKeyIds.length > 0 || (hasSignedQueueRecords && localKeyIds.size === 0)) {
+    writeRestoreAuthOrigin(root, {
+      schema: 1,
+      restoredAt: new Date().toISOString(),
+      backupDir,
+      foreignKeyIds: missingKeyIds,
+      restoredRecordDigests,
+    })
+    return { authKeyStatus: 'foreign-keys-missing', missingAuthKeyIds: missingKeyIds }
+  }
+  if (exists(originFile)) {
+    try { fs.rmSync(originFile, { force: true }) } catch { /* ignore */ }
+  }
+  return {
+    authKeyStatus: expectedKeyIds.size > 0 || hasSignedQueueRecords ? 'matched' : 'none',
+    missingAuthKeyIds: [],
+  }
 }
 
 export function applyRestore({
   plan,
   backupDir,
   exact = plan?.mode === 'exact',
+  onAfterPreparing,
   onBeforeWrite,
   onBeforeQuarantine,
+  onAfterCommitted,
 }: ApplyRestoreOptions): RestoreApplyResult {
   if (exists(restoreJournalPath(plan.root))) {
     throw new BackupError(
@@ -888,6 +1005,7 @@ export function applyRestore({
     quarantinedFiles,
   }
   writeBufferAtomic(journalFile, `${JSON.stringify(journal, null, 2)}\n`, 0o600)
+  onAfterPreparing?.()
 
   for (const { change, entry } of stagedWrites) {
     const target = path.join(plan.root, ...entry.path.split('/'))
@@ -928,16 +1046,27 @@ export function applyRestore({
       const dest = path.join(quarantineDir, ...extra.path.split('/'))
       fs.mkdirSync(path.dirname(dest), { recursive: true })
       fs.renameSync(src, dest)
+      fsyncDirBestEffort(path.dirname(dest))
+      fsyncDirBestEffort(path.dirname(src))
       quarantinedExtra.push(extra.path)
     }
   }
 
-  // Stage 4: mark journal `committed` and remove it.
+  // Stage 4: record cross-machine auth origin (EVD-03) and run full store
+  // consistency verification synchronously BEFORE marking journal `committed`.
+  const { authKeyStatus, missingAuthKeyIds } = recordCrossMachineAuthOrigin(
+    plan.root,
+    verified.backupDir,
+    verified.manifest,
+  )
+  const consistency = verifyRestoredStoreConsistency({ root: plan.root })
+
   journal.phase = 'committed'
+  journal.consistencyOk = consistency.ok
   writeBufferAtomic(journalFile, `${JSON.stringify(journal, null, 2)}\n`, 0o600)
+  onAfterCommitted?.()
   cleanupRestoreJournalDir(plan.root)
 
-  const consistency = verifyRestoredStoreConsistency({ root: plan.root })
   return {
     ...plan,
     dryRun: false,
@@ -947,5 +1076,7 @@ export function applyRestore({
     quarantinedExtra,
     quarantineDir,
     consistency,
+    authKeyStatus,
+    missingAuthKeyIds,
   }
 }

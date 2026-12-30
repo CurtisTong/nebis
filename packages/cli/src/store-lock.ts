@@ -208,8 +208,10 @@ usage.jsonl
 .ledger-quarantine/
 .restore-quarantine/
 .restore-journal/
+.restore-auth-origin.json
 .queue-hmac.key
 .host-keys/
+.legacy-keys/
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */

@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 import { release, WORKSPACE_PACKAGES } from './release.mjs'
+import { createSignedAttestation } from '../../packages/cli/test/support/slsa-attestation.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const version = '1.2.3'
@@ -36,22 +37,8 @@ const absent = () => new Response(null, { status: 404 })
 
 function makeProvenanceResponse(pkg, { commit = sha, repository = 'https://github.com/CurtisTong/nebis', workflow = '.github/workflows/release.yml', ref = 'refs/tags/v1.2.3' } = {}) {
   const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
-  const statement = {
-    _type: 'https://in-toto.io/Statement/v1',
-    subject: [{ name: `pkg:npm/${encodeURIComponent(pkg.name)}@${pkg.version}`, digest: { sha512: sha512Hex } }],
-    predicateType: 'https://slsa.dev/provenance/v1',
-    predicate: {
-      buildDefinition: {
-        externalParameters: { workflow: { repository, ref, path: workflow } },
-        resolvedDependencies: [{ uri: `git+${repository}@${ref}`, digest: { gitCommit: commit } }],
-      },
-    },
-  }
   return Response.json({
-    attestations: [{
-      predicateType: 'https://slsa.dev/provenance/v1',
-      bundle: { dsseEnvelope: { payload: Buffer.from(JSON.stringify(statement)).toString('base64') } },
-    }],
+    attestations: [createSignedAttestation(pkg, { commit, repository, workflow, ref, sha512Hex })],
   })
 }
 

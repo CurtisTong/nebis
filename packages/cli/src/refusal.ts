@@ -331,6 +331,10 @@ export const REFUSAL_ADVICE: Record<string, BilingualText> = {
     en: 'a privileged host/plugin queue record lacks an HMAC signature in an authenticated store',
     zh: '启用 HMAC 认证的存储中，声称来自宿主/插件的队列记录缺少有效签名',
   },
+  'evidence-auth-unverifiable': {
+    en: 'the queue record was restored from another machine whose HMAC key is not present locally; import the original key to verify or re-sign',
+    zh: '队列记录来自跨机器备份恢复，本机缺少原机器的 HMAC 密钥；请导入原密钥后核验或迁移重签',
+  },
   'add-over-existing': {
     en: 'the target now exists, so an add would overwrite it; re-propose it as an amend',
     zh: '目标现在已经存在，新建会覆盖它；改成「改写」重新提案',
@@ -498,6 +502,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^evidence-record-digest-mismatch/i, 'evidence-record-digest-mismatch', 'evidence'],
   [/^evidence-auth-invalid/i, 'evidence-auth-invalid', 'evidence'],
   [/^evidence-auth-unsigned/i, 'evidence-auth-unsigned', 'evidence'],
+  [/^evidence-auth-unverifiable/i, 'evidence-auth-unverifiable', 'evidence'],
   [/^memory base hash mismatch/i, 'memory-base-hash-mismatch', 'evidence'],
 
   [/^base hash mismatch/i, 'base-hash-mismatch', 'stale'],

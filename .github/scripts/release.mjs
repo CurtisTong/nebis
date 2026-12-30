@@ -104,47 +104,156 @@ function dssePae(payloadType, payloadBytes) {
   return Buffer.concat([header, typeBytes, mid, payloadBytes])
 }
 
+function parseSanUris(subjectAltName) {
+  if (typeof subjectAltName !== 'string' || !subjectAltName.trim()) return []
+  return subjectAltName
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.startsWith('URI:'))
+    .map((part) => part.slice('URI:'.length).trim())
+    .filter(Boolean)
+}
+
+function normalizeSignerUri(uri) {
+  if (typeof uri !== 'string' || !uri.trim()) return null
+  const at = uri.lastIndexOf('@')
+  if (at <= 0 || at === uri.length - 1) return null
+  const base = uri.slice(0, at).trim().replace(/\/+$/, '').toLowerCase()
+  const ref = uri.slice(at + 1).trim()
+  if (!base || !ref) return null
+  return { base, ref, raw: uri.trim() }
+}
+
 /**
- * If a Sigstore/Fulcio X.509 certificate is attached in `bundle.verificationMaterial`,
- * cryptographically verify the DSSE PAE signature with Node's built-in `node:crypto`.
+ * REL-03: Mandatory cryptographic verification of SLSA DSSE provenance.
+ *
+ * Requires:
+ *  1. `bundle.verificationMaterial` with an X.509 signing certificate (or chain)
+ *  2. Valid certificate chain (when multiple certs or trustedRoots are supplied)
+ *  3. Certificate validity window covering the verification timestamp
+ *  4. Non-empty `dsseEnvelope.signatures` with a valid signature over DSSE PAE
+ *  5. Certificate SAN URI matching the expected GitHub Actions workflow identity
  */
-function verifyDsseSignatureIfMaterialPresent(bundle, dsseEnvelope, payloadBytes) {
+function verifyDsseSignatureAndCertificate(
+  bundle,
+  dsseEnvelope,
+  payloadBytes,
+  { expectedRepo, expectedWf, expectedRef, nowMs = Date.now(), trustedRoots = null },
+) {
   const vm = bundle?.verificationMaterial
-  if (!vm || typeof vm !== 'object') return { ok: true, cryptoVerified: false }
-  const certB64 =
-    vm?.certificate?.rawBytes ??
-    vm?.x509CertificateChain?.certificates?.[0]?.rawBytes ??
-    null
-  if (typeof certB64 !== 'string' || !certB64.trim()) return { ok: true, cryptoVerified: false }
+  if (!vm || typeof vm !== 'object') {
+    return { ok: false, reason: 'missing-verification-material' }
+  }
+  const chainRaw = Array.isArray(vm?.x509CertificateChain?.certificates)
+    ? vm.x509CertificateChain.certificates
+        .map((entry) => entry?.rawBytes)
+        .filter((raw) => typeof raw === 'string' && raw.trim() !== '')
+    : []
+  const singleRaw = typeof vm?.certificate?.rawBytes === 'string' && vm.certificate.rawBytes.trim() !== ''
+    ? vm.certificate.rawBytes.trim()
+    : null
+  const certB64List = chainRaw.length > 0 ? chainRaw : singleRaw ? [singleRaw] : []
+  if (certB64List.length === 0) {
+    return { ok: false, reason: 'missing-signing-certificate' }
+  }
   const sigs = Array.isArray(dsseEnvelope?.signatures) ? dsseEnvelope.signatures : []
-  if (sigs.length === 0) return { ok: false, reason: 'missing-dsse-signature' }
+  if (sigs.length === 0) {
+    return { ok: false, reason: 'missing-dsse-signature' }
+  }
+  const certs = []
+  for (const certB64 of certB64List) {
+    try {
+      certs.push(new X509Certificate(Buffer.from(certB64, 'base64')))
+    } catch {
+      return { ok: false, reason: 'invalid-signing-certificate' }
+    }
+  }
+  // Verify X.509 chain links when a certificate chain is present.
+  for (let i = 0; i < certs.length - 1; i += 1) {
+    try {
+      if (!certs[i].verify(certs[i + 1].publicKey)) {
+        return { ok: false, reason: 'invalid-certificate-chain' }
+      }
+    } catch {
+      return { ok: false, reason: 'invalid-certificate-chain' }
+    }
+  }
+  if (Array.isArray(trustedRoots) && trustedRoots.length > 0) {
+    const top = certs[certs.length - 1]
+    const roots = trustedRoots.map((root) => (root instanceof X509Certificate ? root : new X509Certificate(root)))
+    const trusted = roots.some((root) => {
+      if (top.fingerprint256 === root.fingerprint256) return true
+      try {
+        return top.verify(root.publicKey)
+      } catch {
+        return false
+      }
+    })
+    if (!trusted) {
+      return { ok: false, reason: 'untrusted-certificate-chain' }
+    }
+  }
+
+  const leaf = certs[0]
+  // Check certificate validity window against transparency log integratedTime (when present) or current time.
+  const tlogIntegratedSec = Number(vm?.tlogEntries?.[0]?.integratedTime)
+  const checkTimeMs =
+    Number.isFinite(tlogIntegratedSec) && tlogIntegratedSec > 0 ? tlogIntegratedSec * 1000 : nowMs
+  for (const cert of certs) {
+    const validFrom = Date.parse(cert.validFrom)
+    const validTo = Date.parse(cert.validTo)
+    if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || validFrom > validTo) {
+      return { ok: false, reason: 'invalid-certificate-validity' }
+    }
+    if (checkTimeMs < validFrom || checkTimeMs > validTo) {
+      return { ok: false, reason: 'expired-or-not-yet-valid-certificate' }
+    }
+  }
+
+  // Verify DSSE PAE cryptographic signature using leaf certificate public key.
   const payloadType = typeof dsseEnvelope?.payloadType === 'string' && dsseEnvelope.payloadType
     ? dsseEnvelope.payloadType
     : 'application/vnd.in-toto+json'
   const pae = dssePae(payloadType, payloadBytes)
-  let cert
-  try {
-    cert = new X509Certificate(Buffer.from(certB64, 'base64'))
-  } catch {
-    return { ok: false, reason: 'invalid-signing-certificate' }
-  }
+  let sigValid = false
   for (const sigEntry of sigs) {
     if (typeof sigEntry?.sig !== 'string' || !sigEntry.sig.trim()) continue
     const sigBytes = Buffer.from(sigEntry.sig, 'base64')
     try {
-      if (cryptoVerify('sha256', pae, cert.publicKey, sigBytes) || cryptoVerify(null, pae, cert.publicKey, sigBytes)) {
-        return { ok: true, cryptoVerified: true }
+      if (cryptoVerify('sha256', pae, leaf.publicKey, sigBytes) || cryptoVerify(null, pae, leaf.publicKey, sigBytes)) {
+        sigValid = true
+        break
       }
     } catch {
       /* try next signature */
     }
   }
-  return { ok: false, reason: 'invalid-dsse-signature' }
+  if (!sigValid) {
+    return { ok: false, reason: 'invalid-dsse-signature' }
+  }
+
+  // Verify GitHub Actions workflow signer identity from certificate SAN URI.
+  const sanUris = parseSanUris(leaf.subjectAltName).map(normalizeSignerUri).filter(Boolean)
+  if (sanUris.length === 0) {
+    return { ok: false, reason: 'missing-certificate-identity' }
+  }
+  const expectedIdentityBase =
+    expectedRepo && expectedWf ? `${expectedRepo}/${expectedWf}`.toLowerCase() : null
+  const matchedIdentity = sanUris.find((entry) => {
+    if (expectedIdentityBase && entry.base !== expectedIdentityBase) return false
+    if (expectedRef && entry.ref !== expectedRef) return false
+    return true
+  })
+  if (!matchedIdentity) {
+    return { ok: false, reason: 'certificate-identity-mismatch' }
+  }
+  return { ok: true, signatureVerified: true, signerIdentity: matchedIdentity.raw }
 }
 
 /**
- * REL-02: Verify SLSA provenance attestations against the expected package
- * tarball sha512, source repository, commit SHA, and workflow path.
+ * REL-02 / REL-03: Verify SLSA provenance attestations against the expected
+ * package tarball sha512, source repository, commit SHA, workflow path, and
+ * mandatory DSSE signature + X.509 certificate identity.
  */
 export function verifyProvenanceAttestations(
   pkg,
@@ -153,6 +262,8 @@ export function verifyProvenanceAttestations(
     expectedRepository = null,
     expectedWorkflow = '.github/workflows/release.yml',
     expectedRef = null,
+    nowMs = Date.now(),
+    trustedRoots = null,
   } = {},
 ) {
   const list = Array.isArray(attestations) ? attestations : []
@@ -185,11 +296,6 @@ export function verifyProvenanceAttestations(
       continue
     }
     const payloadBytes = Buffer.from(payloadB64, 'base64')
-    const sigCheck = verifyDsseSignatureIfMaterialPresent(item?.bundle, dsseEnvelope, payloadBytes)
-    if (!sigCheck.ok) {
-      lastReason = sigCheck.reason
-      continue
-    }
     let statement
     try {
       statement = JSON.parse(payloadBytes.toString('utf8'))
@@ -266,8 +372,21 @@ export function verifyProvenanceAttestations(
       lastReason = `ref-mismatch(${ref ?? 'missing'})`
       continue
     }
+    const sigCheck = verifyDsseSignatureAndCertificate(item?.bundle, dsseEnvelope, payloadBytes, {
+      expectedRepo: expectedRepo ?? repoNorm,
+      expectedWf: expectedWf ?? wfNorm,
+      expectedRef: expectedRef ?? ref,
+      nowMs,
+      trustedRoots,
+    })
+    if (!sigCheck.ok) {
+      lastReason = sigCheck.reason
+      continue
+    }
     return {
       verified: true,
+      signatureVerified: true,
+      signerIdentity: sigCheck.signerIdentity,
       subjectDigest: expectedSha512,
       repository: repoNorm,
       workflow: wfNorm,
@@ -463,6 +582,8 @@ export function validateReleaseManifest(
         problems.push(`${name} provenance 未确认（present !== true）`)
       } else if (entry.provenance.verified !== true) {
         problems.push(`${name} provenance 身份与来源未通过核验（${entry.provenance.reason ?? 'verified !== true'}）`)
+      } else if (entry.provenance.signatureVerified !== true) {
+        problems.push(`${name} provenance 缺少有效的 DSSE 签名核验（signatureVerified !== true）`)
       } else {
         const expectedSha512 = integrityToSha512Hex(entry.integrity)
         if (!expectedSha512 || typeof entry.provenance.subjectDigest !== 'string' || entry.provenance.subjectDigest !== expectedSha512) {
@@ -932,15 +1053,19 @@ async function readProvenance(pkg, io) {
     expectedRepository,
     expectedWorkflow,
     expectedRef: typeof expectedRef === 'string' && expectedRef.startsWith('refs/tags/') ? expectedRef : null,
+    ...(typeof io.certNowMs === 'number' ? { nowMs: io.certNowMs } : {}),
+    ...(Array.isArray(io.trustedRoots) ? { trustedRoots: io.trustedRoots } : {}),
   })
   return {
     url,
     present: attestations.length > 0,
     verified: check.verified,
+    signatureVerified: check.signatureVerified === true,
     count: attestations.length,
     predicateTypes,
     ...(check.verified
       ? {
+          signerIdentity: check.signerIdentity,
           subjectDigest: check.subjectDigest,
           repository: check.repository,
           workflow: check.workflow,

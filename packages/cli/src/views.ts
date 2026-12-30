@@ -72,7 +72,7 @@ export type ObservedQueueRecord = {
   observedAt?: string | null
   queueDay?: string | null
   recordDigest?: string | null
-  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy'
+  authStatus?: 'verified' | 'invalid' | 'unsigned' | 'legacy' | 'unverifiable'
   authHostId?: string | null
   [key: string]: unknown
 }

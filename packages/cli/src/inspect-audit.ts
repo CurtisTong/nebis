@@ -253,7 +253,8 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
       (entry) =>
         entry.reason === 'record-digest-mismatch' ||
         entry.reason === 'auth-invalid' ||
-        entry.reason === 'auth-unsigned',
+        entry.reason === 'auth-unsigned' ||
+        entry.reason === 'auth-unverifiable',
     )
     const evidenceDigestState = snapshotDigest === null
       ? 'legacy'

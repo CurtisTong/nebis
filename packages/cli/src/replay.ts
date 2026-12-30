@@ -400,19 +400,48 @@ const DIRECT_INTERPRETERS = new Set(['node', 'python', 'python3', 'sh', 'bash', 
 const RUNTIME_INJECTION_ENV = new Set([
   'NODE_OPTIONS',
   'NODE_PATH',
+  'NODE_EXTRA_CA_CERTS',
+  'NODE_REDIRECT_WARNINGS',
+  'NODE_REPL_EXTERNAL_MODULE',
+  'NPM_CONFIG_SCRIPT_SHELL',
   'LD_PRELOAD',
   'LD_LIBRARY_PATH',
+  'LD_AUDIT',
+  'LD_CONFIG',
   'DYLD_INSERT_LIBRARIES',
   'DYLD_LIBRARY_PATH',
+  'DYLD_FRAMEWORK_PATH',
+  'DYLD_FALLBACK_LIBRARY_PATH',
+  'DYLD_FALLBACK_FRAMEWORK_PATH',
+  'DYLD_IMAGE_SUFFIX',
+  'DYLD_FORCE_FLAT_NAMESPACE',
   'PYTHONSTARTUP',
   'PYTHONPATH',
+  'PYTHONHOME',
+  'PYTHONUSERBASE',
+  'PYTHONINSPECT',
   'RUBYOPT',
   'RUBYLIB',
   'PERL5OPT',
   'PERL5LIB',
   'BASH_ENV',
   'ENV',
+  'CDPATH',
+  'GLOBIGNORE',
+  'PROMPT_COMMAND',
+  'ZDOTDIR',
+  'FPATH',
+  'SHELLOPTS',
+  'PS4',
+  'IFS',
+  'DENO_DIR',
+  'BUN_CONFIG_REGISTRY',
 ])
+
+function isRuntimeInjectionEnvKey(key: string): boolean {
+  const upper = key.toUpperCase()
+  return RUNTIME_INJECTION_ENV.has(upper) || upper.startsWith('BASH_FUNC_')
+}
 
 /**
  * Split a command line into argv tokens without invoking a shell.
@@ -485,13 +514,26 @@ function resolveSystemInterpreter(
   if (token === process.execPath || token === 'node' || token === 'node.exe') return process.execPath
   const pathEnv = parentEnv.PATH ?? ''
   const dirs = pathEnv.split(path.delimiter).filter(Boolean)
+  const resolvedBlocked = blockedRoots.map((root) => {
+    try { return fs.realpathSync(root) } catch { return path.resolve(root) }
+  })
+  try {
+    resolvedBlocked.push(fs.realpathSync(os.tmpdir()))
+  } catch {
+    resolvedBlocked.push(path.resolve(os.tmpdir()))
+  }
   for (const dir of dirs) {
+    // Reject relative PATH entries (e.g., `.` or `./bin`) so a workspace binary
+    // can never hijack interpreter resolution.
+    if (!path.isAbsolute(dir)) continue
     const candidate = path.join(dir, token)
     try {
       const stat = fs.statSync(candidate)
       if (!stat.isFile()) continue
+      // Refuse world-writable interpreter binaries.
+      if ((stat.mode & 0o002) !== 0) continue
       const real = fs.realpathSync(candidate)
-      const insideBlocked = blockedRoots.some((root) => {
+      const insideBlocked = resolvedBlocked.some((root) => {
         const rel = path.relative(root, real)
         return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
       })
@@ -504,16 +546,55 @@ function resolveSystemInterpreter(
   return null
 }
 
+/**
+ * RPL-03: Ensure `evaluatorPath` has no symlink in any path component relative
+ * to `rootDir` and resolves strictly to a regular file inside `rootDir`.
+ */
+function assertNoSymlinkEvaluator(rootDir: string, evaluatorPath: string): string | null {
+  let rootReal: string
+  try {
+    rootReal = fs.realpathSync(rootDir)
+  } catch {
+    return null
+  }
+  const normalized = evaluatorPath.replaceAll('\\', '/')
+  const segments = normalized.split('/').filter((seg) => seg !== '' && seg !== '.')
+  if (segments.length === 0 || segments.some((seg) => seg === '..')) return null
+  let current = rootReal
+  for (let i = 0; i < segments.length; i += 1) {
+    current = path.join(current, segments[i])
+    let st: fs.Stats
+    try {
+      st = fs.lstatSync(current)
+    } catch {
+      return null
+    }
+    if (st.isSymbolicLink()) return null
+    if (i < segments.length - 1 && !st.isDirectory()) return null
+    if (i === segments.length - 1 && !st.isFile()) return null
+  }
+  try {
+    const real = fs.realpathSync(current)
+    const rel = path.relative(rootReal, real)
+    if (!rel || rel.startsWith('..') || path.isAbsolute(rel)) return null
+    return real
+  } catch {
+    return null
+  }
+}
+
 interface DirectEvaluatorExec {
   argv: string[]
   resolvedPath: string
+  interpreter: string | null
+  targetArgIndex: number
 }
 
 /**
- * RPL-02: Verify that `cmd` directly invokes `evaluatorPath` with no shell
- * chaining, no env overrides, and no pre-script interpreter flags (such as
- * `node -e` / `node -r` / `sh -c`), and return the exact argv for the kernel
- * to spawn directly (`shell: false`).
+ * RPL-02 / RPL-03: Verify that `cmd` directly invokes `evaluatorPath` with no
+ * shell chaining, no env overrides, no symlink escape, and no pre-script
+ * interpreter flags (such as `node -e` / `node -r` / `sh -c`), and return
+ * the exact argv for the kernel to spawn directly (`shell: false`).
  */
 function resolveDirectEvaluatorExec(
   cmd: string,
@@ -525,12 +606,12 @@ function resolveDirectEvaluatorExec(
 ): DirectEvaluatorExec | null {
   const tokens = splitCommandStrict(cmd)
   if (!tokens) return null
-  let expectedReal: string
+  const expectedReal = assertNoSymlinkEvaluator(sampleCwd, evaluatorPath)
+  if (!expectedReal) return null
   try {
+    // Also enforce resolveReplayPath containment checks.
     const resolved = resolveReplayPath(sampleCwd, evaluatorPath, 'task.contract.evaluatorPath')
-    const stat = fs.lstatSync(resolved)
-    if (!stat.isFile()) return null
-    expectedReal = fs.realpathSync(resolved)
+    if (fs.realpathSync(resolved) !== expectedReal) return null
   } catch {
     return null
   }
@@ -538,6 +619,8 @@ function resolveDirectEvaluatorExec(
     if (!token || token.startsWith('-')) return false
     try {
       const candidate = path.isAbsolute(token) ? token : path.resolve(sampleCwd, token)
+      const st = fs.lstatSync(candidate)
+      if (st.isSymbolicLink() || !st.isFile()) return false
       return fs.realpathSync(candidate) === expectedReal
     } catch {
       return false
@@ -545,15 +628,25 @@ function resolveDirectEvaluatorExec(
   }
   if (matchesTarget(tokens[0])) {
     const targetArg = executorType === 'docker' ? evaluatorPath : expectedReal
-    return { argv: [targetArg, ...tokens.slice(1)], resolvedPath: expectedReal }
+    return { argv: [targetArg, ...tokens.slice(1)], resolvedPath: expectedReal, interpreter: null, targetArgIndex: 0 }
   }
   if (tokens.length >= 2 && isAllowedDirectInterpreter(tokens[0]) && matchesTarget(tokens[1])) {
     if (executorType === 'local') {
       const runtime = resolveSystemInterpreter(tokens[0], parentEnv, [sampleCwd, workspaceRoot])
       if (!runtime) return null
-      return { argv: [runtime, expectedReal, ...tokens.slice(2)], resolvedPath: expectedReal }
+      return {
+        argv: [runtime, expectedReal, ...tokens.slice(2)],
+        resolvedPath: expectedReal,
+        interpreter: tokens[0].toLowerCase().replace(/\.exe$/, ''),
+        targetArgIndex: 1,
+      }
     }
-    return { argv: [tokens[0], evaluatorPath, ...tokens.slice(2)], resolvedPath: expectedReal }
+    return {
+      argv: [tokens[0], evaluatorPath, ...tokens.slice(2)],
+      resolvedPath: expectedReal,
+      interpreter: tokens[0].toLowerCase().replace(/\.exe$/, ''),
+      targetArgIndex: 1,
+    }
   }
   return null
 }
@@ -810,10 +903,40 @@ export function runReplay(
   const receiptExpected = Boolean(
     task.contract && contractFlags.assertions.length > 0 && contractFlags.receiptRequired && !contractFlags.legacy,
   )
-  const evaluatorFileDigestBefore =
-    contractFlags.evaluatorPath
-      ? sha256Bytes(fs.readFileSync(resolveReplayPath(taskCwd, contractFlags.evaluatorPath, 'task.contract.evaluatorPath')))
-      : null
+  // RPL-03: Capture an immutable, isolated, read-only snapshot of the evaluator
+  // file BEFORE any sample runs. Executing the verified snapshot outside the
+  // workspace closes the TOCTOU window between digest verification and spawn
+  // AND prevents Node/Python from resolving modules out of the untrusted cwd.
+  let evaluatorFileDigestBefore: string | null = null
+  let evaluatorSnapshotRoot: string | null = null
+  let evaluatorSnapshotFile: string | null = null
+  let evaluatorPathClean = true
+  if (contractFlags.evaluatorPath) {
+    const verifiedEvalPath = assertNoSymlinkEvaluator(taskCwd, contractFlags.evaluatorPath)
+    if (verifiedEvalPath) {
+      const evalStat = fs.lstatSync(verifiedEvalPath)
+      const evalBytes = fs.readFileSync(verifiedEvalPath)
+      evaluatorFileDigestBefore = sha256Bytes(evalBytes)
+      if (receiptExpected && executor.type === 'local') {
+        evaluatorSnapshotRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-eval-'))
+        fs.chmodSync(evaluatorSnapshotRoot, 0o700)
+        const baseName = path.basename(contractFlags.evaluatorPath)
+        evaluatorSnapshotFile = path.join(evaluatorSnapshotRoot, baseName)
+        const snapshotMode = (evalStat.mode & 0o100) !== 0 ? 0o500 : 0o400
+        const fd = fs.openSync(evaluatorSnapshotFile, 'wx', snapshotMode)
+        try {
+          fs.writeSync(fd, evalBytes)
+          fs.fsyncSync(fd)
+        } finally {
+          fs.closeSync(fd)
+        }
+        fs.chmodSync(evaluatorSnapshotFile, snapshotMode)
+        fs.chmodSync(evaluatorSnapshotRoot, 0o500)
+      }
+    } else {
+      evaluatorPathClean = false
+    }
+  }
   const envFingerprint = environmentDigest(parentEnv, executor, {
     cwd: taskCwd,
     passed,
@@ -895,24 +1018,45 @@ export function runReplay(
       let directExec: DirectEvaluatorExec | null = null
       let evaluatorBound = true
       if (receiptExpected && contractFlags.evaluatorPath) {
-        // RPL-02: when evaluatorPath is declared, the kernel resolves and
-        // spawns the evaluator directly without a shell. Commands that try to
-        // spoof binding via text/comments/chaining/eval flags or hijack the
-        // runtime via PATH/NODE_OPTIONS/etc. are not bound and never receive
-        // the evaluator digest or receipt path.
-        directExec = resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath, sampleCwd, executor.type, parentEnv, base)
+        // RPL-02 / RPL-03: when evaluatorPath is declared, the kernel resolves
+        // and spawns the immutable evaluator snapshot directly without a shell.
+        // Commands that try to spoof binding, escape via symlinks, modify the
+        // evaluator between check and spawn (TOCTOU), or hijack the runtime via
+        // PATH/NODE_OPTIONS/etc. are rejected and never receive the digest.
+        directExec = evaluatorPathClean
+          ? resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath, sampleCwd, executor.type, parentEnv, base)
+          : null
         const hasPathOverride = Object.keys(task.env ?? {}).some((key) => key.toUpperCase() === 'PATH')
         if (!directExec) {
           evaluatorBound = false
-        } else if (hasPathOverride || Object.keys(sampleEnv).some((key) => RUNTIME_INJECTION_ENV.has(key.toUpperCase()))) {
+        } else if (hasPathOverride || Object.keys(sampleEnv).some((key) => isRuntimeInjectionEnvKey(key))) {
           evaluatorBound = false
           directExec = null
         } else if (evaluatorFileDigestBefore) {
           try {
             const liveDigest = sha256Bytes(fs.readFileSync(directExec.resolvedPath))
-            if (liveDigest !== evaluatorFileDigestBefore) evaluatorBound = false
+            if (liveDigest !== evaluatorFileDigestBefore) {
+              evaluatorBound = false
+              directExec = null
+            } else if (executor.type === 'local' && evaluatorSnapshotFile) {
+              const snapDigest = sha256Bytes(fs.readFileSync(evaluatorSnapshotFile))
+              if (snapDigest !== evaluatorFileDigestBefore) {
+                evaluatorBound = false
+                directExec = null
+              } else {
+                // Execute the immutable isolated snapshot outside the workspace.
+                const nextArgv = [...directExec.argv]
+                nextArgv[directExec.targetArgIndex] = evaluatorSnapshotFile
+                directExec = { ...directExec, argv: nextArgv }
+                if (directExec.interpreter === 'python' || directExec.interpreter === 'python3') {
+                  sampleEnv.PYTHONSAFEPATH = '1'
+                  sampleEnv.PYTHONDONTWRITEBYTECODE = '1'
+                }
+              }
+            }
           } catch {
             evaluatorBound = false
+            directExec = null
           }
         }
       }
@@ -943,6 +1087,16 @@ export function runReplay(
         input: artifact?.bytes,
         ...(directExec && evaluatorBound ? { directArgv: directExec.argv } : {}),
       })
+      if (receiptExpected && evaluatorBound && directExec && evaluatorFileDigestBefore) {
+        try {
+          const postLiveDigest = sha256Bytes(fs.readFileSync(directExec.resolvedPath))
+          if (postLiveDigest !== evaluatorFileDigestBefore) {
+            evaluatorBound = false
+          }
+        } catch {
+          evaluatorBound = false
+        }
+      }
       const scored = scoreOf(task, command, artifact?.digest)
       let receipt: ReplaySampleInternal['receipt']
       let receiptOk: boolean | undefined
@@ -1048,15 +1202,27 @@ export function runReplay(
   const baselineResults: ReplaySampleInternal[] = []
   const candidateResults: ReplaySampleInternal[] = []
   const order: string[] = []
-  for (let i = 0; i < totalRuns; i += 1) {
-    const sequence = orderPairs[i] ? ['baseline', 'candidate'] : ['candidate', 'baseline']
-    for (const side of sequence) {
-      if (side === 'baseline') {
-        baselineResults.push(runOne('baseline', baselineCmd, baselineCwd, baseline, i))
-      } else {
-        candidateResults.push(runOne('candidate', candidateCmd, candidateCwd, paired ? candidate : null, i))
+  try {
+    for (let i = 0; i < totalRuns; i += 1) {
+      const sequence = orderPairs[i] ? ['baseline', 'candidate'] : ['candidate', 'baseline']
+      for (const side of sequence) {
+        if (side === 'baseline') {
+          baselineResults.push(runOne('baseline', baselineCmd, baselineCwd, baseline, i))
+        } else {
+          candidateResults.push(runOne('candidate', candidateCmd, candidateCwd, paired ? candidate : null, i))
+        }
+        order.push(side)
       }
-      order.push(side)
+    }
+  } finally {
+    if (evaluatorSnapshotRoot) {
+      try {
+        fs.chmodSync(evaluatorSnapshotRoot, 0o700)
+        if (evaluatorSnapshotFile) fs.chmodSync(evaluatorSnapshotFile, 0o600)
+        fs.rmSync(evaluatorSnapshotRoot, { recursive: true, force: true })
+      } catch {
+        /* best-effort cleanup of isolated evaluator snapshot */
+      }
     }
   }
 
