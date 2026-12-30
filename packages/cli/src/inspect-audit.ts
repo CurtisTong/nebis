@@ -21,6 +21,7 @@ import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, resolvedScop
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 import { memoryHistory } from './govern-memory.js'
 import { policyHistory } from './govern-policy.js'
+import { evidenceDigestOf, proposalDigestOf } from './evidence-chain.js'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.js'
 import { statusTextZh } from './inspect-text.js'
@@ -83,6 +84,16 @@ interface PolicyGovernanceRow {
   context?: unknown
 }
 
+/** Structured result of the automatic host export after `audit --rollback`. */
+interface AuditHostExport {
+  refused: boolean
+  reason: string | null
+  blockingReasons: string[]
+  code: string | null
+  error?: string
+  ledgerError?: string
+}
+
 interface AuditReport {
   windowDays: number
   rows: AuditRow[]
@@ -92,8 +103,16 @@ interface AuditReport {
   usageTruncated: string[]
   governance: { memory: MemoryGovernanceRow[]; policies: PolicyGovernanceRow[] }
   memorySkillRefreshed: boolean | null
+  hostExport: AuditHostExport | null
   usageProblems: Array<{ file: string; message: string }>
   brokenProposals: Array<{ file: string; bucket?: string; message: string }>
+  proposalIntegrity: {
+    checked: number
+    ok: number
+    mismatched: string[]
+    legacy: string[]
+    evidenceMismatched: string[]
+  }
 }
 
 interface BuildAuditOptions {
@@ -177,6 +196,22 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
       .map((entry): [string, MemoryRecord] => [entry.id, entry]),
   )
   const memoryRead = memoryReadHistory(scope, cwd, usage)
+  // The last `proposal*` ledger row for each id carries the digest the kernel
+  // recorded when the decision was made. Older rows predate the field: they are
+  // `legacy`, not a mismatch, so an upgrade never turns history red.
+  const proposalLedger = new Map<string, { proposalDigest?: string; evidenceDigest?: string; event?: string }>()
+  try {
+    for (const row of readJsonl<Record<string, unknown>>(layout(scope, { cwd }).ledger)) {
+      if (!row || typeof row.id !== 'string' || typeof row.event !== 'string' || !row.event.startsWith('proposal')) continue
+      const current = proposalLedger.get(row.id) ?? {}
+      if (typeof row.proposalDigest === 'string') current.proposalDigest = row.proposalDigest
+      if (typeof row.evidenceDigest === 'string') current.evidenceDigest = row.evidenceDigest
+      current.event = row.event
+      proposalLedger.set(row.id, current)
+    }
+  } catch {
+    /* an unreadable ledger leaves every proposal legacy rather than accusing it */
+  }
   const rows: AuditRow[] = mergedProposals.map((proposal) => {
     // `appliedAt` must be a string: `Date.parse(12345)` coerces the number and
     // happily returns a date ~1000 years away, which reported an age of
@@ -199,6 +234,20 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
     // than a candidate for retirement — auditing a superseded claim as "nobody
     // read it" asks for a rollback of the very change that replaced it.
     const liveState = mergedLiveState(scope, proposal, { cwd, memory: memoryById })
+    // A merged proposal file can be rewritten by hand; the ledger digest is the
+    // copy the kernel recorded at accept time. A mismatch is a finding, not a
+    // warning that can be skipped.
+    const ledgerDigest = proposalLedger.get(proposal.id)?.proposalDigest ?? null
+    const computedDigest = proposalDigestOf(proposal as unknown as Record<string, unknown>)
+    const digestState = ledgerDigest === null ? 'legacy' : ledgerDigest === computedDigest ? 'ok' : 'mismatch'
+    const snapshotDigest = Array.isArray(proposal.evidenceSnapshot)
+      ? evidenceDigestOf(proposal.evidenceSnapshot as never)
+      : null
+    const evidenceDigestState = snapshotDigest === null
+      ? 'legacy'
+      : typeof proposal.evidenceDigest === 'string' && proposal.evidenceDigest === snapshotDigest
+        ? 'ok'
+        : 'mismatch'
     // What a reviewer cannot get from `used`/`stale`: how strong the evidence is
     // (computed, never typed in) and whether the claim still applies.
     const memoryRow =
@@ -250,6 +299,11 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
       // Which of the two superseded states, so a reader can tell a hand edit from
       // a deletion without opening the store.
       liveState,
+      proposalDigest: digestState,
+      evidenceDigest: evidenceDigestState,
+      ...(digestState === 'mismatch'
+        ? { proposalDigestMismatch: true, ledgerProposalDigest: ledgerDigest, computedProposalDigest: computedDigest }
+        : {}),
       ...(memoryRow
         ? { lifecycle: lifecycleOf(memoryRow), ...confidenceOf(memoryRow) }
         : {}),
@@ -316,6 +370,7 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
   rows.push(...standalone)
 
   let memorySkillRefreshed: boolean | null = null
+  let hostExport: AuditHostExport | null = null
   if (rollback) {
     const release = acquireStoreLock(scope, { cwd })
     try {
@@ -356,24 +411,62 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
         rows.some((row) => row.stale && (row.rolledBack || row.retired)) &&
         readSkill(scope, MEMORY_SKILL, { cwd, home }) !== null
       ) {
+        let preflight: ReturnType<typeof preflightTeamHostExport> | null = null
         try {
-          const preflight = preflightTeamHostExport({
+          preflight = preflightTeamHostExport({
             config: loadConfig(cwd, home),
             scope,
             cwd,
             home,
             source: 'auto-export',
           })
+        } catch (err) {
+          // Never silently turn a failed preflight into "nothing to do".
+          memorySkillRefreshed = null
+          hostExport = {
+            refused: false,
+            reason: null,
+            blockingReasons: [],
+            code: null,
+            error: (err as Error).message,
+          }
+        }
+        if (preflight) {
           if (preflight.applicable && !preflight.blocking.ok) {
-            appendLedger(scope, preflight.ledgerRecord!, { cwd, home })
+            let ledgerError: string | undefined
+            try {
+              appendLedger(scope, preflight.ledgerRecord!, { cwd, home })
+            } catch (err) {
+              ledgerError = (err as Error).message
+            }
             memorySkillRefreshed = false
+            hostExport = {
+              refused: true,
+              reason: 'team-admission-refused',
+              blockingReasons: [...preflight.blocking.blockingReasons],
+              code: 'ERR_SKILL_ADMISSION',
+              ...(ledgerError ? { ledgerError } : {}),
+            }
           } else {
             const rebuilt = generateMemorySkill(scope, { cwd, home })
-            if (preflight.applicable) appendLedger(scope, preflight.ledgerRecord!, { cwd, home })
+            let ledgerError: string | undefined
+            if (preflight.applicable) {
+              try {
+                appendLedger(scope, preflight.ledgerRecord!, { cwd, home })
+              } catch (err) {
+                ledgerError = (err as Error).message
+              }
+            }
             memorySkillRefreshed = rebuilt?.error ? null : Boolean(rebuilt?.written || rebuilt?.removed)
+            hostExport = {
+              refused: false,
+              reason: null,
+              blockingReasons: [],
+              code: null,
+              ...(rebuilt?.error ? { error: rebuilt.error } : {}),
+              ...(ledgerError ? { ledgerError } : {}),
+            }
           }
-        } catch {
-          memorySkillRefreshed = null
         }
       }
     } finally {
@@ -409,8 +502,16 @@ export function buildAuditReport(scope: string, cwd: string, { now = Date.now(),
     usageTruncated: rows.filter((row) => row.usageTruncated).map((row) => row.id),
     governance,
     memorySkillRefreshed,
+    hostExport,
     usageProblems,
     brokenProposals,
+    proposalIntegrity: {
+      checked: rows.filter((row) => row.proposalDigest === 'ok' || row.proposalDigest === 'mismatch').length,
+      ok: rows.filter((row) => row.proposalDigest === 'ok').length,
+      mismatched: rows.filter((row) => row.proposalDigest === 'mismatch').map((row) => row.id),
+      legacy: rows.filter((row) => row.proposalDigest === 'legacy').map((row) => row.id),
+      evidenceMismatched: rows.filter((row) => row.evidenceDigest === 'mismatch').map((row) => row.id),
+    },
   }
 }
 
@@ -418,14 +519,22 @@ export function cmdAudit(flags: CliFlags, cwd: string): void {
   const scope = resolvedScope(flags, cwd)
   const reason = typeof flags.reason === 'string' && flags.reason.trim() ? oneLine(flags.reason, 200) : undefined
   const report = buildAuditReport(scope, cwd, { rollback: !!flags.rollback, reason })
-  const { windowDays, rows, governance, memorySkillRefreshed, usageProblems, brokenProposals, usageRetentionDays } = report
+  const { windowDays, rows, governance, memorySkillRefreshed, hostExport, usageProblems, brokenProposals, usageRetentionDays, proposalIntegrity } = report
   const forced = rows.filter((row) => row.forced)
   const undated = rows.filter((row) => row.ageUnknown)
   const text = [
     `T+${windowDays} audit (${rows.filter((row) => row.stale).length} stale, ${forced.length} forced${undated.length > 0 ? `, ${undated.length} undated` : ''})`,
     ...(memorySkillRefreshed === null || !rows.some((row) => row.rolledBack || row.retired)
       ? []
-      : [memorySkillRefreshed ? '  nebis-memory rebuilt from what is still active' : '  nebis-memory is already current']),
+      : [
+          hostExport?.refused
+            ? `  nebis-memory refresh refused — team admission gate (${hostExport.blockingReasons.join(', ') || 'unknown'})`
+            : memorySkillRefreshed
+              ? '  nebis-memory rebuilt from what is still active'
+              : '  nebis-memory is already current',
+        ]),
+    ...(hostExport?.error ? [`  WARNING — host export failed: ${oneLine(hostExport.error)}`] : []),
+    ...(hostExport?.ledgerError ? [`  WARNING — admission ledger could not be written: ${oneLine(hostExport.ledgerError)}`] : []),
     ...rows.map(
       (row) =>
         `  ${row.id}  ${row.scope}/${row.target}  age=${row.ageDays === null ? 'unknown' : `${row.ageDays.toFixed(1)}d`}  used=${row.used === null ? 'unknown' : row.used}${row.usedViaMemorySkill ? ' (via nebis-memory)' : row.usageUnknown ? ' (incomplete usage history)' : ''}${row.forced ? `  FORCED(${oneLine(((row.overrode ?? []) as unknown[]).join('+')) || 'unspecified'})` : ''}${row.superseded ? `  SUPERSEDED(the merged ${row.scope === 'memory' ? 'claim' : 'body'} is ${row.liveState === 'missing' ? 'gone' : 'replaced'}; use=unknown)` : ''}${row.lifecycle === 'expired' ? '  EXPIRED' : ''}${row.stale ? '  STALE' : ''}${row.rolledBack ? '  ROLLED BACK' : ''}${row.retired ? '  RETIRED' : ''}${row.rollbackError ? `  ERROR: ${oneLine(row.rollbackError)}` : ''}` +
@@ -455,6 +564,20 @@ export function cmdAudit(flags: CliFlags, cwd: string): void {
           ...brokenProposals.map((err) => `  ${err.file}  (${err.message})`),
         ]
       : []),
+    ...(proposalIntegrity.mismatched.length > 0
+      ? [
+          '',
+          `WARNING — ${proposalIntegrity.mismatched.length} merged proposal file(s) no longer match the digest recorded in the ledger:`,
+          ...proposalIntegrity.mismatched.map((id) => `  ${id}`),
+        ]
+      : []),
+    ...(proposalIntegrity.evidenceMismatched.length > 0
+      ? [
+          '',
+          `WARNING — ${proposalIntegrity.evidenceMismatched.length} merged proposal(s) have an evidence snapshot that does not match their evidenceDigest:`,
+          ...proposalIntegrity.evidenceMismatched.map((id) => `  ${id}`),
+        ]
+      : []),
   ]
     .filter(Boolean)
     .join('\n')
@@ -468,6 +591,7 @@ export function cmdAudit(flags: CliFlags, cwd: string): void {
     ? `rollback failed for ${rollbackFailures.length} item(s): ` +
       rollbackFailures.map((row) => `${row.id}: ${oneLine(row.rollbackError)}`).join('; ')
     : null
+  const hostExportError = hostExport?.error ?? hostExport?.ledgerError ?? null
   finish(
     {
       windowDays,
@@ -477,12 +601,19 @@ export function cmdAudit(flags: CliFlags, cwd: string): void {
       usageRetentionDays,
       usageTruncated: report.usageTruncated,
       governance,
+      proposalIntegrity,
+      memorySkillRefreshed,
+      hostExport,
     },
     flags.json,
     [text, ...governanceLines].filter(Boolean).join('\n'),
     {
-      code: rollbackFailures.length > 0 ? EXIT_CODES.PARTIAL : EXIT_CODES.OK,
-      error: rollbackError,
+      code: rollbackFailures.length > 0 || proposalIntegrity.mismatched.length > 0 || hostExportError !== null
+        ? EXIT_CODES.PARTIAL
+        : EXIT_CODES.OK,
+      error: rollbackError ?? hostExportError ?? (proposalIntegrity.mismatched.length > 0
+        ? `proposal digest mismatch: ${proposalIntegrity.mismatched.join(', ')}`
+        : null),
     },
   )
 }

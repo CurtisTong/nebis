@@ -12,6 +12,7 @@ import path from 'node:path'
 import { INDEX_SKILL, tierOf } from './export.js'
 import { dayOf, lifecycleOf } from './lifecycle.js'
 import { discoverProjectRoot, shouldPromote } from './scope.js'
+import { admittedTeamSkills } from './skill-trust.js'
 import { teamForConfig } from './team.js'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.js'
 import { StoreRecoveryError, acquireStoreLock, appendLedger, appendMemory, assertNoPendingStoreTx, initScope, layout, listSkills, foreignVersionFiles, readMemory, readSkill, showVersion, restoreSkill, skillVersions, withStoreLock } from './store.js'
@@ -73,13 +74,19 @@ export function cmdSkills(flags: CliFlags, cwd: string) {
   // Knowledge precedence: project > team > personal (the user store) > builtin.
   // The team level exists only when a source is configured, so a machine that
   // has none lists exactly what it did before.
-  const team = teamForConfig(loadConfig(cwd), { cwd })
+  const config = loadConfig(cwd)
+  const team = teamForConfig(config, { cwd })
+  // POLICY-002: list only the skills the shared diagnosis admits. Denied,
+  // revoked, static-blocked and mandatory-denied skills are visible in
+  // `doctor --skills` (the diagnostic report), not in the loadable skill list.
+  const teamView = team.configured ? admittedTeamSkills(config, { cwd }) : null
+  const teamSkills = teamView?.admitted ?? []
   const order = ['project', 'team', 'user', 'builtin'].filter(
     (scope) => scope !== 'team' || team.configured,
   )
   const rows: SkillScopeRow[] = order.map((scope) => ({
     scope,
-    skills: scope === 'team' ? team.skills.map((skill) => skill.name) : listSkills(scope, { cwd }),
+    skills: scope === 'team' ? teamSkills.map((skill) => skill.name) : listSkills(scope, { cwd }),
     tiers: {},
   }))
   // How each skill is loaded: `core` is linked into the tool directory, `domain`
@@ -89,7 +96,7 @@ export function cmdSkills(flags: CliFlags, cwd: string) {
     for (const name of row.skills) {
       if (row.scope === 'team') {
         // A team skill's tier is its own file's; read it from the source.
-        const skill = team.skills.find((item) => item.name === name)
+        const skill = teamSkills.find((item) => item.name === name)
         row.tiers[name] = skill ? tierOf(skill.text) : 'core'
         continue
       }

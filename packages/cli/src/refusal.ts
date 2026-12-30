@@ -171,6 +171,102 @@ export const REFUSAL_ADVICE: Record<string, BilingualText> = {
     en: 'this store requires the container image to be pinned by an @sha256 digest; re-run with a digest-pinned image',
     zh: '本存储库要求容器镜像必须使用 @sha256 摘要固定版本；请改用带摘要的镜像重新运行',
   },
+  'replay-run-integrity-failed': {
+    en: 'the run file and the hash-chained ledger disagree, or the ledger row is missing; re-run the task or repair the ledger',
+    zh: '运行文件与哈希链账本对不上，或账本行缺失；请重跑任务或修复账本',
+  },
+  'replay-verdict-inconsistent': {
+    en: 'the recorded verdict or statistics do not match a recomputation from the recorded samples',
+    zh: '记录的 verdict 或统计值与按样本重算的结果不一致',
+  },
+  'replay-run-legacy': {
+    en: 'the run predates the integrity binding (no runDigest); it is readable but not L2 evidence',
+    zh: '这次运行早于完整性绑定（没有 runDigest）；可读，但不能作为 L2 证据',
+  },
+  'replay-run-stale': {
+    en: 'the run is older than the configured replay freshness limit; re-run it',
+    zh: '这次运行超过了配置的回放新鲜度上限；请重跑',
+  },
+  'replay-run-foreign': {
+    en: 'the run belongs to another project store; a run copied from elsewhere cannot vouch for this one',
+    zh: '这次运行属于另一个项目存储库；从别处复制来的运行不能为本项目作证',
+  },
+  'replay-input-changed-during-run': {
+    en: 'the declared evaluator/fixture/input digest changed while the samples were running; the numbers do not describe the declared inputs',
+    zh: '采样期间声明的 evaluator/fixture/输入摘要发生了变化；这些数字描述的不是声明的输入',
+  },
+  'replay-card-mismatch': {
+    en: 'the run requested a different sample count or minimum effect than the card on disk declares',
+    zh: '这次运行请求的样本数或最小效应与磁盘上的任务卡不一致',
+  },
+  'replay-task-missing': {
+    en: 'the task card the run cites is missing; the run cannot be checked against the card',
+    zh: '这次运行引用的任务卡不存在；无法对照任务卡核验这次运行',
+  },
+  'replay-task-unreadable': {
+    en: 'the task card the run cites cannot be read; the run cannot be checked against it',
+    zh: '这次运行引用的任务卡无法读取；无法对照任务卡核验这次运行',
+  },
+  'replay-task-invalid': {
+    en: 'the task card the run cites is not a valid card; the run cannot be checked against it',
+    zh: '这次运行引用的任务卡不是合法任务卡；无法对照任务卡核验这次运行',
+  },
+  'run-history-unreadable': {
+    en: 'some run files could not be read, so the kernel cannot prove this was the first attempt',
+    zh: '有运行文件读不出来，内核无法证明这是第一次尝试',
+  },
+  'run-history-unplaced': {
+    en: 'some ledger rows could not be placed in a measurement group; the attempt count is incomplete',
+    zh: '有账本行无法归入任何测量组；尝试次数不完整',
+  },
+  'replay-fixture-changed': {
+    en: 'a fixture file locked by the task contract changed after the run; re-run against the current fixture',
+    zh: '任务契约锁定的夹具文件在运行后发生了变化；请按当前夹具重跑',
+  },
+  'replay-evaluator-changed': {
+    en: 'the evaluator script locked by the task contract changed after the run; re-run against the current evaluator',
+    zh: '任务契约锁定的评估脚本在运行后发生了变化；请按当前评估器重跑',
+  },
+  'replay-contract-changed': {
+    en: 'the task contract (assertions/evaluator/input pins) changed after the run; re-run against the current contract',
+    zh: '任务契约（断言/evaluator/输入摘要）在运行后发生了变化；请按当前契约重跑',
+  },
+  'replay-evaluator-contract-missing': {
+    en: 'the card has no Evaluator Contract (assertions + receipt); legacy cards run but are not L2 unless the run recorded an explicit legacy opt-in',
+    zh: '任务卡没有 Evaluator Contract（断言 + 回执）；旧卡可运行，但除非运行记录了显式 legacy 选择，否则不是 L2',
+  },
+  'replay-empty-assertions': {
+    en: 'the evaluator receipt reports no assertions; an empty evaluator cannot support L2',
+    zh: '评估器回执报告了零条断言；空评估器不能支撑 L2',
+  },
+  'replay-min-assertions': {
+    en: 'the evaluator receipt reports fewer assertions than the contract requires',
+    zh: '评估器回执报告的断言数量少于契约要求',
+  },
+  'replay-required-assertion-failed': {
+    en: 'a required assertion is missing from the receipt, or a candidate sample that claims success failed it',
+    zh: '回执缺少 required 断言，或声称成功的候选样本在 required 断言上失败',
+  },
+  'replay-evaluator-invalid': {
+    en: 'no valid nebis-evaluator-receipt/v1 receipt was produced (or it is internally inconsistent)',
+    zh: '没有产生合法的 nebis-evaluator-receipt/v1 回执（或回执内部不一致）',
+  },
+  'replay-evaluator-unbound': {
+    en: 'the receipt is missing or its evaluatorDigest does not bind the declared evaluator/command digest',
+    zh: '回执缺失，或其 evaluatorDigest 没有绑定声明的 evaluator/命令摘要',
+  },
+  'replay-input-changed': {
+    en: 'the receipt inputDigest does not match the recorded evaluator input',
+    zh: '回执的 inputDigest 与记录的评估输入不一致',
+  },
+  'replay-not-significant': {
+    en: 'the gain is not statistically significant at the run-recorded alpha; re-run with more samples or pre-register min_pass_delta',
+    zh: '按运行记录的 alpha，这个提升在统计上不显著；请增加样本重跑，或预先注册 min_pass_delta',
+  },
+  'replay-state-contaminated': {
+    en: 'a sample changed the shared workspace, so the samples are not independent; enable REPLAY_SAMPLE_ISOLATION or use a fresh workspace',
+    zh: '某个样本改写了共享工作区，样本之间不独立；请开启 REPLAY_SAMPLE_ISOLATION 或使用干净工作区',
+  },
   'replay-stale': {
     en: 'the body changed after the run, so the numbers describe an older body',
     zh: '正文在这次运行之后被改过，所以这些数字描述的是旧版本的正文',
@@ -210,6 +306,18 @@ export const REFUSAL_ADVICE: Record<string, BilingualText> = {
   'evidence-observation-signal-mismatch': {
     en: 'the cited observation did not contain the signal the evidence entry claims',
     zh: '引用的那条观测并没有包含证据条目所声称的信号',
+  },
+  'evidence-observation-source-mismatch': {
+    en: 'the cited observation was recorded by a different source than the evidence entry declares',
+    zh: '引用的那条观测来自与证据条目声明的不同的来源层',
+  },
+  'evidence-project-mismatch': {
+    en: 'the cited observation belongs to another project (a user-scope row from a different repository); evidence must describe this project',
+    zh: '引用的观测属于另一个项目（来自其他仓库的 user-scope 记录）；证据必须描述当前项目',
+  },
+  'evidence-observation-ambiguous': {
+    en: 'the same observationId exists in more than one retained row; the kernel will not pick one for you',
+    zh: '同一个 observationId 在保留的队列里出现了多次；内核不会替你挑其中一条',
   },
   'add-over-existing': {
     en: 'the target now exists, so an add would overwrite it; re-propose it as an amend',
@@ -321,6 +429,30 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^replay-regressed/i, 'replay-regressed', 'quality'],
   [/^below-noise-floor/i, 'below-noise-floor', 'quality'],
   [/^below-min-effect/i, 'below-min-effect', 'quality'],
+  [/^replay-not-significant/i, 'replay-not-significant', 'quality'],
+  [/^replay-run-legacy/i, 'replay-run-legacy', 'evidence'],
+  [/^replay-run-stale/i, 'replay-run-stale', 'evidence'],
+  [/^replay-run-integrity-failed/i, 'replay-run-integrity-failed', 'evidence'],
+  [/^replay-verdict-inconsistent/i, 'replay-verdict-inconsistent', 'evidence'],
+  [/^replay-run-foreign/i, 'replay-run-foreign', 'evidence'],
+  [/^replay-input-changed-during-run/i, 'replay-input-changed-during-run', 'evidence'],
+  [/^replay-input-changed/i, 'replay-input-changed', 'evidence'],
+  [/^replay-card-mismatch/i, 'replay-card-mismatch', 'evidence'],
+  [/^replay-task-missing/i, 'replay-task-missing', 'evidence'],
+  [/^replay-task-unreadable/i, 'replay-task-unreadable', 'evidence'],
+  [/^replay-task-invalid/i, 'replay-task-invalid', 'evidence'],
+  [/^run-history-unreadable/i, 'run-history-unreadable', 'evidence'],
+  [/^run-history-unplaced/i, 'run-history-unplaced', 'evidence'],
+  [/^replay-fixture-changed/i, 'replay-fixture-changed', 'evidence'],
+  [/^replay-evaluator-changed/i, 'replay-evaluator-changed', 'evidence'],
+  [/^replay-contract-changed/i, 'replay-contract-changed', 'evidence'],
+  [/^replay-evaluator-contract-missing/i, 'replay-evaluator-contract-missing', 'evidence'],
+  [/^replay-empty-assertions/i, 'replay-empty-assertions', 'evidence'],
+  [/^replay-min-assertions/i, 'replay-min-assertions', 'evidence'],
+  [/^replay-required-assertion-failed/i, 'replay-required-assertion-failed', 'evidence'],
+  [/^replay-evaluator-invalid/i, 'replay-evaluator-invalid', 'evidence'],
+  [/^replay-evaluator-unbound/i, 'replay-evaluator-unbound', 'evidence'],
+  [/^replay-state-contaminated/i, 'replay-state-contaminated', 'evidence'],
   [/^replay-baseline-unmeasured/i, 'replay-baseline-unmeasured', 'quality'],
   [/^replay-score-unparsed/i, 'replay-score-unparsed', 'quality'],
   [/^replay-not-improved/i, 'replay-not-improved', 'quality'],
@@ -348,6 +480,9 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^evidence-observation-missing/i, 'evidence-observation-missing', 'evidence'],
   [/^evidence-observation-session-mismatch/i, 'evidence-observation-session-mismatch', 'evidence'],
   [/^evidence-observation-signal-mismatch/i, 'evidence-observation-signal-mismatch', 'evidence'],
+  [/^evidence-observation-source-mismatch/i, 'evidence-observation-source-mismatch', 'evidence'],
+  [/^evidence-project-mismatch/i, 'evidence-project-mismatch', 'evidence'],
+  [/^evidence-observation-ambiguous/i, 'evidence-observation-ambiguous', 'evidence'],
   [/^memory base hash mismatch/i, 'memory-base-hash-mismatch', 'evidence'],
 
   [/^base hash mismatch/i, 'base-hash-mismatch', 'stale'],
@@ -358,6 +493,11 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^memory entry not found/i, 'memory-entry-missing', 'stale'],
 
   [/^second-control-layer/i, 'second-control-layer', 'policy'],
+  [/^team-content-changed/i, 'team-content-changed', 'policy'],
+  [/^team-admission-refused/i, 'team-admission-refused', 'policy'],
+  [/^team skill admission refused/i, 'team-admission-refused', 'policy'],
+  [/^host-copy-unmanaged/i, 'host-copy-unmanaged', 'policy'],
+  [/^refusing to reuse (revoked|tombstoned) snapshot/i, 'snapshot-revoked', 'policy'],
   [/^pre-approval-claim-ambiguous/i, 'pre-approval-claim-ambiguous', 'policy'],
   [/^semantic-rule-bypass/i, 'semantic-rule-bypass', 'policy'],
   [/^secret-in-proposal/i, 'secret-in-proposal', 'policy'],

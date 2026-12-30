@@ -47,6 +47,9 @@ const skillProposal = (target, extra = {}) => ({
 test('SPEC-02: ordered SKILL_VERIFICATION_RULES keep SOP before-after and require replay per asset', () => {
   const cfg = {
     SKILL_VERIFICATION: 'before-after',
+    // SPEC-23: the synthetic replay run below predates the Evaluator Contract;
+    // explicit legacy mode keeps the policy-rule assertion under test.
+    REPLAY_ALLOW_LEGACY_EVALUATOR: true,
     SKILL_VERIFICATION_RULES: [
       { match: { namePrefix: 'sec-' }, require: 'replay' },
       { match: { category: 'dev', tag: 'payment' }, require: 'replay' },
@@ -99,6 +102,7 @@ test('SPEC-02: ordered SKILL_VERIFICATION_RULES keep SOP before-after and requir
     executor: { type: 'local' },
     candidateVerified: true,
     taskChanged: false,
+    legacyEvaluatorAllowed: true,
     delta: 2,
     se: 0.5,
     sigma: 1,

@@ -209,6 +209,7 @@ export const JSON_CONTRACT = {
     probes: [
       ['ledgerReconciliation.project.ok', 'boolean'],
       ['ledgerReconciliation.project.mismatches', 'array'],
+      ['defects.ledgerReconciliation', 'array'],
       ['staleExports.revokedLinks', 'array'],
       ['staleExports.revokedPacks', 'array'],
       ['staleExports.hostCacheWarning', 'string|null'],
@@ -225,6 +226,7 @@ export const JSON_CONTRACT = {
       ['skillTrust.local', 'array'],
       ['ledgerReconciliation.project.ok', 'boolean'],
       ['ledgerReconciliation.project.mismatches', 'array'],
+      ['defects.ledgerReconciliation', 'array'],
       ['staleExports.revokedLinks', 'array'],
       ['staleExports.revokedPacks', 'array'],
       ['staleExports.hostCacheWarning', 'string|null'],
@@ -251,6 +253,9 @@ export const JSON_CONTRACT = {
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
       'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'applicability', 'related',
       'knowledgeState',
+      // SPEC-24: evidence snapshot/digest are frozen with the proposal, and the
+      // store-scope evidence status is surfaced beside the projection.
+      'evidenceSnapshot', 'evidenceDigest', 'evidenceStatusAtPropose', 'evidenceStatus',
     ],
     probes: [
       ['knowledgeState.state', 'enum:Captured|Proposed|Active|Expiring|Paused|Archived|Revoked'],
@@ -271,7 +276,14 @@ export const JSON_CONTRACT = {
   // what a reviewer has to see; absent when the proposal cites no readable run.
   'proposal show': {
     required: ['bucket', 'storeScope', 'proposal', 'knowledgeState'],
-    allowed: ['bucket', 'storeScope', 'proposal', 'knowledgeState', 'measured', 'evidenceProvenance', 'evidenceTrust', 'notes', 'verificationRequired', 'verificationStatus', 'related'],
+    allowed: [
+      'bucket', 'storeScope', 'proposal', 'knowledgeState', 'measured', 'evidenceProvenance', 'evidenceTrust',
+      'notes', 'verificationRequired', 'verificationStatus', 'related',
+      // SPEC-24: live revalidation and evidence availability.
+      'evidenceStatus', 'evidenceIncomplete', 'evidenceLegacy', 'riskAtPropose', 'riskNow', 'vetoes', 'wouldMerge',
+      'wouldRefuse', 'runMissing',
+      'liveState', 'liveHash', 'superseded', 'replayRunMissing',
+    ],
     probes: [
       ['verificationStatus.status', 'string'],
       ['verificationStatus.level', 'enum:behavioral|structural|unverified|not-applicable'],
@@ -286,6 +298,18 @@ export const JSON_CONTRACT = {
       ['knowledgeState.verification.evidence.kind', 'enum:before-after|replay|observed-evidence|none|not-applicable'],
       ['evidenceTrust.highest', 'enum:unseen|agent-claim|host-hook|user-confirmed|replay-measured'],
       ['evidenceTrust.schema', 'number'],
+      ['wouldRefuse', 'boolean'],
+      ['runMissing', 'boolean'],
+    ],
+  },
+  // SPEC-24: the digest check against the ledger. `status`/`evidenceDigestStatus`
+  // are `ok`, `legacy` (old proposal with no digest) or `mismatch`.
+  'proposal verify': {
+    required: ['id', 'bucket', 'status', 'proposalDigest', 'ledgerDigest', 'evidenceDigest', 'evidenceDigestStatus'],
+    allowed: ['id', 'bucket', 'status', 'proposalDigest', 'ledgerDigest', 'evidenceDigest', 'evidenceDigestStatus'],
+    probes: [
+      ['status', 'enum:ok|legacy|mismatch'],
+      ['evidenceDigestStatus', 'enum:ok|legacy|mismatch'],
     ],
   },
   'proposal accept': {
@@ -331,6 +355,10 @@ export const JSON_CONTRACT = {
       'cwd', 'warnings', 'parseErrors', 'delta', 'targetHash', 'candidateHash', 'passes',
       'taskHash', 'env', 'executor', 'evidence', 'se', 'ci', 'runOrder', 'environment', 'environmentHash', 'minEffect',
       'scoreSpec', 'contract', 'verification',
+      'runDigest', 'taskDigest', 'candidateDigest', 'baselineDigest', 'inputDigestBefore', 'inputDigestAfter',
+      'hashAlgo', 'hashLength',
+      'orderSeed', 'minPassDelta', 'sigmaMultiplier', 'evaluator', 'test', 'robust', 'outliers',
+      'stateChanged', 'stateContaminated', 'sampleIsolation', 'workdirDigest',
     ],
     probes: [
       ['verification.level', 'enum:L2|unverified'],
@@ -348,7 +376,7 @@ export const JSON_CONTRACT = {
     required: ['dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings', 'unmanagedReports', 'stats', 'usage'],
     allowed: [
       'dryRun', 'scope', 'plans', 'counts', 'removed', 'failed', 'warnings',
-      'usage', 'unmanagedReports', 'stats',
+      'usage', 'unmanagedReports', 'stats', 'pinned',
     ],
   },
   // The funnel: four stages, the gate's refusals, and the honesty blocks
@@ -534,8 +562,10 @@ export const JSON_CONTRACT = {
   },
   audit: {
     required: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays', 'governance'],
-    allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays', 'governance'],
-    probes: [['governance', 'object'], ['governance.memory', 'array'], ['governance.policies', 'array']],
+    allowed: ['windowDays', 'rows', 'usageTruncated', 'usageUnreadable', 'unreadable', 'usageRetentionDays', 'governance', 'proposalIntegrity', 'memorySkillRefreshed', 'hostExport'],
+    probes: [['governance', 'object'], ['governance.memory', 'array'], ['governance.policies', 'array'],
+      ['memorySkillRefreshed', 'boolean|null'], ['hostExport', 'object|null'],
+      ['hostExport.refused', 'boolean'], ['hostExport.reason', 'string|null'], ['hostExport.blockingReasons', 'string[]'], ['hostExport.code', 'string|null']],
   },
   // `retentionDays` here is the usage-log retention; `audit` reports its own
   // window as `windowDays` and the same retention as `usageRetentionDays`. One
@@ -556,7 +586,7 @@ export const JSON_CONTRACT = {
   'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
-    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust', 'admissionResult', 'revocation', 'revocationUpdatedAt'],
     probes: [
       ['skillTrust', 'object|null'],
       ...trustReportProbes('skillTrust'),
@@ -564,7 +594,7 @@ export const JSON_CONTRACT = {
   },
   'remote team validate': {
     required: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
-    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
+    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'publishedAt', 'revocationUpdatedAt', 'checked', 'errors', 'warnings', 'skillTrust'],
     probes: [
       ['ok', 'boolean'],
       ['dir', 'string'],
@@ -582,7 +612,7 @@ export const JSON_CONTRACT = {
   // without failing the whole run.
   'export --pack': {
     required: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
-    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings', 'skillTrust'],
+    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings', 'skillTrust', 'admissionResult', 'revocationUpdatedAt'],
     probes: [
       ['pack', 'string'],
       ['memory', 'object'],

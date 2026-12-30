@@ -12,7 +12,7 @@ import { resolveLocale } from './locale.js'
 import { fingerprintsFor, origin, projectOf } from './observations.js'
 import { buildPatterns, genericFailure } from './patterns.js'
 import { judgeProposal } from './proposal.js'
-import { verificationStatusOf } from './proposal-validate.js'
+import { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 import { rankingFor } from './ranking-policy.js'
 import { buildHealth } from './health.js'
 import { buildEffects } from './exposure.js'
@@ -28,7 +28,7 @@ import { listProposals, listReplayRuns, listSkills, memoryHash, readMemory, read
 import { summarize } from './task-summary.js'
 import { sha256, shortSessionId } from './util.js'
 import { PROPOSAL_ID, REPLAY_RUN_ID, REPLAY_TASK_ID, SKILL_NAME } from './validate.js'
-import { isHostInjectedRef } from './views.js'
+import { isHostInjectedRef, observedSessions } from './views.js'
 import type { CliFlags } from './types.js'
 import type { MemoryRecord } from './store-memory.js'
 import type { ResolvedConfig } from './scope.js'
@@ -696,6 +696,9 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
       mergedBySkillHash.set(`${proposal.target}@${proposal.afterHash}`, proposal)
     }
   }
+  // One observation snapshot for the whole review; evidence status is recomputed
+  // from the retained queue so a pruned/deleted observation is visible here too.
+  const observedQueue = observedSessions(scope, cwd)
   // Historical versions keep their stored status (retired/superseded/rolled_back)
   // even though `current` only indexes active/expired rows.
   const memoryByKnowledgeId = new Map<string, MemoryRecord>()
@@ -828,16 +831,41 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
             null
           : null)
       : (name && skillHash ? mergedBySkillHash.get(`${name}@${skillHash}`) ?? null : null)
-    const verification = linkedProposal ? verificationStatusOf(linkedProposal) : null
+    const verification = (() => {
+      if (!linkedProposal) return null
+      const view = structuredClone(linkedProposal) as StoredProposal
+      // For a historical version the proof applies to that version's body, not
+      // the current live one: compare against `skillHash` for the row.
+      const liveState = isMemory
+        ? (memoryRecord?.status === 'merged' ? 'live' : 'replaced')
+        : (typeof skillHash === 'string' && linkedProposal.afterHash === skillHash ? 'live' : 'replaced')
+      const replayRun = hydrateReplay(scope, view, {
+        cwd,
+        config: config as Record<string, unknown>,
+        merged: true,
+        ...(isMemory ? {} : { liveHash: typeof skillHash === 'string' ? skillHash : null }),
+      })
+      return verificationStatusOf(view, {
+        replayRun,
+        observed: observedQueue,
+        cwd,
+        bucket: 'merged',
+        liveState,
+        storeScope: scope,
+      })
+    })()
+    const evidenceLegacy = linkedProposal ? !Array.isArray(linkedProposal.evidenceSnapshot) : undefined
+    const evidenceOptions = evidenceLegacy === undefined ? {} : { evidenceLegacy }
     const knowledgeState = isMemory
       ? (memoryRecord
-          ? projectKnowledgeState('memory', memoryRecord, { today, expiryWindowDays: expiryDays, policyAction, verification })
+          ? projectKnowledgeState('memory', memoryRecord, { today, expiryWindowDays: expiryDays, policyAction, verification, ...evidenceOptions })
           : {
               ...projectMemoryState({ status: 'merged' }, { today, expiryWindowDays: expiryDays, policyAction }),
               ...(version.state === 'expired' ? { state: 'Archived', reason: 'expired' } : {}),
               verification: projectVerification(verification),
+              ...evidenceOptions,
             })
-      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly, policyAction, verification })
+      : projectKnowledgeState('skill', item ? { status: 'active' } : null, { current: !readOnly, policyAction, verification, ...evidenceOptions })
     return {
       ...version,
       knowledgeState,

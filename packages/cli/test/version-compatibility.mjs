@@ -275,7 +275,10 @@ test('P0-07: Node.js baseline matches every package manifest, lockfile, CI matri
   const manifest = buildReleaseManifest({ rootDir: repoRoot })
   assert.equal(manifest.node, root.engines.node, 'release manifest Node requirement matches package.json')
   assert.equal(manifest.kernel, packages['@nebis/cli'].manifest.version)
-  assert.equal(manifest.packages['@nebis/nebis'], packages['@nebis/cli'].manifest.version)
+  assert.equal(manifest.packages['@nebis/nebis'].version, packages['@nebis/cli'].manifest.version)
+  assert.equal(manifest.coreLockstep.cli, packages['@nebis/cli'].manifest.version)
+  assert.equal(manifest.coreLockstep.nebis, packages['@nebis/nebis'].manifest.version)
+  assert.equal(manifest.coreLockstep.dep, packages['@nebis/cli'].manifest.version)
   assert.ok(Number(process.versions.node.split('.')[0]) >= 20, 'tests run on a supported Node version')
 })
 

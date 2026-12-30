@@ -11,7 +11,9 @@ import { findRelatedAssets } from './recall.js'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.js'
 import { discoverProjectRoot, findProjectRoot } from './scope.js'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.js'
-import { acquireStoreLock, amendMemory, appendLedger, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.js'
+import { acquireStoreLock, amendMemory, appendLedger, appendProposalMemory, appliedMemory, assertLedgerWritable, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.js'
+import { LedgerWriteError } from './ledger.js'
+import { rejectProposalTx } from './tx-recovery.js'
 import { refusalOf } from './refusal.js'
 import { exists, oneLine, sha256, today } from './util.js'
 import { die, loadConfig, out, resolveContext } from './cli-core.js'
@@ -216,14 +218,43 @@ export function undoSkillWrite(scope: string, target: string, previous: SkillRea
 
 export function rejectPendingProposal(scope: string, id: string, flags: CliFlags, cwd: string): void {
     const pending = listProposals(scope, 'pending', { cwd }).find((row) => row.id === id)
-    if (pending?.scope === 'memory' && memoryWrites(readMemory(scope, { cwd }), id).length) {
-      die(`${id} already has a memory change. Verify and finish acceptance before rollback.`, 3)
+    // A rolled-back or still-pending row is not a live change: a prepared
+    // transaction that was recovered leaves `rolled_back` history behind, and
+    // a pending row was never committed. Only merged/retired writes block.
+    const liveMemoryWrites = pending?.scope === 'memory'
+      ? memoryWrites(readMemory(scope, { cwd }), id).filter(
+          (row) => row && row.status !== 'rolled_back' && row.status !== 'pending',
+        )
+      : []
+    if (liveMemoryWrites.length > 0) {
+      die(
+        `${id} already has a memory change. Verify and finish acceptance before rollback: ` +
+          `retry \`nebis proposal accept ${id}\` to settle the existing change; ` +
+          'if a transaction journal remains, run `nebis doctor --recover-tx --write` first.',
+        3,
+      )
     }
+    // Fail before moving the file when the ledger cannot record the rejection.
+    assertLedgerWritable(scope, { cwd })
     const reason = flags.reason ?? 'manual'
     // `reasonSource: 'human'`: the sentence is the operator's, so it is not
     // classified into the kernel's refusal vocabulary even when it happens to
     // start with a phrase from it. Their words stay in `reason`.
-    const moved = moveProposal(scope, id, 'pending', 'rejected', { reason, reasonSource: 'human' }, { cwd })
+    let moved = false
+    try {
+      moved = rejectProposalTx(scope, id, { reason, reasonSource: 'human' }, { cwd }).moved
+    } catch (err) {
+      if (err instanceof LedgerWriteError) {
+        die(
+          `${id} not rejected: ledger write failed (${err.code}): ${err.message}. ` +
+            'The rejected file was written and the committed transaction journal kept; ' +
+            `fix ledger.jsonl and re-run \`nebis proposal reject ${id}\` (or \`nebis doctor --recover-tx --write\`).`,
+          3,
+          err.code,
+        )
+      }
+      throw err
+    }
     if (!moved) {
       const done = settledCopy(scope, id, cwd)
       if (done) die(`${id} is already ${done.bucket}; nothing to reject`, 4)

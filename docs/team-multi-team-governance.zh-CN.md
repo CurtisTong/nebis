@@ -57,7 +57,7 @@ nebis 的权限模型是“**Git 权限 + CI 门禁 + 本地人工审阅 + 受�
 | 团队策略豁免（仅启发式静态发现） | 组织/团队评审人按 Git 流程批准 | 仅 `bypass-phrase` / `second-control-layer` 可豁免；必须写 `approvedBy`/`approvedAt`/`expiresAt`（可选 `ticket`）；不能豁免 secret、本机路径、签名、摘要、frontmatter/结构、撤销或白/黑名单；父级 `block` 时子级单独声明豁免无效，必须在父级同样声明 |
 | 团队技能发布 | 团队负责人 + 发布流程 | `publish.allowSkills`、Replay 隔离与镜像 digest 要求；团队模式拒绝历史自动合入条目；不能 `--force` 绕过 |
 | 团队仓库写入 | 只能通过 Git 提交/PR | `--scope team` 写入退出 `2`；nebis 不直接写团队仓库（目录 provider 的 `remote publish` 只写 clone 的 `assets/`，由人提交推送） |
-| 撤销/退役 | 团队评审后改清单 | `status: revoked/deprecated` 向下传播；被撤销技能被排除且不能导出；不因本地配置放宽 |
+| 撤销/退役 | 团队评审后改清单/registry revoke | `status: revoked/deprecated` 向下传播；版本化 tombstone 只失效对应旧版本/摘要，name-level 撤销阻断整个名称且父级优先；被撤销技能不能导出，user/project 同名本地技能也被拒绝；不因本地配置放宽 |
 
 **重要限制**：`approvedBy` 只是声明标签，不是已认证身份；`ticket` 只是留痕，不是工单系统集成。若需要真正的身份认证、审批流或职责分离，必须由外部 Git 平台/工单系统提供；nebis 不新增账号/RBAC/在线审批服务。
 
@@ -88,8 +88,10 @@ nebis 的权限模型是“**Git 权限 + CI 门禁 + 本地人工审阅 + 受�
 
 ### 3.4 撤销、退役与回滚
 
-- 撤销/弃用：在团队清单把技能状态改为 `revoked`/`deprecated`；父级撤销强制传播到子级；成员同步后 `export --write` 清理对应链接。
-- 团队仓库回滚：用 Git revert/回退到上一合规提交，重新运行 `remote team validate` 与 CI；nebis 不提供远程仓库回滚命令。
+- 撤销/弃用：在团队清单把技能状态改为 `revoked`/`deprecated`，或经 `@nebis/registry revoke` 写入完整 ISO `revokedAt`/`since` 并保留 `sha256`/`packageDigest`/`version` 与 `revokedVersions` tombstone；父级 name-level 撤销强制传播到子级（子级显式 `published` 不能覆盖），父级/子级 versioned tombstone 只匹配对应版本/摘要。
+- 成员同步后 `@nebis/registry publish` 对撤销名称默认仍拒绝“同名同版本/未 bump”重发，显式 `--allow` 或 `rollback` 只发布新版本且保留旧 tombstone；`export --write` / `export --pack --write` 清理受管链接/副本/zip，同时因 revoked/denied 以退出码 `3` 拒绝并把 `skill:admission` 记为 `ok:false`。`doctor` 文本/JSON/`problems` 报告 `staleExports`（链接、副本、pack、清理失败、过期 pack 位置），离线 pack 明确“可能过期”，`gc` 保留被引用快照。
+- 运行中 Agent 的已加载 `SKILL.md`、已复制到宿主的目录副本与已上传 pack 不会即时撤回；清理后需要 reload/新会话/重新上传，`host-copy-unmanaged` 副本只报告不删除。
+- 团队仓库回滚：用 Git revert/回退到上一合规提交，重新运行 `remote team validate` 与 CI；nebis 不提供远程仓库回滚命令。manifest 回退不能重新激活本地已标记撤销的快照（`revoked.json`/本地 tombstone 阻止复用）。
 - 本地提案回滚：使用 `proposal rollback` / `audit --rollback`（预览确认），不影响团队仓库。
 
 ## 4. 样例仓库演练

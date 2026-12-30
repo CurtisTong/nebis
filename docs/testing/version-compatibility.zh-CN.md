@@ -19,6 +19,7 @@
 - **插件不导入内核**：`@nebis/dsh` 与 `@nebis/opencode` 不声明对 `@nebis/cli` 的 peer dependency，只通过 `PATH` 或显式命令调用 `nebis`；DSH 在 CLI 版本低于插件版本时提示升级，opencode 不做版本协商。
 - **Node.js 基线**：根工作区与全部 7 个包声明 `engines.node = ">=20"`；Node `<20` 明确不支持。CI 测试矩阵为 Node `20`、`22`；发布任务使用 Node `24`（OIDC 受信任发布要求 `node >=22.14.0`、`npm >=11.5.1`）。
 - **宿主支持等级**：与 [产品验证记录](./product-validation.zh-CN.md) 的四级口径一致：`committed` 正式承诺、`verified-auxiliary` 已验证辅助、`preview` 预览（仅配置生成）、`unverified` 未验证。能力层级（`T0` / `T0*` / `T1`）只描述宿主能力，不等于验证状态或版本承诺。
+- **发布一致性与历史异常（2026-12-30，SPEC-27）**：`release.yml` 要求 tag 指向 `HEAD` 且提交是 `origin/main` 祖先；`release.mjs` 直接校验 `package-lock.json`（根版本、7 个工作区版本、`@nebis/nebis` 精确依赖、`node_modules` 链接），`npm publish` 使用 `--ignore-scripts`，同版本但本地 tarball 摘要变化会报 `version-reused-with-changed-content` 并要求升版；`verify` 后产出 `release-manifest.json`（`tag`/`ref`/`gitSha`/包版本/`integrity`/`gitHead`/`provenance`/`files`/`packageDigest`）。历史 `v0.6.3` tag 因发布失败没有 cli/nebis/skill 产物；`v0.6.4`/`v0.6.5` 已发布 npm 产物的 `gitHead` 不在当前 `main`，其 tag 指向重写后的提交；这些历史产物不重写，修复路径是发布 `0.6.9+` 并由维护者配置 GitHub tag ruleset（禁止移动/删除 `v*`）、`main` 保护与可选的 `release` 环境审批（外部操作）。`@nebis/provider-gbrain@0.6.2` 历史上缺少 `gitHead`/provenance，仅在内容摘要一致时按 legacy 历史版本跳过。
 
 ## 2. 工作区包版本矩阵
 
@@ -26,9 +27,9 @@
 | --- | --- | --- | --- | --- | --- |
 | `@nebis/cli` | `0.6.9` | 核心绑定（lockstep） | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖。 |
 | `@nebis/nebis` | `0.6.9` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2026-12-27` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装。 |
-| `@nebis/skill` | `0.6.7` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。 |
+| `@nebis/skill` | `0.6.7` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。当前工作树 0.6.7 与已发布 0.6.7 内容/摘要不同，发布 `v0.6.9` 前需升版（发布门禁会阻断同版本内容变化）。 |
 | `@nebis/dsh` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。 |
-| `@nebis/opencode` | `0.6.3` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。 |
+| `@nebis/opencode` | `0.6.3` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。当前工作树 0.6.3 与已发布 0.6.3 内容/摘要不同，发布 `v0.6.9` 前需升版。 |
 | `@nebis/registry` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。 |
 | `@nebis/provider-gbrain` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。 |
 
@@ -63,7 +64,7 @@
 | 场景 | 版本范围 | 证据 / 配置 | 验证日期 | 限制 |
 | --- | --- | --- | --- | --- |
 | 运行时与开发（根工作区及全部 7 个包 `engines.node`） | `>=20`；本机实测 `v22.23.1`；CI 测试矩阵 `20`、`22` | `package.json`、`packages/*/package.json`、`.github/workflows/test.yml`、`scripts/verify-install.mjs`、`scripts/verify-host-e2e.mjs`；2026-12-27 在 Node `v22.23.1` 运行 `npm test` | `2026-12-27` | Node `<20` 明确不支持；本轮未在本地复跑 Node 20 或 Node 24，CI 矩阵按工作流配置记录。 |
-| 发布流水线 | 运行时基线 `>=20`；发布任务使用 `24`；OIDC 受信任发布要求 `node >=22.14.0`、`npm >=11.5.1` | `.github/workflows/release.yml`、`.github/scripts/release.mjs`（`buildReleaseManifest().node = ">=20"`） | `2026-12-27` | 仅静态配置与发行脚本测试核对；本轮未触发真实 npm 发布。 |
+| 发布流水线 | 运行时基线 `>=20`；发布任务使用 `24`；OIDC 受信任发布要求 `node >=22.14.0`、`npm >=11.5.1` | `.github/workflows/release.yml`、`.github/scripts/release.mjs`（`buildReleaseManifest().node = ">=20"`、`validatePackageLock`、`release-manifest.json`） | `2026-12-30` | 发布门禁/清单/lock/dispatch/tag 保护由 `.github/scripts/release.test.mjs` 与 `packages/cli/test/release-{gate,manifest}.test.mjs` 静态或替身覆盖；不真实 npm publish/推 tag；GitHub ruleset/main protection/`release` environment 需维护者外部配置。 |
 
 ## 5. 已知限制与未支持项
 
@@ -91,3 +92,4 @@
 - **2026-12-27（P0-07）**：建立版本兼容矩阵；集中列出 7 个工作区包的 lockstep / 独立 SemVer 关系与当前版本、7 个宿主的支持等级/能力层级/实测版本/验证日期/证据来源、Node.js 基线（全部包声明 `>=20`，CI Node 20/22，发布 Node 24）与已知限制；新增 `packages/cli/test/version-compatibility.mjs` 自动核对矩阵与包清单、锁文件、适配器元数据、README 和文档引用。
 - **2026-12-27（P0-09）**：补充 Windows 实机未验证、静态启发式与 `runtimeConformance: unobserved` 口径及[已知局限与能力边界](../product/known-limitations.zh-CN.md)链接，与 P0-06 验证记录和根 README 中英文保持一致；未新增或改写宿主实测证据。
 - **2026-12-28（P1-04）**：补充跨 Agent 知识复用验证链接与三宿主版本边界说明（Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4，2026-12-28；opencode 2.x 仅手动召回），宿主矩阵行的支持等级、实测版本与验证日期保持 P0-06/P0-07 原记录不变。
+- **2026-12-30（SPEC-27）**：记录发布一致性门禁与历史异常（`v0.6.3` 无产物、`v0.6.4`/`v0.6.5` gitHead/tag 脱钩、`provider-gbrain@0.6.2` 无 gitHead）；更新发布流水线证据与 skill/opencode 待升版说明；历史产物不重写，GitHub 保护为维护者外部操作。

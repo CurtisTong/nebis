@@ -269,22 +269,54 @@ export interface RiskEvidenceEntry {
 
 export interface RiskReplaySelection {
   unreadable?: number
+  unplaced?: number
   attempt?: number
   total?: number
   copies?: readonly unknown[]
 }
 
 export interface RiskReplayMeta {
+  runId?: string
+  runMissing?: boolean
+  runMissingReason?: string
+  hydrated?: boolean
   verdict?: string
   stale?: boolean
   verifiable?: boolean
   candidateVerified?: boolean
   taskChanged?: boolean
+  taskStatus?: string
   contractChanged?: boolean
   contractReason?: string
+  integrity?: 'verified' | 'legacy' | 'bad'
+  integrityReason?: string | null
+  verdictInconsistent?: boolean
+  legacy?: boolean
+  runStale?: boolean
+  runAgeDays?: number | null
+  foreign?: boolean
+  inputChanged?: boolean
+  cardMismatch?: string[]
+  baselineUnscored?: boolean
+  score?: string
+  runs?: number
+  input?: string
+  passes?: { baseline?: number; candidate?: number }
   executor?: Record<string, unknown>
   executorType?: string
   selection?: RiskReplaySelection
+  evaluator?: Record<string, unknown>
+  test?: { significant?: boolean; pValue?: number | null; alpha?: number; [key: string]: unknown }
+  stateContaminated?: boolean
+  stateChanged?: boolean
+  minPassDelta?: number | null
+  minEffect?: number | null
+  delta?: number
+  se?: number
+  sigma?: number
+  sigmaMultiplier?: number
+  scoreSpec?: Record<string, unknown>
+  orderSeed?: string
 }
 
 /** The proposal fields risk classification reads; unknown proposals are still accepted. */
@@ -314,6 +346,13 @@ export interface ObservedQueueRecord {
   signals?: readonly string[]
   source?: string
   correctionCategories?: Record<string, unknown> | null
+  id?: string
+  project?: string | null
+  cwd?: string | null
+  storeScope?: string
+  observedAt?: string | null
+  queueDay?: string | null
+  recordDigest?: string | null
   [key: string]: unknown
 }
 
@@ -324,5 +363,10 @@ export interface RiskUsageContext {
   observedSources?: Record<string, Record<string, unknown>>
   observedCategories?: Record<string, Record<string, Record<string, unknown>>>
   observedRecords?: Record<string, ObservedQueueRecord>
+  observedRecordIndex?: Record<string, ObservedQueueRecord[]>
+  observedSessionScopes?: Record<string, Array<{ storeScope?: string; project?: string | null; cwd?: string | null; queueDay?: string | null; id?: string | null }>>
+  observedProject?: string | null
+  observedProjectRoot?: string | null
+  prunedQueueDates?: readonly string[]
   [key: string]: unknown
 }

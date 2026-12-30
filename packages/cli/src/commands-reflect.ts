@@ -27,6 +27,7 @@ import { submissionSkipReason, submitReflection } from './reflect-submit.js'
 import { repeatedInBatch } from './gaps.js'
 import { observedSessions } from './views.js'
 import { observedSessionSet } from './observed.js'
+import { observedRecordCandidates } from './evidence-chain.js'
 import { readStdin } from './cli-stdin.js'
 import type { ExportTarget } from './export-links.js'
 import type { RiskClassification, RiskProposalLike } from './risk.js'
@@ -106,9 +107,21 @@ function evidenceSkipReason(proposal: StoredProposal, usage: ReflectionUsage, ba
     if (typeof session !== 'string' || session === 'unknown' || !session.trim() || sessions.has(session)) {
       return 'evidence-not-independent'
     }
-    const exact = obsId ? usage?.observedRecords?.[obsId] : null
+    const candidates = obsId ? observedRecordCandidates(usage, obsId) : []
+    // A duplicate observation id is ambiguous: auto-merge must not pick one of
+    // the two rows and call the evidence trustworthy.
+    if (candidates.length > 1) return 'evidence-observation-ambiguous'
+    const exact = candidates.length === 1 ? candidates[0] : null
+    if (
+      exact &&
+      typeof usage?.observedProject === 'string' &&
+      typeof exact.project === 'string' && exact.project !== '' &&
+      exact.project !== usage.observedProject
+    ) {
+      return 'evidence-project-mismatch'
+    }
     if (exact) {
-      if (!['plugin', 'native-hook'].includes(exact.source)) return 'evidence-untrusted-source'
+      if (!['plugin', 'native-hook'].includes(exact.source ?? '')) return 'evidence-untrusted-source'
       if (
         signal === 'S2' &&
         !exact.correctionCategories?.explicit &&
@@ -182,30 +195,10 @@ function autoExportMemory(scope: string, config: ResolvedConfig, cwd: string): A
     if (hasMemoryExportConflict(scope, targets, { cwd: base, home })) {
       return { attempted: true, exported: false, written: false, links: 0, targets: [], reason: 'export-conflict' }
     }
-    const preflight =
-      scope === 'project'
-        ? preflightTeamHostExport({ config, scope, cwd: base, home, source: 'auto-export' })
-        : {
-            applicable: false as const,
-            skillTrust: null,
-            blocking: { ok: true, deniedSkills: [], unknownSkills: [], blockingReasons: [], warnings: [] },
-            ledgerRecord: null,
-            team: {
-              configured: false,
-              usable: false,
-              root: null,
-              roots: [],
-              manifest: null,
-              skills: [],
-              problems: [],
-              revoked: [],
-              blocked: [],
-              deprecated: [],
-              mandatory: [],
-              policies: [],
-              chain: [],
-            },
-          }
+    // Team admission gates every scope (including user) when configured, so a
+    // revoked/denied team skill is never silently re-exported from a local copy
+    // (REVOCATION-001/009). A refusal still records the ledger event.
+    const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'auto-export' })
     if (preflight.applicable && !preflight.blocking.ok) {
       appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
       return {
@@ -219,23 +212,22 @@ function autoExportMemory(scope: string, config: ResolvedConfig, cwd: string): A
         skillTrust: preflight.skillTrust,
       }
     }
-    // Both branches resolve to a full team record: `teamForConfig` for project
-    // scope, the empty `LoadedTeam` above otherwise.
     const team = preflight.team as LoadedTeam
+    const teamSkills = scope === 'project' ? (team.skills ?? []) : []
     const ownNames = new Set(listSkills(scope, { cwd: base, home }))
     const tiers: Record<string, string> = {}
     for (const name of ownNames) {
       const skill = readSkill(scope, name, { cwd: base, home })
       if (skill) tiers[name] = tierOf(skill.text)
     }
-    for (const skill of team.skills ?? []) {
+    for (const skill of teamSkills) {
       if (tiers[skill.name] === undefined) tiers[skill.name] = tierOf(skill.text)
     }
     const indexPreview = generateIndexSkill(scope, {
       cwd: base,
       home,
       tiers,
-      teamSkills: (team.skills ?? []).filter((skill) => !ownNames.has(skill.name)),
+      teamSkills: teamSkills.filter((skill) => !ownNames.has(skill.name)),
       dryRun: true,
     })
     if (indexPreview.error || indexPreview.wouldWrite || indexPreview.wouldRemove) {
@@ -244,10 +236,11 @@ function autoExportMemory(scope: string, config: ResolvedConfig, cwd: string): A
     const planOpts = {
       cwd: base,
       home,
-      teamSkills: team.skills,
+      teamSkills,
       teamRoot: team.root ?? null,
+      teamRoots: team.roots ?? [],
       tiers,
-      revokedSkills: (team.revoked ?? []).map((item) => item.name),
+      revokedSkills: team.revoked ?? [],
     }
     const initialPlans = planExport(scope, targets, planOpts)
     const blocked = initialPlans.some(
@@ -470,7 +463,7 @@ export function autoMergeMemoryAdds(
       }
       if (!submission) applyMemoryHistory(proposal, entries)
       // `assertProposalShape` above validated the fields `classify` reads.
-      risk = classify(proposal as unknown as RiskProposalLike, config, usage, { cwd })
+      risk = classify(proposal as unknown as RiskProposalLike, config, usage, { cwd, storeScope: scope })
     } catch (err) {
       if (err instanceof RiskError) {
         skip(`risk-refused(${oneLine(err.message)})`, { quarantine: true })

@@ -103,6 +103,12 @@ test('P1-05: replay run/show/list expose the L2 overlay without writing it to th
     spawnSync(process.execPath, [CLI, ...args], { cwd: project, env, encoding: 'utf8', timeout: 30000 })
 
   assert.equal(run(['init', '--json']).status, 0)
+  // SPEC-23: this P1-05 overlay fixture uses a contract-less card; opt into
+  // explicit legacy mode so the L2 overlay shape stays under test.
+  fs.writeFileSync(
+    path.join(project, '.nebis', 'config.json'),
+    JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }),
+  )
   fs.writeFileSync(
     path.join(project, 'check.cjs'),
     "const bytes = require('node:fs').readFileSync(0)\n" +

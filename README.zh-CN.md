@@ -73,7 +73,7 @@ nebis export --write                将记忆与技能导出到宿主目录
 
 - **采集**：钩子（`nebis hook --tool <id>`）或插件（`nebis record`）记录工具、会话、信号（`S1` 机械失败、`S2` 用户纠正）及来源（`native-hook`、`plugin` 或 `agent`）。
 - **复盘**：出现 S1/S2 信号且不同会话数达到 `N_TASKS`（默认 `5`）时开启 `batch.json`。应在**新会话**中按 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)审阅。
-- **闸门**：提案必须引用真实会话的 `evidence[]`。改技能时，默认交一对改动前后的例子（`beforeAfter`）：同一件事改前是什么结果、改后是什么结果，两段不能一样。如果配置要求更严格的验证（`SKILL_VERIFICATION: "replay"`，或命中的 `SKILL_VERIFICATION_RULES` 要求回放），就要附上 `nebis replay run` 的实测结果，而且结果要对得上要合入的技能正文。`exit` 任务要求候选全部通过且基线至少失败一次；`number` 任务要求提升超过 2 个标准误（`> 2 SE`）。
+- **闸门**：提案必须引用真实会话的 `evidence[]`。改技能时，默认交一对改动前后的例子（`beforeAfter`）：同一件事改前是什么结果、改后是什么结果，两段不能一样。如果配置要求更严格的验证（`SKILL_VERIFICATION: "replay"`，或命中的 `SKILL_VERIFICATION_RULES` 要求回放），就要附上 `nebis replay run` 的实测结果，而且结果要对得上要合入的技能正文。L2 回放需要 Evaluator Contract（`contract.assertions` + 绑定 evaluator/输入摘要的 `nebis-evaluator-receipt/v1` 回执）；exit/binary 卡使用单侧 Fisher 精确检验（或预注册 `min_pass_delta`），number/ratio 卡使用 Welch t、`min_effect` 与离群点诊断。
 - **存储**：项目状态保存在 `.nebis/`，个人状态保存在 `~/.nebis/`，均为普通文件。宿主上传包生成到 `<store>/exports/<host>/`（已在 `.gitignore` 中忽略 `exports/`）。
 
 ## 安装
@@ -190,7 +190,7 @@ nebis improve --days 30            # 为读取后重复失败的技能生成修�
 - **按技术栈过滤召回**：在 `.nebis/config.json` 里写 `RECALL_STACK_TAGS`（如 `["react", "typescript"]`），明确标了其他技术栈的经验和技能就不会被召回；没标技术栈的通用知识照常命中。
 - **解释召回结果**：`nebis recall --json` 与 `nebis recall --preview --json` 新增稳定的 `contract`（`nebis.recall` v1）及逐条 `details`（内容、召回理由与通道、适用范围、来源/版本/审核元数据、生命周期状态、冲突/重复/暂停/过期/低置信度提示及反馈入口），不改变默认文本、预算、排序或 `--preview` 的曝光副作用；详见 [SPEC-18](docs/archive/spec-18-recall-result-contract.zh-CN.md)。召回保持离线可解释：只使用词面/BM25/别名/本地概念组（不引入模型、embedding、向量库或网络），支持 `when`/`notWhen` 反例过滤与目录型 `applicability.paths` glob；冲突或治理暂停项不会进入自动 preview/hook（手动 recall 保留供复核并带提示），过期/未生效/退役/回滚记忆与非活跃技能会被排除。合成离线基准底线在 `benchmarks/gates.mjs` 并由 `npm run eval:gate` 校验；改动前后指标见 [docs/testing/recall-quality.zh-CN.md](docs/testing/recall-quality.zh-CN.md)，不代表真实宿主或 L3 效果证明。
 - **在页面里看健康、版本 Diff 与审计**：`nebis ui --write` 生成的离线页面和 `nebis-ui` 本机页面均提供「健康与冲突」、版本行级 Diff（含证据/回放摘要）与「审计与退场」视图；`nebis-ui` 支持基于 `reviewToken` 两步确认（永不 `--force`）的知识治理与审计回滚写回。
-- **知识生命周期可见性与失败回退**：`status --json` / 文本给出 Capture → Reflect → Propose → Verify → Review → Recall 的阶段状态（`lifecycle.stages`）与下一步命令（`nextActions`）；`today` 在批次待处理或存在可学习记录时加入 `reflect` 动作；`reflect` 返回下一步 `nextCommand`；`propose` / `proposal list` / `proposal show` 共享七态 `knowledgeState` 与正交验证等级；`knowledge --json` 版本从已合入提案推导验证等级。零提案关闭、取消、缺失证据拒绝（退出码 `3`）、`proposal rollback`、`audit --rollback` 与导出/召回回退由隔离维护者剧本 `packages/cli/test/knowledge-lifecycle.mjs` 覆盖（不是真实宿主 E2E，也不是 L3 效果验证）。
+- **知识生命周期可见性与失败回退**：`status --json` / 文本给出 Capture → Reflect → Propose → Verify → Review → Recall 的阶段状态（`lifecycle.stages`）与下一步命令（`nextActions`）；`today` 在批次待处理或存在可学习记录时加入 `reflect` 动作；`reflect` 返回下一步 `nextCommand`；`propose` / `proposal list` / `proposal show` 共享七态 `knowledgeState` 与正交验证等级；`knowledge --json` 版本从已合入提案推导验证等级。`propose` 固化 `evidenceSnapshot`/`evidenceDigest`，`gc` 会 pin 待审提案引用的队列日、清理已合入提案的队列日前写入 `gc:queue-pruned`，`proposal show`/`list` 重新读取完整 replay run 并重算证据（`evidenceStatus`、`riskNow`、`vetoes`、`liveState`/`superseded`），因此已删除的被引用 observation、被保留期清理的队列日或被替换的技能正文会显示为 missing/pruned/superseded，不再作为有效 L1/L2 证据（legacy 会话级引用仅在保留队列中该会话仍有行时可解析）；`proposal verify <id>` 与 `audit` 会按账本重算 `proposalDigest`。零提案关闭、取消、缺失证据拒绝（退出码 `3`）、`proposal rollback`、`audit --rollback` 与导出/召回回退由隔离维护者剧本 `packages/cli/test/knowledge-lifecycle.mjs` 覆盖（不是真实宿主 E2E，也不是 L3 效果验证）。
 - **重复纠正**：用 `nebis corrections --json` 查看跨会话纠正模式，用 `nebis corrections review --json` 预览处理决定，并用 `nebis recurrence <id>` 复核后续是否复发。
 - **反馈到改进项**：`nebis health --json` 新增只读 `feedback` 块，把采用（`nebis usage` 读取）、拒绝（被拒提案与被忽略的纠正候选）、纠正（已接受的纠正候选）与失败（含 S1 或显式 S2 会话的技能健康行）映射为带稳定 `itemId`、`review` 命令与 `trace`/`recurrence` 入口的可审阅改进项；`usage --json` 汇总行、`improve --json` 建议与 `corrections --json` 候选/规则/`ignoredItems` 复用同一 `itemId`。该映射仅在本地只读运行：不自动改知识、不生成提案、不自动合入、不改变召回排序，也不复制原始会话、引用、正文或拒绝理由；`recall --json` 的 `details.feedback.recorded` 仍为 `null`（预留字段）。隔离端到端测试见 `packages/cli/test/feedback-loop.mjs`（维护者隔离测试，不是真实宿主 E2E 或效果证明），命令示例见[首次使用闭环指南](docs/guides/first-value.zh-CN.md)。
 
@@ -323,20 +323,22 @@ nebis remote provider doctor
 |---|---|
 | `N_TASKS` | `5` —— 窗口内触发批次所需的独立会话数（需含 S1/S2） |
 | `MIN_CONFIDENCE` | 低于该声明置信度的提案升为高风险 |
-| `SIGMA_MULTIPLIER` | `number` 类回放任务卡的标准误阈值系数 |
+| `SIGMA_MULTIPLIER` | 仅旧卡使用的 `number` 回放阈值（仅当 run 记录了 `REPLAY_ALLOW_LEGACY_EVALUATOR`；新 run 使用 `REPLAY_ALPHA` 下的 Welch t） |
 | `MAX_PROPOSALS_PER_BATCH` | 每个作用域的待审提案上限（默认 `3`） |
 | `MAX_SKILLS`、`SKILL_DESC_BUDGET_PCT`、`BUDGET_RATIO`、`CONTEXT_TOKENS` | 技能数量与上下文预算上限（`CONTEXT_TOKENS` 默认 `200000`） |
 | `AUTO_MERGE_MEMORY_ADD`、`AUTO_MERGE_ROLLBACK_DAYS` | 自动合入开关（默认 `false`，按需开启 `true`）与 T+7 审计窗口（`7` 天） |
 | `KNOWLEDGE_EXPIRY_WINDOW_DAYS` | `7` —— 即将过期预警窗口（`1`–`365` 天），在 `knowledge` 与 `today` 中标出 `expiring-soon` 记忆 |
 | `DAILY_BATCH`、`WEEKLY_REPLAY` | `nebis schedule` 输出的计划时间 |
 | `QUEUE_RETENTION_DAYS`、`VERSION_RETENTION`、`REPLAY_RETENTION_DAYS`、`BATCH_RETENTION_DAYS`、`REPORT_RETENTION_DAYS`、`USAGE_RETENTION_DAYS` | 各类历史保留策略（队列/回放 `90` 天、版本 `50` 份、用量 `180` 天） |
+| `REPLAY_MAX_RUN_AGE_DAYS` | 可选的 Replay 新鲜度上限（默认 `0` = 关闭）。设为正数时，超过该天数的 run 即使尚未被 GC 清理，也会在闸门被拒绝（`replay-run-stale`，需重跑或 `--force`）。 |
 | `RECALL_LIMIT`、`RECALL_MAX_BYTES`、`RECALL_MAX_TOKENS`、`RECALL_SESSION_BYTES`、`RECALL_MIN_SCORE` | 自动召回上限（每次 `3` 条、`1024` 字节、`320` Token、24h 会话上限 `2048` 字节、最低分 `2`） |
 | `RECALL_MANDATORY_MAX_ITEMS`、`RECALL_MANDATORY_MAX_BYTES`、`RECALL_MANDATORY_MAX_TOKENS` | 团队强制策略（Mandatory Skill）独立硬上限（`5` 条、`2048` 字节、`512` Token） |
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
 | `RECALL_STACK_TAGS` | 可选。写上本项目在用的技术栈（最多 16 个小写短名，如 `["react", "typescript"]`）。候选如果只标了别的技术栈，就不会被召回：记忆用 `stack:java` 这类标签，技能用 frontmatter 的 `stack`。没标技术栈的通用知识照常召回。 |
 | `SKILL_VERIFICATION` | 改技能时默认怎么验：`"before-after"`（默认）只要一对不一样的 `beforeAfter` 前后例子；`"replay"` 要求用 `nebis replay run` 跑出实测结果。 |
 | `SKILL_VERIFICATION_RULES` | 可选，最多 32 条，用来给某些技能单独加严。按 `namePrefix`（技能名前缀）、`category`（分类）或 `tag`（标签）匹配，命中第一条就按它的 `require` 验；同一条规则里写多个条件要同时满足；都没命中就用 `SKILL_VERIFICATION`。 |
-| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`REPLAY_PROJECT_MOUNT` | 团队/CI 的隔离要求（前两项默认关闭；`REPLAY_PROJECT_MOUNT` 默认 `null`，可选 `"ro"` / `"snapshot"` / `"rw"`）。打开 `REPLAY_REQUIRE_ISOLATION` 后，解析为本地 shell 的任务会在执行任何命令前被拒绝；Docker 回放只能断网运行，默认只读挂载项目目录（要写构建产物就用 `"snapshot"` 临时副本，每个样本都会重建干净副本，跑完删除），禁止 `"rw"`，并在超时时强制清理残留容器。再把 `REPLAY_REQUIRE_IMAGE_DIGEST` 打开，还要求镜像固定到 `@sha256` 摘要；它只在隔离开启时生效。任务卡还支持声明 `contract`（`fixturePaths`、`evaluatorPath`、`evaluatorVersion`），在 `replay run` 与 `accept` 之间锁定测试夹具和评估脚本摘要。 |
+| `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`REPLAY_PROJECT_MOUNT` | 团队/CI 的隔离要求（前两项默认关闭；`REPLAY_PROJECT_MOUNT` 默认 `null`，可选 `"ro"` / `"snapshot"` / `"rw"`）。打开 `REPLAY_REQUIRE_ISOLATION` 后，解析为本地 shell 的任务会在执行任何命令前被拒绝；Docker 回放只能断网运行，默认只读挂载项目目录（要写构建产物就用 `"snapshot"` 临时副本，每个样本都会重建干净副本，跑完删除），禁止 `"rw"`，并在超时时强制清理残留容器。再把 `REPLAY_REQUIRE_IMAGE_DIGEST` 打开，还要求镜像固定到 `@sha256` 摘要；它只在隔离开启时生效。任务卡还支持声明 `contract`（`fixturePaths`、`evaluatorPath`、`evaluatorVersion`、`assertions`、`minAssertions`、`rejectEmptyAssertions`、`receipt`、`evaluatorDigest`、`inputDigest`），在 `replay run` 与 `accept` 之间锁定测试夹具/评估脚本输入并要求断言回执。 |
+| `REPLAY_ALLOW_LEGACY_EVALUATOR`、`REPLAY_SAMPLE_ISOLATION`、`REPLAY_MIN_PASS_DELTA`、`REPLAY_ALPHA`、`REPLAY_ORDER_SEED` | Replay Evaluator Contract/统计配置。`REPLAY_ALLOW_LEGACY_EVALUATOR`（`false`）允许无断言/回执的旧卡保留旧 L2 行为，并在 run 记录 `evaluator.legacyAllowed`；`REPLAY_SAMPLE_ISOLATION`（`false`）让每个本地样本在独立工作区副本中运行，否则共享工作区被改写会记 `replay-state-contaminated`；`REPLAY_MIN_PASS_DELTA`（`null`）为 exit/binary 卡预注册最小通过率差；`REPLAY_ALPHA`（`0.05`，校验 `> 0` 且 `≤ 0.05`）是记录在 run 上的单侧显著性水平；`REPLAY_ORDER_SEED`（`null`）为平衡样本顺序设种子（卡片 `order_seed` 优先）。由本内核写入的 run 按它记录的参数（`alpha`、`minPassDelta`、legacy `sigmaMultiplier`）判定，不受之后修改配置影响；缺少这些字段的更早 run 的 legacy 规则回退到当前配置。 |
 | `REMOTE_PROVIDER` | 可选外部可执行脚本（或 `NEBIS_REMOTE_PROVIDER` 环境变量），通过 stdin/stdout JSON 接管远端发布/拉取；未设置即没有远端 provider（无内置回退） |
 | `NEBIS_ADAPTER_PATHS` | 宿主声明的适配器发现根目录（按平台路径分隔符 `path.delimiter` 分隔的 `node_modules` 路径：POSIX 为 `:`，Windows 为 `;`；DSH 插件会传入自身 profile 的 `node_modules`）；`NEBIS_ADAPTERS` 仍是优先级更高的显式覆盖 |
 | `NEBIS_HOST` | 未传 `--host` 时 `nebis` / `nebis-mcp` 使用的默认 MCP 宿主标识（默认 `mcp`；`workbuddy` 会把 `capture.tool` 记为 `workbuddy` 并使用用户作用域） |
@@ -439,11 +441,11 @@ nebis remote provider doctor
 | 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |
 | 运维与远端 | `usage`、`promote`、`gc`、`audit`、`report`、`trace`、`explain`、`schedule`、`provider`、`publish`、`pull`、`remote team`（`policy-hash`/`validate`） |
 
-退出码：`0` 成功、`1` 运行错误、`2` 参数或用法错误、`3` 规则拒绝、`4` 重复或已终结提案、`5` 部分目标失败。
+退出码：`0` 成功、`1` 运行错误、`2` 参数或用法错误、`3` 规则拒绝、`4` 重复或已终结提案、`5` 部分目标失败。`proposal verify` 发现摘要不一致时退出码为 `3`；`audit` 发现提案摘要不一致时以 `5` 退出（部分检查未通过）。
 
 ## 提升
 
-回放与提升的完整走查见[场景 5](docs/product/problem-scenarios.zh-CN.md)。`nebis demo --locale zh` 在隔离临时目录跑一个 `0/3 → 3/3` 回放示例；`nebis replay --examples` 只打印起始任务卡（不写文件）；`nebis replay run <task> --allow-unsafe-local` 执行本地任务卡并记录一次运行；`nebis replay show <run>` 回读该记录。默认 `beforeAfter` 只是 L1 结构材料，`improved` 的 `replay run` 才是命名任务上的 L2 行为验证（`tie`/`regressed` 保持 `unverified`）；L3 效果声明需要记录的基线/对照评估，二者都不蕴含 L3。L1/L2/L3 与 T0–T3 的定义及基线对照流程见[Replay、验证等级与 Promotion 指南](docs/guides/replay-and-promotion.zh-CN.md)。
+回放与提升的完整走查见[场景 5](docs/product/problem-scenarios.zh-CN.md)。`nebis demo --locale zh` 在隔离临时目录跑一个 `0/3 → 3/3` 回放示例；`nebis replay --examples` 只打印起始任务卡（不写文件）；`nebis replay run <task> --allow-unsafe-local` 执行本地任务卡并记录一次运行；`nebis replay show <run>` 回读该记录。L2 现在要求 **Evaluator Contract**：`contract.assertions` 加绑定 evaluator/输入摘要的 `nebis-evaluator-receipt/v1` 回执（没有断言、没有有效回执、或候选样本的 required 断言失败的 checker 会被拒绝；声明了断言且持续输出一致回执的 checker 会被当作该契约的证据接受，即使断言本身很弱；旧卡可运行，但除非显式配置 `REPLAY_ALLOW_LEGACY_EVALUATOR`，否则不是 L2）。exit/binary 卡使用单侧 Fisher 精确检验（或预注册 `min_pass_delta`）；number/ratio 卡使用 Welch t 并记录 median/MAD/离群点；样本顺序按 `orderSeed` 平衡随机，可设 `REPLAY_SAMPLE_ISOLATION` 为每个样本复制工作区。默认 `beforeAfter` 只是 L1 结构材料，`improved` 且有契约回执的 `replay run` 才是命名任务上的 L2 行为验证（`tie`/`regressed`/不显著保持 `unverified`）；L3 效果声明需要记录的基线/对照评估，二者都不蕴含 L3。L1/L2/L3 与 T0–T3 的定义及基线对照流程见[Replay、验证等级与 Promotion 指南](docs/guides/replay-and-promotion.zh-CN.md)。
 
 `nebis promote --projects <a,b> --write` 在不调用模型的前提下，将至少两个不同项目库中出现过的相同有效记忆提升至 `~/.nebis/`；先用 `--json` 预览 `readiness` 与 `blockers`（如 `expired-in-source`），个人作用域中曾被回滚的条目默认跳过（除非显式 `--force`）。提升是显式动作，不是自动合并。
 
@@ -455,7 +457,7 @@ nebis remote provider doctor
 
 ## 审计线索
 
-`ledger.jsonl` 采用只追加写入，记录每次状态变更（`skill:write`、`proposal:*`、`memory:*`、`batch:pruned`、`hook:dropped`、`lock:stale-recovered`、`tx:quarantined`、`ledger:tail-repaired`）。每条新记录带 `seq`、唯一 `eventId`、`prevHash` 与内容 `hash`；首次在旧账本上追加链式记录时写入 `ledger:anchor` 固定旧字节摘要。`nebis doctor` 会报告 `ledgerIntegrity` 缺陷，`nebis report --skill-admissions` 在链校验失败时拒绝生成（退出码 `3`），直接篡改或删除本地 JSON 行不再显示为正常审计。
+`ledger.jsonl` 采用只追加写入，记录每次状态变更（`skill:write`、`proposal:*`、`memory:*`、`batch:pruned`、`gc:queue-pruned`、`hook:dropped`、`lock:stale-recovered`、`tx:quarantined`、`ledger:tail-repaired`）。每条新记录带 `seq`、唯一 `eventId`、`prevHash` 与内容 `hash`；首次在旧账本上追加链式记录时写入 `ledger:anchor` 固定旧字节摘要。`nebis doctor` 会报告 `ledgerIntegrity` 缺陷，`nebis report --skill-admissions` 在链校验失败时拒绝生成（退出码 `3`），直接篡改或删除本地 JSON 行不再显示为正常审计。
 
 审计轨迹由所有采用路径共享：团队导出还会记录 `skill:admission` 事件，`nebis report --skill-admissions` 可生成离线审计报告；哈希链校验失败时 fail-closed（退出码 `3`）。`nebis audit` 列出超过 T+7 未使用或强制合入的条目，`nebis audit --rollback` 显式撤销它们；哈希链是本地防篡改证据，不是远端公证。见[场景 6](docs/product/problem-scenarios.zh-CN.md)。
 
@@ -466,13 +468,13 @@ nebis remote provider doctor
 
 ## 并发与文件损坏处理
 
-读写路径通过 `.nebis/.lock` 加锁（`hook` 使用 `timeoutMs: 0` 直接跳过，避免阻塞宿主轮次），并以临时文件加原子重命名落盘。锁文件写入 `{ pid, 时间戳 }`；持有者已退出或陈旧锁被回收时会使用 `.steal` 串行化并在 `ledger.jsonl` 记录 `lock:stale-recovered`。未完成的事务日志（`.tx/active.json`）会阻断持久化写命令，直到 `proposal` 自动恢复或 `nebis doctor --recover-tx --write` 处理。`nebis init` 与 `nebis doctor` 会检测末尾残缺的 `ledger.jsonl` 而不静默修复，并提示运行 `nebis doctor --repair-ledger --write`。
+读写路径通过 `.nebis/.lock` 加锁（`hook` 使用 `timeoutMs: 0` 直接跳过，避免阻塞宿主轮次），并以临时文件加原子重命名落盘。锁文件写入 `{ pid, 时间戳 }`；持有者已退出或陈旧锁被回收时会使用 `.steal` 串行化并在 `ledger.jsonl` 记录 `lock:stale-recovered`。未完成的事务日志（`.tx/active.json`）会阻断持久化写命令，直到 `proposal` 自动恢复或 `nebis doctor --recover-tx --write` 处理：doctor 会先对 VALID committed 日志前滚、对 VALID prepared 日志回滚（prepared memory accept 会撤销未提交行）再清理；只有 CORRUPT/INVALID/UNKNOWN 或显式 `--abandon` 才归档放弃（可能残留半状态）。`nebis init` 与 `nebis doctor` 会检测末尾残缺的 `ledger.jsonl` 而不静默修复，并提示运行 `nebis doctor --repair-ledger --write`。账本哈希链损坏、完整非法 JSON 行或残行会使追加 fail-closed，并返回稳定的 `ERR_LEDGER_TORN`/`ERR_LEDGER_CORRUPT`/`ERR_LEDGER_CHAIN`/`ERR_LEDGER_LOCK`/`ERR_LEDGER_IO`；`doctor --strict` 在 Store↔Ledger 对账漂移时以非零退出。
 
 | 文件 | 损坏或格式异常时的处理 |
 |---|---|
 | `queue/*.jsonl`、`usage.jsonl`、`stats/daily.jsonl`、`replay/*` | 跳过无法解析的行或文件并在警告中列出 |
 | `memory.jsonl` | 只读命令保留可解析行；`export --write` 拒绝生成（`exit 3`） |
-| `ledger.jsonl`、`proposals/*` | 保留可读条目；末尾无换行的残行可读但阻断追加；`nebis doctor --repair-ledger --write` 将无法解析的字节保存到 `.ledger-quarantine/` 并记录 `ledger:tail-repaired`；`gc` 暂停清理以保护回滚依据。隔离归档默认保留，`doctor` 与 `gc` 不会自动清理，仅在审计审阅后手动删除 |
+| `ledger.jsonl`、`proposals/*` | 保留可读条目；末尾无换行的残行可读但阻断追加；`nebis doctor --repair-ledger --write` 在账本追加锁内先归档并 fsync 再截断，并记录 `ledger:tail-repaired`（`.ledger-quarantine/repair-pending.json` 标记让被中断的修复在下次运行补写审计行）；`gc` 暂停清理以保护回滚依据。隔离归档默认保留，`doctor` 与 `gc` 不会自动清理，仅在审计审阅后手动删除。`--exact` 恢复产生的 `.restore-quarantine/` 同样保留并已加入 Store `.gitignore` |
 | `counter.json`、`batch.json`、`config.json` | `config.json` 回退默认值；`counter`/`batch` 在 `record` 时自愈，在 `status`/`reflect` 时报错拒绝 |
 | `SKILL.md`（冲突 / 超 256 KiB / 坏 frontmatter） | 由 `doctor` 标出并被 `export --write` 跳过 |
 
@@ -487,11 +489,12 @@ nebis remote provider doctor
 - **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。已记录指标见 [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md)。
 - **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。
 - **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
-- **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放会检查 `candidateHash`、非零退出、交替采样标准误和重复次数，但无法发现空洞的校验脚本或语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
+- **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放要求 Evaluator Contract（`contract.assertions` + 绑定 evaluator/输入摘要的 `nebis-evaluator-receipt/v1` 回执），检查 `candidateHash`、非零退出、平衡随机顺序、工作区状态隔离和重复次数，按记录样本重算 verdict、把整条 run 的 `runDigest` 绑定到哈希链账本、用执行前后 `inputDigest` 绑定声明的 evaluator/fixture 输入，选择历史改为读取账本（删除 run 文件不会重置 attempt）；无 `runDigest` 或无断言/回执的旧 run 不再静默作为 L2。exit/binary 闸门使用单侧 Fisher 精确检验（或预注册 `min_pass_delta`），number/ratio 使用 Welch t 与稳健统计/离群点警告。契约证明断言、回执和输入绑定存在，但仍无法证明断言测对了行为、无法发现刻意保持一致的“恒成功”检查器，也无法发现语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。通过 `nebis replay run` 执行未隔离的 `local` 回放必须显式传入 `--allow-unsafe-local`；打开 `REPLAY_REQUIRE_ISOLATION` 后，即使传入该参数，解析为本地执行器的任务也会在启动任何命令前被拒绝。Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。
 - **记忆与导出上限**：`nebis-memory` 最多渲染 `100` 条有效记忆且单条超过 `500` 字符截断为 `…`；`tier: domain`/`case` 技能通过 `nebis-index` 按需索引而不直接链接。
-- **技能整包与账本边界**：未包含 `packageDigest` 的旧清单仍只按 `SKILL.md` 校验，直至团队固定整包摘要（可用 `requirePackageDigest` 强制）；`export --write` 在建立宿主链接前会将已核验的团队技能冻结复制到只读快照 `<store>/exports/snapshots/<packageDigest>/<skill>/`，`export --pack --write` 会把已核验字节封入归档并写出 `pack-manifest.json`（`nebis doctor --json` 同时输出 `staleExports` 检出撤销残留与 `ledgerReconciliation` 检出 Store↔Ledger 漂移）。账本哈希链可检测首次链式追加后的改动（旧记录会先锚定），它属于本地防篡改证据，不等同于远端公证服务（如需检测整链重写或截断，可配合外置保存的 Ed25519 签名 `nebis-ledger-checkpoint/v1` Checkpoint 校验）。
+- **技能整包与账本边界**：未包含 `packageDigest` 的旧清单仍只按 `SKILL.md` 校验，直至团队固定整包摘要（可用 `requirePackageDigest` 强制）；`export --write` 在建立宿主链接前会将已核验的团队技能冻结复制到只读快照 `<store>/exports/snapshots/<packageDigest>/<skill>/`，`export --pack --write` 会把已核验字节封入归档并写出 `pack-manifest.json`（`nebis doctor --json` 同时输出 `staleExports` 检出撤销残留与 `ledgerReconciliation` 检出 Store↔Ledger 漂移）。账本哈希链可检测首次链式追加后的改动（旧记录会先锚定），它属于本地防篡改证据，不等同于远端公证服务。如需检测整链重写或截断，可配合外置保存的 Ed25519 签名 `nebis-ledger-checkpoint/v1` Checkpoint：`nebis ops ledger checkpoint create|sign|verify`（同时由包 API 导出）要求 Checkpoint 放在 Store 之外、默认要求受信公钥，并拒绝 legacy（未链式）Checkpoint。`ops restore` 会把 `ledger.jsonl` 回退到备份时点并在输出中给出 Checkpoint 提示；恢复是逐文件覆盖，不是跨文件事务。
+- **已准入团队技能视图与 user scope**：`recall`/`promptContext`/MCP `recall`/`nebis skills`/`trace` 只消费共享的 admitted 团队技能视图；被 deny、static block、mandatory denied 或 revoked 的团队技能不再列出或注入（active 豁免仍生效）。继承父级技能与父级问题进入同一诊断/校验，`remote team validate` 的页面检查使用合并后的有效策略。`export`/`export --pack` 在 `skill:admission.contentDigests` 记录已准入内容摘要，技能文件在准入后发生变化时以 `team-content-changed` 拒绝。**user scope 已纳入团队准入**：团队源配置时，`export`、`export --pack`（含 `--scope user` 与默认 user-scope pack）及 user-scope 自动导出运行同一预检；同名 local/user 技能命中团队 `deniedSkills` 或 `revoked` 时以 `ERR_SKILL_ADMISSION` 拒绝（REVOCATION-001）。残余边界：与团队拒绝/撤销不同名的 user 技能仍作为个人知识导出；准入发生在写入前，不拦截已加载的宿主副本或运行中 Agent；版本化撤销 tombstone、宿主副本/摘要清理、pack 自包含清单与“下次加载/新会话生效”的撤销语义已实现并记录在已知局限中。本地 `SKILL_VERIFICATION_RULES` 只能把团队验证收紧为 `replay`，不能降级为 `before-after`。
 
 ## 在真实宿主上验证
 
@@ -507,7 +510,7 @@ nebis remote provider doctor
 
 ### npm：作用域与七个受信任发布者
 
-发布由 `.github/workflows/release.yml` 通过 npm **受信任发布者**（OIDC `id-token: write`，Node 24 / npm ≥ 11.5.1）完成，无需在仓库存放发布密钥。
+发布由 `.github/workflows/release.yml` 通过 npm **受信任发布者**（OIDC `id-token: write`，Node 24 / npm ≥ 11.5.1）完成；默认无需在仓库存放发布 token，仅当 `workflow_dispatch` 显式启用 `allow_bootstrap_token=true` 时，才可为从未发布的新包使用一次性 `NPM_TOKEN` 兜底。
 
 ## 待决问题
 
@@ -545,9 +548,13 @@ nebis remote provider doctor
 
 七个包通过 CI 发布（启用 provenance 与 OIDC 受信任发布者），核心绑定组（`@nebis/cli` + `@nebis/nebis`）强制同版本，其余外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain`）支持独立 SemVer：
 
-1. 更新目标包版本（发布内核时保持 `@nebis/nebis` 与其对 `@nebis/cli` 的精确依赖同版本）及 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。
-2. 确认每个包已在 npmjs.com 配置对应的受信任发布者。
-3. 推送 `vX.Y.Z`（核心与同版本包）或 `@nebis/<dir>@X.Y.Z`（单个外围包独立发布）触发 `.github/workflows/release.yml`。
+1. 更新目标包版本（发布内核时保持 `@nebis/nebis` 与其对 `@nebis/cli` 的精确依赖同版本）及 `package-lock.json`，离线运行 `node .github/scripts/release.mjs dry-run`。发布脚本会在打包前校验全部工作区版本、`@nebis/cli` 精确依赖、根版本与 `package-lock.json` 的 `node_modules` 链接；若 `@nebis/skill` 或 `@nebis/opencode` 有内容改动但未升版，同版本内容变化会被阻断，请在 `vX.Y.Z` 前先升版。
+2. 确认每个包已在 npmjs.com 配置对应的受信任发布者（工作流 `release.yml`，如启用环境审批则为 `release`）。
+3. 推送 `vX.Y.Z`（核心 + 所有尚未发布的外围包，外围包使用各自清单版本）或 `@nebis/<dir>@X.Y.Z`（单个外围包独立发布）触发 `.github/workflows/release.yml`。`vX.Y.Z` 要求 `@nebis/cli`/`@nebis/nebis` 与 tag 同版本；历史已发布的外围包仅在已发布 tarball 摘要与本地内容一致时跳过。同版本内容不同会报 `version-reused-with-changed-content` 并要求升版；缺少 `gitHead` 的历史外围包仅在内容摘要一致时跳过，否则同样要求升版。`npm publish` 带 `--ignore-scripts`。
+4. 发布前工作流校验 tag 指向 `HEAD` 且提交是 `origin/main` 的祖先；`verify` 再校验 `gitHead`、tarball SHA-512 与空缓存安装。`verify` 后生成 `release-manifest.json` 并作为 `release-manifest` artifact 上传，包含 `schema`、`tag`、`ref`、`gitSha`、`generatedAt`、`workflowRun`、`coreLockstep` 以及每个目标包的 `version`、`integrity`、`gitHead`、`provenance`、`files[]`、`packageDigest` 与发布/核验 `status`，列出实际发布目标。
+5. `release.yml` 使用按 ref 的 `concurrency` 且 `cancel-in-progress: false`，`publish` 使用 `environment: release`，顶层仅 `contents: read`，`id-token: write` 只授予 `publish`，不使用 `secrets: inherit`。`workflow_dispatch` 默认 `dry_run=true`；分支 dispatch 必须显式指定七个目录中的 `packages`，经 `env` 传入并校验（不拼进 shell），且只有显式 `dry_run=false` 加 `allow_untagged_publish=true` 才能发布。`DISCLOSURE_DENY` 为可选，未配置时明确报告未检查。
+6. OIDC 为主，无需存储 token；仅当 `workflow_dispatch` 显式设置 `allow_bootstrap_token=true` 时，才把可选的一次性 `NPM_TOKEN`（映射为 `NPM_PUBLISH_TOKEN`）用于从未发布过的新包首次发布；仓库默认未配置 secrets。
+7. 历史记录：`v0.6.3` 因发布失败没有 cli/nebis/skill 产物；`v0.6.4`/`v0.6.5` 已发布 npm 产物的 `gitHead` 不在当前 `main`，其 tag 指向重写后的提交。历史产物不重写；修复路径是发布新版本（`0.6.9+`）并由维护者执行外部 GitHub 设置：禁止移动/删除 `v*` 的 tag ruleset、`main` 分支保护，以及可选的 `release` 环境审批。`@nebis/provider-gbrain@0.6.2` 是历史上无 `gitHead`/provenance 的发布，仅按内容一致的 legacy 跳过处理。
 
 ## 开发
 

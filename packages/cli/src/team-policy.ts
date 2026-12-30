@@ -288,6 +288,41 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
   const deniedPublicKeys = deniedKeysMerged.length > 0 ? deniedKeysMerged : undefined
   const exemptionsMerged = mergeExemptionLists(normalized.map((l) => l.policy.skills?.exemptions))
   const exemptions = exemptionsMerged.length > 0 ? exemptionsMerged : undefined
+  // POLICY-007: trust anchors and verification rules are part of the merged
+  // policy, not fields that vanish between layers. Trust anchors narrow by
+  // intersection (a layer that pins keys cannot be broadened by another); an
+  // empty intersection fails closed as a conflict. Verification rules keep the
+  // same strictness rule as `mergeStrictTeamPolicy`: replay rules come first
+  // and a layer that did not itself require replay cannot add a relaxing
+  // `before-after` rule while any layer requires replay.
+  const keyedLayers = normalized.filter(
+    (l) => Array.isArray(l.policy.skills?.trustedPublicKeys) && l.policy.skills.trustedPublicKeys.length > 0,
+  )
+  const trustedPublicKeys = keyedLayers.length > 0
+    ? keyedLayers
+        .map((l) => l.policy.skills?.trustedPublicKeys ?? [])
+        .reduce((acc, list) => acc.filter((key) => list.includes(key)))
+        .sort()
+    : undefined
+  const anyReplay = normalized.some((l) => l.policy.skills?.verification === 'replay')
+  const collectedRules = normalized.flatMap((l) => {
+    const rules = Array.isArray(l.policy.skills?.verificationRules) ? l.policy.skills.verificationRules : []
+    const explicit = l.policy.skills?.verification
+    return rules.filter((rule) => !anyReplay || explicit === 'replay' || (rule as { require?: unknown }).require === 'replay')
+  })
+  const orderedRules = [
+    ...collectedRules.filter((rule) => rule.require === 'replay'),
+    ...collectedRules.filter((rule) => rule.require !== 'replay'),
+  ].slice(0, 32)
+  const verificationRules = orderedRules.length > 0 ? orderedRules : undefined
+  if (keyedLayers.length > 0 && trustedPublicKeys && trustedPublicKeys.length === 0) {
+    conflicts.push({
+      kind: 'policy-field-conflict',
+      field: 'skills.trustedPublicKeys',
+      sources: keyedLayers.map((l) => ({ source: l.source, value: l.policy.skills?.trustedPublicKeys })),
+      detail: 'no trusted public key is shared by every mandatory policy layer that pins keys',
+    })
+  }
 
   const recordStrict = (field: string, values: PolicyValueEntry[], winner: unknown) => {
     const distinct = new Set(values.map((v) => v.value))
@@ -340,6 +375,16 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
     'skills.exemptions',
     normalized.map((l) => ({ source: l.source, value: l.policy.skills?.exemptions ?? [] })),
     exemptions ?? [],
+  )
+  recordMerged(
+    'skills.trustedPublicKeys',
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.trustedPublicKeys ?? [] })),
+    trustedPublicKeys ?? [],
+  )
+  recordMerged(
+    'skills.verificationRules',
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.verificationRules ?? [] })),
+    verificationRules ?? [],
   )
 
   // Non-ordered explicit fields: conflicting explicit values fail closed
@@ -411,6 +456,8 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
       requireMandatoryDigest,
       ...(requireSignature ? { requireSignature: true } : {}),
       ...(distinctVerifications.length === 1 ? { verification: distinctVerifications[0] } : {}),
+      ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
+      ...(verificationRules ? { verificationRules } : {}),
       ...(staticFindings ? { staticFindings } : {}),
       ...(allowedSkills !== undefined ? { allowedSkills } : {}),
       ...(deniedSkills ? { deniedSkills } : {}),
@@ -856,14 +903,40 @@ export function applyTeamPolicy(
   if (teamState.valid === true && teamState.policy) {
     const policy = canonicalTeamPolicy(teamState.policy)
     const teamRules = Array.isArray(policy.skills?.verificationRules) ? policy.skills.verificationRules : []
-    const localRules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
     // SPEC-06 §3.4: team policy force-overrides same-name local config fields.
     // Local config cannot relax a team constraint, and it also cannot silently
     // disable a switch the team policy enables (e.g. autoMergeMemoryAdd: true).
     const effectiveVerification =
       policy.skills?.verification ?? config.SKILL_VERIFICATION ?? 'before-after'
+    const declaredLocalRules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
+    // POLICY-001: only when the team requirement is replay may a local
+    // `before-after` rule weaken it; personal mode and non-replay team policies
+    // keep local rules untouched. Local replay rules are moved ahead of
+    // before-after rules below so they can tighten a broader team rule.
+    const localRules = effectiveVerification === 'replay'
+      ? declaredLocalRules.filter(
+          (rule) =>
+            rule !== null &&
+            typeof rule === 'object' &&
+            !Array.isArray(rule) &&
+            (rule as { require?: unknown }).require === 'replay',
+        )
+      : declaredLocalRules
+    const orderedRules = (() => {
+      const all = [...teamRules, ...localRules]
+      // Replay rules always run before before-after rules so a local replay
+      // rule can tighten a skill even when a broader team before-after rule
+      // would otherwise match first.
+      return [
+        ...all.filter((rule: any) => rule?.require === 'replay'),
+        ...all.filter((rule: any) => rule?.require !== 'replay'),
+      ]
+    })()
+    const baseConfig = { ...config }
+    // Do not let a filtered-out local rule survive via the `...config` spread.
+    delete baseConfig.SKILL_VERIFICATION_RULES
     return attach({
-      ...config,
+      ...baseConfig,
       teamMode: true,
       ...hardMandatoryCaps,
       REPLAY_REQUIRE_ISOLATION: Boolean(policy.replay.requireIsolation),
@@ -874,8 +947,9 @@ export function applyTeamPolicy(
       PUBLISH_DENY_PROJECTS: policy.publish.denyProjects,
       PUBLISH_SLUG_PREFIX: policy.publish.slugPrefix,
       SKILL_VERIFICATION: effectiveVerification,
-      ...(teamRules.length > 0 || localRules.length > 0
-        ? { SKILL_VERIFICATION_RULES: [...teamRules, ...localRules].slice(0, 32) }
+      TEAM_SKILL_VERIFICATION: effectiveVerification,
+      ...(orderedRules.length > 0
+        ? { SKILL_VERIFICATION_RULES: orderedRules.slice(0, 32) }
         : {}),
       TEAM_REQUIRE_SKILL_DIGEST: Boolean(policy.skills?.requireDigest),
       TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: Boolean(policy.skills?.requireMandatoryDigest),
@@ -937,9 +1011,22 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
     p.skills?.verification === 'replay' || c.skills?.verification === 'replay'
       ? 'replay'
       : (p.skills?.verification ?? c.skills?.verification)
+  // Strictness: when the merged policy requires replay, a child cannot add a
+  // `before-after` rule to relax it, and replay rules always run before
+  // `before-after` rules so a broader parent exception cannot shadow a
+  // stricter child rule. A parent that explicitly declared replay may keep its
+  // own `before-after` exceptions; the same applies to a child that explicitly
+  // declared replay.
+  const parentRules = Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []
+  const childRules = Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []
+  const strictVerification = verification === 'replay'
+  const keptRules = [
+    ...parentRules.filter((rule) => !strictVerification || p.skills?.verification === 'replay' || rule.require === 'replay'),
+    ...childRules.filter((rule) => !strictVerification || c.skills?.verification === 'replay' || rule.require === 'replay'),
+  ]
   const verificationRules = [
-    ...(Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []),
-    ...(Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []),
+    ...keptRules.filter((rule) => rule.require === 'replay'),
+    ...keptRules.filter((rule) => rule.require !== 'replay'),
   ].slice(0, 32)
   const staticFindings =
     p.skills?.staticFindings === 'block' || c.skills?.staticFindings === 'block' ? 'block' : undefined

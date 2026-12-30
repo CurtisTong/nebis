@@ -20,6 +20,13 @@ const writeTask = (dir, task) => {
   fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'tasks', `${task.id}.json`), JSON.stringify(task))
 }
 
+// These checks exercise the pre-SPEC-23 selection/history behaviour with
+// contract-less cards; opt into the explicit legacy evaluator mode so the old
+// gate rules stay under test. SPEC-23's contract path has its own test files.
+const allowLegacy = (dir) => {
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }))
+}
+
 const skillProposal = (id, target, body, runId) => ({
   id,
   scope: 'skill',
@@ -36,6 +43,7 @@ check('a repeated replay run is escalated as selected evidence', () => {
   const dir = path.join(sandbox, 'runselected')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   const body = writeSkillBody(dir, 'selected')
   writeTask(dir, {
@@ -110,6 +118,7 @@ check('a new candidate body starts a new measurement group', () => {
   const dir = path.join(sandbox, 'runregroup')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   writeSkillBody(dir, 'regroup')
   writeTask(dir, {
@@ -192,6 +201,7 @@ check('a second card on the same body is reported, not escalated', () => {
   const dir = path.join(sandbox, 'runcards')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   const body = writeSkillBody(dir, 'twocards')
   const card = (id, candidate) => ({
@@ -269,6 +279,7 @@ check('a copied card running the same commands is the same measurement', () => {
   const dir = path.join(sandbox, 'runcopies')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   const body = writeSkillBody(dir, 'copied')
   const card = (id) => ({
@@ -308,6 +319,7 @@ check('two cards measuring different things are not copies', () => {
   const dir = path.join(sandbox, 'runaspects')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   const body = writeSkillBody(dir, 'aspects')
   // Two aspects of one change: same body, different commands. That is a
@@ -437,7 +449,9 @@ check('replay --examples prints starter cards and writes nothing', () => {
   // parseable JSON. The number card needs a `node` on PATH (it has one), the
   // container card needs a docker image, so only the portable one is executed.
   fs.mkdirSync(tasks, { recursive: true })
-  const exitCard = json.examples.find((entry) => entry.task.score.type === 'exit')
+  // Prefer the portable exit card; the Docker example also uses exit scoring
+  // now (its receipt is printed on stdout) and is not runnable without a daemon.
+  const exitCard = json.examples.find((entry) => entry.task.score.type === 'exit' && !entry.task.executor)
   fs.copyFileSync(
     path.join(REPO, 'packages', 'cli', 'builtin', 'replay-tasks', exitCard.file),
     path.join(tasks, exitCard.file),
@@ -587,17 +601,26 @@ check('a card that asks for a smallest effect is held to it', () => {
   const dir = path.join(sandbox, 'mineffect')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   observe(dir)
   const body = writeSkillBody(dir, 'mineff')
+  // Counters live outside the workspace: a sample that writes into the shared
+  // workspace is state-contaminated (even in legacy mode) and would not reach
+  // the min_effect gate this check is about.
+  const baseCounter = path.join(sandbox, 'mineff-base.txt')
+  const candCounter = path.join(sandbox, 'mineff-cand.txt')
   writeTask(dir, {
     id: 'rt-mineff',
     target: 'mineff',
     runs: 5,
     min_effect: 5,
     score: { type: 'number' },
-    baseline: { cmd: 'n=$(cat base 2>/dev/null || echo 0); echo $((10 + n % 2)); echo $((n+1)) > base' },
+    env: { NEBIS_TEST_BASE: baseCounter, NEBIS_TEST_CAND: candCounter },
+    baseline: {
+      cmd: `node -e "const fs=require('node:fs');const f=process.env.NEBIS_TEST_BASE;let n=0;try{n=Number(fs.readFileSync(f,'utf8'))||0}catch{};fs.writeFileSync(f,String(n+1));console.log(10+n%2)"`,
+    },
     candidate: {
-      cmd: 'n=$(cat cand 2>/dev/null || echo 0); echo $((11 + n % 2)); echo $((n+1)) > cand',
+      cmd: `node -e "const fs=require('node:fs');const f=process.env.NEBIS_TEST_CAND;let n=0;try{n=Number(fs.readFileSync(f,'utf8'))||0}catch{};fs.writeFileSync(f,String(n+1));console.log(11+n%2)"`,
       artifact: '.nebis/replay/candidates/mineff.md',
     },
   })
@@ -607,7 +630,12 @@ check('a card that asks for a smallest effect is held to it', () => {
   const file = path.join(dir, 'p.json')
   fs.writeFileSync(file, JSON.stringify(skillProposal('p-20261201-920', 'mineff', body, recorded.id)))
   const proposed = JSON.parse(run(['propose', '--file', file, '--json'], { cwd: dir }).stdout)
-  if (proposed.risk !== 'low') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  // The legacy card still gets the old 2-SE verdict, but min_effect is checked
+  // by classify, show and the gate alike; the proposal is escalated, not low.
+  if (proposed.risk !== 'high') throw new Error(`risk=${proposed.risk} escalate=${JSON.stringify(proposed.escalate)}`)
+  if (!(proposed.escalate ?? []).some((reason) => reason.startsWith('below-min-effect'))) {
+    throw new Error(`escalate=${JSON.stringify(proposed.escalate)}`)
+  }
   const blocked = run(['proposal', 'accept', 'p-20261201-920'], { cwd: dir, expectExit: 3 })
   if (!/below-min-effect/.test(blocked.stderr)) throw new Error(`accept did not name it: ${blocked.stderr}`)
   run(['proposal', 'accept', 'p-20261201-920', '--force'], { cwd: dir })
@@ -708,6 +736,7 @@ check('a card whose baseline never scored does not pass the gate', () => {
   const dir = path.join(sandbox, 'baselineunscored')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  allowLegacy(dir)
   const body = '---\nname: vacuous-probe\ndescription: x\n---\nreadme three words\n'
   fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
   fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'vacuous-probe.md'), body)

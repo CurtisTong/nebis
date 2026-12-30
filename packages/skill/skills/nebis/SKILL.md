@@ -58,7 +58,7 @@ license: MIT
 | **T0** | 人工直录 / 导入 | CLI/UI 显式录入标记为 `source: "human"`（可正常采纳）；MCP 等 Agent 调用标记为 `source: "agent"`，不冒充内核观测。没有机器可核验证据时最多是 `unverified`，不是 L1。 |
 | **T1** | 经验 / 口径（`memory`） | 关联真实会话 `evidence[]`（S1/S2）；新增为 `low` 风险，修改/退役为 `high` 风险。最多对应 **L1** 材料。 |
 | **T2** | 模板 / SOP（`skill`，默认） | 默认 `SKILL_VERIFICATION: "before-after"`；提案声明 `verification: "before-after"` 且附非空且不同的 `beforeAfter: { before, after }` 对比案例即可通过。只对应 **L1** 结构材料，**不是 L2**。 |
-| **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"`、命中要求 `replay` 的 `SKILL_VERIFICATION_RULES`，或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；`exit` 全过且基线有失败，`number` 提升 `> 2 SE`）。只对应 **L2** 行为验证，**不是 L3** 效果证明。 |
+| **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"`、命中要求 `replay` 的 `SKILL_VERIFICATION_RULES`，或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；Evaluator Contract 的 `assertions` + 有效回执；exit/binary 用单侧 Fisher 精确检验或预注册 `min_pass_delta`，number/ratio 用 Welch t 与 `min_effect`）。只对应 **L2** 行为验证，**不是 L3** 效果证明。 |
 
 - **复盘要点**：`due: false` 时直接停止；仅使用当前批次快照，不从实时队列补证据；无足够证据允许零提案；提交前核对 `references/risk-rules.md` 与 `references/proposal.schema.json`，ID 格式为 `p-YYYYMMDD-NNN`（不得复用已结案 ID）。
 - **审阅与回滚**：`nebis proposal show <id> --json` 核对完整正文与 `evidenceProvenance`；接受失败退出码 `3` 时先查 `bucket`，不盲目重试；回滚用 `nebis proposal rollback <id>` 或 `nebis versions <skill> --restore <hash>`。

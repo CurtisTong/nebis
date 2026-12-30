@@ -2,6 +2,7 @@
  * Replay run trust evaluation (blockers and baseline scoring).
  */
 import type { ReplayRecordedSample, ReplayRunRecord, ReplayRunSide } from './replay-contract.js'
+import { evaluatorSummaryOf } from './replay-contract.js'
 
 export interface RunBlocker {
   label: string
@@ -20,6 +21,10 @@ export interface RunBlocker {
 export function runBlocker(run: unknown): RunBlocker | null {
   const record = (run ?? {}) as ReplayRunRecord
   const warnings = Array.isArray(record.warnings) ? record.warnings : []
+  const inputChanged = warnings.find(
+    (w): w is string => typeof w === 'string' && w.startsWith('replay-input-changed-during-run'),
+  )
+  if (inputChanged) return { label: 'replay-input-changed-during-run', warning: inputChanged }
   const dead = warnings.find((w): w is string => typeof w === 'string' && w.startsWith('command-did-not-run('))
   if (dead) return { label: 'replay-command-did-not-run', warning: dead }
   const failed = warnings.find((w): w is string => typeof w === 'string' && w.startsWith('command-failed('))
@@ -62,13 +67,24 @@ function validArtifactInputs(run: ReplayRunRecord): boolean {
 }
 
 // 旧回放没有标记。普通卡已执行的零分仍计入尝试次数，但不能作为可比较的基线。
+//
+// SPEC-23: a baseline that executed every sample and produced a valid evaluator
+// receipt has been *measured*, even when it scored 0/n. Only "never ran /
+// timed out / no receipt" is unscored. This is what lets a genuine non-stdin
+// 0/3 -> 3/3 exit card pass without weakening the hollow-card refusal: a card
+// with no valid contract still has no receipt and stays unscored.
 export function isBaselineUnscored(run: unknown): boolean {
   const record = run as ReplayRunRecord
   if (record.baselineUnscored === true) return true
   if (record.input === 'artifact-stdin') return false
   const results = record.baseline?.results
+  const evaluator = evaluatorSummaryOf(record)
+  // A valid receipt on every sample means the baseline executed and was
+  // measured, even when its recorded samples are not present (for example the
+  // replay metadata `passesGate` receives from `proposal show`).
+  if (evaluator.ok === true) return false
   if (Array.isArray(results) && results.length > 0) {
-    if (results.every((entry) => entry?.runError)) return false
+    if (results.every((entry) => entry?.runError || entry?.timedOut || entry?.spawnError)) return true
     if (results.every((entry) => entry?.score === 0)) return true
   }
   return record.score === 'exit' && record.passes?.baseline === 0

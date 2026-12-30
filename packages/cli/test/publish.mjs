@@ -609,16 +609,22 @@ check('a user-scope claim publishes only when its origin is a real project', () 
   // These proposals are accepted from directories that hold no project store, so
   // the observation they cite has to live in the user queue — the one place the
   // gate can always look.
+  const bare = path.join(sandbox, 'user-scope-bare')
+  fs.mkdirSync(bare, { recursive: true })
+  // SPEC-24: a user-scope row is bound to the project it was recorded in. A
+  // claim accepted from a bare directory cites an observation recorded from
+  // that same bare directory (no project tag), so it is not a cross-project
+  // reference.
   run(['record', '--json', '--source', 'plugin', '--scope', 'user'], {
-    cwd: work,
+    cwd: bare,
     env,
     input: JSON.stringify({ tool: 'claude-code', session: 's', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
   })
-  const fileIt = (dir, id, claim) => {
+  const fileIt = (dir, id, claim, session = 's') => {
     const file = path.join(dir, `${id}.json`)
     fs.writeFileSync(
       file,
-      JSON.stringify({ id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high', claim, evidence: [{ session: 's', step: 1, signal: 'S1' }] }),
+      JSON.stringify({ id, scope: 'memory', action: 'add', target: 'memory.jsonl', confidence: 'high', claim, evidence: [{ session, step: 1, signal: 'S1' }] }),
     )
     run(['propose', '--file', file, '--scope', 'user'], { cwd: dir, env })
     run(['proposal', 'accept', id, '--scope', 'user'], { cwd: dir, env })
@@ -627,8 +633,6 @@ check('a user-scope claim publishes only when its origin is a real project', () 
   // Accepted from a directory that is not a repository: the merged row records
   // no origin, so the page would have to borrow the publisher's cwd. Refuse by
   // default (and never allow in `publish all`).
-  const bare = path.join(sandbox, 'user-scope-bare')
-  fs.mkdirSync(bare, { recursive: true })
   fileIt(bare, 'p-20261209-950', 'A claim that belongs to no repository.')
   const barePlan = json(['publish', 'plan', '--scope', 'user'], { cwd: bare, env })
   const bareItem = barePlan.items.find((entry) => entry.proposalId === 'p-20261209-950')
@@ -653,7 +657,12 @@ check('a user-scope claim publishes only when its origin is a real project', () 
   // the real origin even when published from somewhere else.
   const repo = path.join(sandbox, 'user-scope-origin')
   fs.mkdirSync(path.join(repo, '.git'), { recursive: true })
-  fileIt(repo, 'p-20261209-951', 'A claim that came from a repository.')
+  run(['record', '--json', '--source', 'plugin', '--scope', 'user'], {
+    cwd: repo,
+    env,
+    input: JSON.stringify({ tool: 'claude-code', session: 's-repo', outcome: 'failed', signals: [{ type: 'S1', name: 'x', count: 1 }] }),
+  })
+  fileIt(repo, 'p-20261209-951', 'A claim that came from a repository.', 's-repo')
   const repoPlan = json(['publish', 'plan', '--scope', 'user'], { cwd: bare, env })
   const repoItem = repoPlan.items.find((entry) => entry.proposalId === 'p-20261209-951')
   if (!repoItem.eligible) throw new Error(JSON.stringify(repoItem.reasons))

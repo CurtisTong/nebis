@@ -64,8 +64,9 @@ nebis ops restore /path/to/nebis-backups/project-20261227 --write
 2. **作用域一致**：默认使用备份清单的 `scope`；显式 `--scope` 与备份不一致时拒绝（退出码 `3`），避免把用户库写入项目库或反过来。
 3. **预览不写入**：`changes[]` 中 `create`（目标缺失）、`update`（目标存在但内容不同）、`unchanged`（内容相同）会明确列出；`extra[]` 列出目标中不在备份里的文件。
 4. **确认后原子写入**：`--write` 只在存储锁内写入 `create`/`update` 条目，逐个使用临时文件 + 重命名；`unchanged` 不重写。
-5. **不静默覆盖更新数据**：`extra[]` 中的新文件**不会被删除或覆盖**，文本与 JSON 都会显示保留列表；恢复前若目标存在未完成事务日志 `.tx/active.json`，`--write` 返回退出码 `3` 并提示先运行 `nebis doctor --recover-tx --write`（避免把恢复操作与半完成事务混写）。
+5. **不静默覆盖更新数据**：`extra[]` 中的新文件**不会被删除或覆盖**，文本与 JSON 都会显示保留列表；`--exact` 会把额外文件移入 `.restore-quarantine/`（`restore --write` 会为既有 Store 补齐 `.gitignore` 中的 `.restore-quarantine/`，默认保留供审计）；恢复前若目标存在未完成事务日志 `.tx/active.json`，`--write` 返回退出码 `3` 并提示先运行 `nebis doctor --recover-tx --write`（避免把恢复操作与半完成事务混写）。
 6. **不碰锁与临时文件**：这些路径不在备份清单内，恢复不会创建或删除目标中的 `.lock*`、`publish/locks/` 与 `*.tmp-*`。
+7. **不是跨文件事务**：恢复逐文件覆盖，没有跨文件回滚日志；中途失败会非零退出并报告，但可能留下部分恢复的 Store。恢复会把 `ledger.jsonl` 回退到备份时点，输出中的 `ledgerCheckpointNote` 会提示用恢复前保存在 Store 外的 Checkpoint 执行 `nebis ops ledger checkpoint verify` 来检测历史重写/截断。
 
 机器可读输出包含 `dryRun`、`scope`、`root`、`backupDir`、`manifest`、`manifestFile`、`counts: { create, update, unchanged, extra }`、`changes[]`、`extra[]`、`pendingTransaction`、`verified`、`written`、`restored`。
 
@@ -130,10 +131,10 @@ nebis proposal list --json
 | --- | --- | --- |
 | `--write` 预览 | `export`、`adapters --apply`、`gc`、`propose`/`knowledge govern` 等默认 dry-run，`--write` 才落盘；`doctor --repair-ledger` / `--recover-tx` 先预览再 `--write` | 不是所有命令都需要 `--write`（如 `add` 直接记录，`proposal accept` 需人工确认/ID） |
 | `.bak` 备份 | `setup` / `adapters` 写宿主配置前在旁生成 `.nebis-<ts>.bak`；卸载只清理自己留下的旧备份 | 仅覆盖宿主配置文件，不备份 `.nebis` 存储内容；恢复备份后应复核宿主配置 |
-| 事务恢复 | `proposal accept` 多文件写入使用 `.tx/active.json` 日志；`doctor --recover-tx --write` 把日志和诊断归档到 `<store>/.tx/quarantine/` 并解除写锁 | 有效事务可先尝试恢复 `proposal accept`；损坏日志只能归档 |
-| 账本修复/隔离 | `doctor --repair-ledger --write` 保留残行到 `<store>/.ledger-quarantine/`，不可解析字节不丢失；`gc` 与 `doctor` 不自动清理隔离目录 | 可解析仅缺换行的尾行只补换行不隔离；哈希链失败没有自动修复 |
+| 事务恢复 | `proposal accept` 多文件写入使用 `.tx/active.json` 日志；`doctor --recover-tx --write` 对 VALID committed/prepared 日志先前滚/回滚再清理，只有 CORRUPT/INVALID/UNKNOWN 或 `--abandon` 才归档到 `<store>/.tx/quarantine/` 并解除写锁 | 有效事务也可直接重试 `proposal accept`；放弃恢复可能残留半状态，输出会给出 reconciliation |
+| 账本修复/隔离 | `doctor --repair-ledger --write` 在账本锁内先归档并 fsync 再截断，保留残行到 `<store>/.ledger-quarantine/`，不可解析字节不丢失；`.ledger-quarantine/repair-pending.json` 让被中断的修复在下次运行补写审计行；`gc` 与 `doctor` 不自动清理隔离目录 | 可解析仅缺换行的尾行只补换行不隔离；哈希链失败没有自动修复，追加会 fail-closed（`ERR_LEDGER_CHAIN`） |
 | `gc` 保护 | `gc` 只清理过期队列/版本/回放/批次/报告/usage；不删除有效记忆、技能、未关闭批次与回滚依赖版本 | `gc --write` 前同样要求无未完成事务；历史汇总保留在 `stats/daily.jsonl` |
-| 备份/恢复自身 | 默认预览；不覆盖既有备份；不写存储内部；清单 SHA-256 校验；恢复不删除额外文件；待处理事务阻断恢复；不备份锁/临时文件 | 恢复是快照回滚：`update` 会以备份内容覆盖当前同名文件，执行前必须查看预览；备份目录需在存储外自行保护 |
+| 备份/恢复自身 | 默认预览；不覆盖既有备份；不写存储内部；清单 SHA-256 校验；恢复不删除额外文件；待处理事务阻断恢复；不备份锁/临时文件 | 恢复是快照回滚：`update` 会以备份内容覆盖当前同名文件（含 `ledger.jsonl`），执行前必须查看预览；恢复不是跨文件事务；备份目录需在存储外自行保护 |
 
 ## 6. 常见问题
 

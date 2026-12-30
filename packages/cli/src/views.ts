@@ -9,13 +9,17 @@
  */
 
 import path from 'node:path'
+import os from 'node:os'
 import { INDEX_MARKER, INDEX_SKILL, descriptionOf, indexDescription, tierOf } from './export.js'
 import { checkConfigValues } from './risk.js'
 import { loadTeam } from './team.js'
-import { resolveConfig, resolutionOrder } from './scope.js'
-import { beginStoreTx, commitStoreTx, finishStoreTx, listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, writeSkill } from './store.js'
+import { findProjectRoot, resolveConfig, resolutionOrder } from './scope.js'
+import { beginStoreTx, commitStoreTx, finishStoreTx, layout, listProposals, listSkills, moveProposal, findSkillWrite, readSkill, restoreSkill, rollbackMemoryProposal, skillVersions, removeSkill, readQueueRows, readQueueRowEntries, readQueuePruneDates, writeSkill } from './store.js'
+import { LedgerWriteError } from './ledger.js'
 import { readJson } from './util.js'
 import { out } from './cli-core.js'
+import { evidenceRecordDigest } from './evidence-chain.js'
+import type { EvidenceSessionScope } from './evidence-chain.js'
 import type { ConfigSource, ScopeName } from './scope.js'
 import type { MemoryRecord, QueueRecord, SkillVersionEntry, StoredProposal } from './store.js'
 import type { LoadedTeam } from './team.js'
@@ -60,16 +64,44 @@ export type ObservedQueueRecord = {
   signals: string[]
   source: string
   correctionCategories: Record<string, number>
+  id?: string
+  project?: string | null
+  cwd?: string | null
+  storeScope?: string
+  observedAt?: string | null
+  queueDay?: string | null
+  recordDigest?: string | null
   [key: string]: unknown
 }
 
 export type ObservedSessionsResult = {
   observedSessions: string[]
   observedRecords: Record<string, ObservedQueueRecord>
+  /** Every retained record for an id, across stores and rows (duplicates stay visible). */
+  observedRecordIndex: Record<string, ObservedQueueRecord[]>
+  /** Per session, the store/project each contributing row came from. */
+  observedSessionScopes: Record<string, EvidenceSessionScope[]>
   observedSignals: Record<string, string[]> & Record<string, Array<string | null>>
   observedCategories: Record<string, Record<string, Record<string, number>>>
   observedSources: Record<string, Record<string, string[]>>
   observedLayerCounts: Record<string, Record<string, Record<string, number>>>
+  observedProject: string | null
+  observedProjectRoot: string | null
+  /** Queue days the ledger recorded as pruned by retention. */
+  prunedQueueDates: string[]
+}
+
+function observedProjectRootOf(cwd: string): string | null {
+  try {
+    return findProjectRoot(cwd, { home: os.homedir() }) ?? path.resolve(cwd)
+  } catch {
+    return null
+  }
+}
+
+function observedProjectLabelOf(cwd: string): string | null {
+  const root = observedProjectRootOf(cwd)
+  return root === null ? null : path.basename(root)
 }
 
 export interface RollbackResult {
@@ -328,7 +360,7 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
         removeSkill(scope, merged.target, { reason: `rollback:${id}` }, { cwd })
       }
     } else if (merged.scope === 'memory') {
-      beginStoreTx(
+      const memoryTx = beginStoreTx(
         scope,
         {
           op: 'proposal.rollback',
@@ -339,7 +371,11 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
         { cwd },
       )
       txStarted = true
-      rollbackMemoryProposal(scope, merged, { cwd })
+      rollbackMemoryProposal(scope, merged, {
+        cwd,
+        txId: memoryTx.txId,
+        eventId: `${memoryTx.txId}:memory.rollback`,
+      })
       memoryChanged = true
     }
 
@@ -378,10 +414,8 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
       if (landedRolledBack) {
         throw err
       }
-      if (txStarted) {
-        finishStoreTx(scope, { cwd })
-        txStarted = false
-      }
+      // A committed transaction whose move failed keeps its journal so recovery
+      // can finish the settlement; only a move that never landed is cleaned up.
       if (merged.scope === 'skill' && stillMerged && mergedBody !== null) {
         try {
           writeSkill(scope, merged.target, mergedBody, { reason: `rollback:${id}:undo` }, { cwd })
@@ -396,6 +430,10 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
         }
       }
       if (stillMerged) throw err
+      if (txStarted) {
+        finishStoreTx(scope, { cwd })
+        txStarted = false
+      }
       return { ok: true, id, beforeHash: beforeHash ?? null, afterHash: afterHash ?? null }
     }
     if (!moved) throw new Error('proposal not found in merged')
@@ -403,7 +441,19 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
   } catch (err) {
     if (txStarted) {
       const landedRolledBack = listProposals(scope, 'rolled_back', { cwd }).some((proposal) => proposal.id === id)
-      if (!landedRolledBack) {
+      // The memory rollback writes the merged proposal's `memoryRollback`
+      // digest before memory.jsonl: its presence means memory was changed even
+      // when the ledger append then failed. Keep the prepared journal so
+      // recovery can append memory:rollback and a retry can finish the move.
+      const memoryApplied = merged.scope === 'memory' && memoryRollbackApplied(scope, id, cwd)
+      if (memoryApplied) memoryChanged = true
+      // Keep the journal only when the ledger could not record the change. A
+      // non-ledger move failure (e.g. a blocked destination) is retried from
+      // the `memoryRollback` digest / merged body; recovery of the committed
+      // journal would otherwise settle the move before the retry can check
+      // whether memory changed since merge.
+      const keepJournal = !landedRolledBack && err instanceof LedgerWriteError
+      if (!landedRolledBack && !keepJournal) {
         try {
           finishStoreTx(scope, { cwd })
         } catch {
@@ -412,6 +462,16 @@ export function rollbackMergedProposal(scope: string, id: string, cwd: string, r
       }
     }
     return { ok: false, memoryChanged, error: `cannot roll back ${id}: ${(err as Error).message}` }
+  }
+}
+
+function memoryRollbackApplied(scope: string, id: string, cwd: string): boolean {
+  const file = path.join(layout(scope, { cwd }).merged, `${id}.json`)
+  try {
+    const merged = readJson<{ memoryRollback?: { after?: unknown } } | null>(file)
+    return Boolean(merged?.memoryRollback?.after)
+  } catch {
+    return false
   }
 }
 
@@ -449,13 +509,18 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
   // id -> exact observation, for Evidence v2. Older rows without an id remain
   // valid session-level evidence but cannot be cited by observationId.
   const records = new Map<string, ObservedQueueRecord>()
+  // Every retained record for an id. A duplicate id is not last-writer-wins: the
+  // gate resolves it as ambiguous and asks for a human, so one store's row can
+  // never silently overwrite another's.
+  const recordIndex = new Map<string, ObservedQueueRecord[]>()
+  const sessionScopes: Record<string, EvidenceSessionScope[]> = {}
   // Both scopes: a hook records into whichever store it was wired for, so a
   // user-scope proposal routinely cites sessions the project queue saw. Read the
   // raw files rather than `readQueueSince(…, 0)`, because a session observed in
   // a row with an unreadable timestamp is still an observation.
   for (const current of new Set([scope, 'project', 'user'])) {
     try {
-      for (const record of readQueueRows(current, { cwd })) {
+      for (const { day, record } of readQueueRowEntries(current, { cwd })) {
         if (typeof record?.session !== 'string' || record.session === '') continue
         // Records written before the field cannot be classified; `unknown` is
         // not `agent`, so they neither vouch nor accuse.
@@ -489,13 +554,34 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
           bySignal.set(signal.type, entry)
         }
         seen.set(record.session, bySignal)
-        if (typeof record.id === 'string' && record.id !== '') {
-          records.set(record.id, {
+        const project = typeof record.project === 'string' && record.project !== '' ? record.project : null
+        const recordCwd = typeof record.cwd === 'string' && record.cwd !== '' ? record.cwd : null
+        const observedAt = typeof record.ts === 'string' ? record.ts : null
+        const recordId = typeof record.id === 'string' && record.id !== '' ? record.id : null
+        const scopeList = sessionScopes[record.session] ?? []
+        scopeList.push({ storeScope: current, project, cwd: recordCwd, queueDay: day, id: recordId })
+        sessionScopes[record.session] = scopeList
+        if (recordId !== null) {
+          const entry: ObservedQueueRecord = {
+            id: recordId,
             session: record.session,
             signals: recordSignals,
             source,
             correctionCategories: recordCategories,
-          })
+            project,
+            cwd: recordCwd,
+            storeScope: current,
+            observedAt,
+            queueDay: day,
+            recordDigest: evidenceRecordDigest(record),
+          }
+          const key = `${current}:${recordId}`
+          // Keep the first row for a namespaced key; the index below carries
+          // every row so duplicate ids remain visible as ambiguous.
+          if (!records.has(key)) records.set(key, entry)
+          const list = recordIndex.get(recordId) ?? []
+          list.push(entry)
+          recordIndex.set(recordId, list)
         }
       }
     } catch {
@@ -509,9 +595,12 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
   const sessions: string[] = [...seen.keys()]
   return {
     observedSessions: sessions,
-    // Per observation id, the exact record a proposal may cite. An empty map
-    // means the retained queue has no id-bearing observations to verify against.
+    // Per observation id, the exact record a proposal may cite, namespaced by the
+    // store it came from. An empty map means the retained queue has no id-bearing
+    // observations to verify against.
     observedRecords: Object.fromEntries(records),
+    observedRecordIndex: Object.fromEntries(recordIndex),
+    observedSessionScopes: sessionScopes,
     // Per session, which signals it actually produced.
     observedSignals: Object.fromEntries(
       sessions.map((session) => [session, [...(seen.get(session) ?? new Map()).keys()]]),
@@ -549,6 +638,17 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
         ),
       ]),
     ),
+    observedProject: observedProjectLabelOf(cwd),
+    observedProjectRoot: observedProjectRootOf(cwd),
+    // A proposal in one store can cite an observation retained by the other
+    // store's queue; GC records `gc:queue-pruned` in the ledger of the store it
+    // pruned, so read both ledgers to attribute the loss to retention.
+    prunedQueueDates: [
+      ...new Set([
+        ...readQueuePruneDates(scope, { cwd }),
+        ...readQueuePruneDates(scope === 'user' ? 'project' : 'user', { cwd }),
+      ]),
+    ],
   }
 }
 

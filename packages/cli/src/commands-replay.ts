@@ -9,8 +9,12 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { ReplayError, replayVerificationOf, resolveEffectiveReplayPolicy, resolveReplayPath, runReplay, validateReplayTask } from './replay.js'
+import { replayRunDigest, replayTaskDigest, replayTaskHash } from './replay-contract.js'
+import { recomputeReplayVerdict } from './replay-stats.js'
+import { verificationBoundary } from './verification-contract.js'
+import { findProjectRoot } from './scope.js'
 import { ValidationError } from './validate.js'
-import { readSkill, readReplayRun, readReplayTask, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.js'
+import { readSkill, readReplayRun, readReplayTask, readReplayTaskStatus, readReplayLedgerRuns, listReplayRuns, listReplayTasks, writeReplayRun, replayLedger } from './store.js'
 import { nowIso, readJson } from './util.js'
 import { KERNEL_ROOT, die, out, resolveContext } from './cli-core.js'
 import { replayRunHistory } from './proposal.js'
@@ -25,6 +29,7 @@ interface ReplayExampleTask {
   runs?: number
   baseline?: { cmd?: string }
   candidate?: { cmd?: string }
+  contract?: { assertions?: unknown[] }
 }
 
 /** One measured side of a completed run; `runReplay` always records both. */
@@ -46,6 +51,15 @@ interface RecordedReplayRun {
   warnings?: unknown[]
   baseline: RecordedReplaySide
   candidate: RecordedReplaySide
+  evaluator?: {
+    ok?: boolean
+    reason?: string | null
+    legacy?: boolean
+    assertionCount?: number
+    receipts?: { valid?: number; expected?: number }
+  }
+  test?: { kind?: string; pValue?: number | null; alpha?: number; significant?: boolean }
+  stateContaminated?: boolean
 }
 
 /**
@@ -58,6 +72,115 @@ interface RecordedReplayRun {
 function countHeading(label: string, count: number, broken: StoreError[] | undefined, kind: string | null) {
   const hidden = (broken ?? []).filter((err) => !kind || String(err.file ?? '').includes(kind)).length
   return hidden > 0 ? `${label} (${count}, ${hidden} unreadable)` : `${label} (${count})`
+}
+
+/**
+ * The same integrity/ledger/verdict projection the proposal gate uses
+ * (`hydrateReplay`), for `replay show`/`replay list` display. A run that was
+ * edited after the ledger row, is legacy (no runDigest), belongs to another
+ * project, has a changed task card, or has an inconsistent verdict is never
+ * displayed as L2.
+ */
+function projectReplayRun(
+  scope: string,
+  run: ReplayRun,
+  { cwd, ledgerRows }: { cwd: string; ledgerRows: Record<string, unknown>[] },
+) {
+  const base = replayVerificationOf(run)
+  const recordedDigest = typeof run.runDigest === 'string' ? run.runDigest : null
+  let integrity: 'verified' | 'legacy' | 'bad' = recordedDigest ? 'verified' : 'legacy'
+  let integrityReason: string | null = null
+  let ledgerFound = false
+  if (recordedDigest) {
+    const computed = replayRunDigest(run)
+    if (computed !== recordedDigest) {
+      integrity = 'bad'
+      integrityReason = 'run-digest-mismatch'
+    } else {
+      const row = ledgerRows.find((entry) => entry?.id === run.id)
+      ledgerFound = Boolean(row)
+      if (!row) {
+        integrity = 'bad'
+        integrityReason = 'ledger-run-missing'
+      } else {
+        const mismatch = (() => {
+          if (row.runDigest !== recordedDigest) return 'ledger-run-digest-mismatch'
+          if (row.task !== run.task) return 'ledger-task-mismatch'
+          if (row.verdict !== run.verdict) return 'ledger-verdict-mismatch'
+          if (typeof row.runs === 'number' && row.runs !== run.runs) return 'ledger-runs-mismatch'
+          if (row.taskHash !== run.taskHash) return 'ledger-task-hash-mismatch'
+          if ((row.candidateHash ?? null) !== (run.candidateHash ?? null)) return 'ledger-candidate-hash-mismatch'
+          if ((row.targetHash ?? null) !== (run.targetHash ?? null)) return 'ledger-target-hash-mismatch'
+          if (typeof row.policyHash === 'string' && typeof run.evidence?.policyHash === 'string' &&
+              row.policyHash !== run.evidence.policyHash) return 'ledger-policy-hash-mismatch'
+          return null
+        })()
+        if (mismatch) {
+          integrity = 'bad'
+          integrityReason = mismatch
+        }
+      }
+    }
+  }
+  const recompute = recomputeReplayVerdict(run)
+  const verdictInconsistent = recompute.ok && recompute.mismatches.length > 0
+  let taskChanged: boolean | null = null
+  if (typeof run.taskHash === 'string') {
+    const status = readReplayTaskStatus(scope, run.task, { cwd })
+    if (status.status === 'ok' && status.task) {
+      try {
+        const normalized = validateReplayTask(status.task, run.task)
+        taskChanged = typeof run.taskDigest === 'string'
+          ? replayTaskDigest(normalized) !== run.taskDigest
+          : replayTaskHash(normalized) !== run.taskHash
+      } catch {
+        taskChanged = true
+      }
+    } else {
+      taskChanged = true
+    }
+  }
+  let foreign = false
+  if (scope === 'project' && typeof run.cwd === 'string' && run.cwd) {
+    const projectRoot = findProjectRoot(cwd) ?? path.resolve(cwd)
+    const rel = path.relative(projectRoot, run.cwd)
+    foreign = path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)
+  }
+  const legacy = integrity === 'legacy'
+  const reasons = [
+    legacy ? 'legacy-run' : null,
+    integrity === 'bad' ? (integrityReason ?? 'integrity-bad') : null,
+    verdictInconsistent ? 'verdict-inconsistent' : null,
+    foreign ? 'foreign-run' : null,
+    taskChanged === true ? 'task-changed' : null,
+  ].filter((item): item is string => Boolean(item))
+  let verification = base
+  if (reasons.length > 0) {
+    verification = {
+      ...base,
+      level: base.level === 'L2' ? 'unverified' : base.level,
+      status: base.status === 'behavioral' ? 'unverified' : base.status,
+      ...(base.level === 'L2' || base.status === 'behavioral'
+        ? {
+            label: `unverified replay run (${reasons.join(', ')})`,
+            boundary: verificationBoundary('unverified'),
+          }
+        : {}),
+    }
+  }
+  return {
+    ...run,
+    runDigest: recordedDigest,
+    verification,
+    integrity,
+    integrityReason,
+    legacy,
+    verdictInconsistent,
+    foreign,
+    taskChanged,
+    runMissing: false,
+    ledgerFound,
+  }
 }
 
 export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
@@ -84,9 +207,13 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
         ...examples.flatMap((entry) => [
           `  ${entry.file}  target=${entry.task?.target ?? '?'}  score=${entry.task?.score?.type ?? '?'}  runs=${entry.task?.runs ?? 3}`,
           `    ${entry.task?.baseline?.cmd ?? '?'}  ->  ${entry.task?.candidate?.cmd ?? '?'}`,
+          `    assertions=${Array.isArray(entry.task?.contract?.assertions) ? entry.task.contract.assertions.length : 0}`,
         ]),
         '',
         '  a run executes these commands; read the card before running it.',
+        '  L2 requires an Evaluator Contract: contract.assertions plus a receipt',
+        '  (schema nebis-evaluator-receipt/v1) bound to the run evaluator/input digests.',
+        '  a non-stdin 0/3 -> 3/3 exit card needs a valid receipt; artifact-stdin remains the recommended shape.',
         '  an improved recorded run is L2 behavioral evidence on its task card, not L3 effect proof;',
         '  a tie or regressed run stays unverified.',
       ].join('\n'),
@@ -102,9 +229,11 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
     const onError = (err: StoreError) => broken.push(err)
     const tasks = listReplayTasks(scope, { cwd, onError })
     const runs = listReplayRuns(scope, { cwd, onError })
-    // P1-05: the verification overlay is derived at output time and never
-    // written back to the stored run file.
-    const runsWithVerification = runs.map((run) => ({ ...run, verification: replayVerificationOf(run) }))
+    const ledgerRows = readReplayLedgerRuns(scope, { cwd, onError })
+    // P1-05/SPEC-28: the verification overlay is derived at output time from
+    // the same integrity/ledger/verdict projection as the proposal gate and
+    // never written back to the stored run file.
+    const runsWithVerification = runs.map((run) => projectReplayRun(scope, run, { cwd, ledgerRows }))
     // `replay/runs/` is pruned and the ledger is not, so a run that has aged out
     // still happened, still belongs to one measurement, and is still what "how
     // many attempts did this take" has to count. `ledger` is that history;
@@ -125,8 +254,16 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
         '',
         countHeading(`replay runs`, runs.length, broken, 'runs'),
         ...runsWithVerification.map(
-          (run) =>
-            `  ${run.id}  ${run.task}  ${run.verdict}  ${run.verification.level}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`,
+          (run) => {
+            const marks = [
+              run.legacy ? 'legacy' : null,
+              run.integrity === 'bad' ? `integrity=${run.integrityReason ?? 'bad'}` : null,
+              run.verdictInconsistent ? 'verdict-inconsistent' : null,
+              run.foreign ? 'foreign' : null,
+              run.taskChanged === true ? 'task-changed' : null,
+            ].filter(Boolean)
+            return `  ${run.id}  ${run.task}  ${run.verdict}  ${run.verification.level}${marks.length ? `  [${marks.join(' ')}]` : ''}  sigma=${Number(run.sigma ?? 0).toFixed(4)}  delta=${Number(run.delta ?? 0).toFixed(4)}`
+          },
         ),
         // Only when the two disagree: a line that always says "the ledger has the
         // same runs" is a line nobody reads on the day it matters.
@@ -160,7 +297,8 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
       throw err
     }
     if (!run) die(`no replay run ${id}`, 2)
-    const shown = { ...run, verification: replayVerificationOf(run) }
+    const ledgerRows = readReplayLedgerRuns(scope, { cwd })
+    const shown = projectReplayRun(scope, run, { cwd, ledgerRows })
     out(shown, flags.json, JSON.stringify(shown, null, 2))
     return
   }
@@ -291,9 +429,21 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
     // script that reads the payload should not pay for the whole run directory.
     const history = flags.json ? null : replayRunHistory(scope, record.id, { cwd })
     const shown = { ...record, verification: replayVerificationOf(record) }
+    const evaluatorLine = record.evaluator
+      ? `evaluator: ${record.evaluator.ok ? 'ok' : `rejected(${record.evaluator.reason ?? 'unknown'})`}` +
+        `${record.evaluator.legacy ? ' legacy' : ''}` +
+        ` assertions=${record.evaluator.assertionCount ?? 0} receipts=${record.evaluator.receipts?.valid ?? 0}/${record.evaluator.receipts?.expected ?? 0}`
+      : 'evaluator: missing'
+    const testLine = record.test
+      ? `statistics: ${record.test.kind} p=${record.test.pValue === null || record.test.pValue === undefined ? 'n/a' : Number(record.test.pValue).toFixed(4)}` +
+        ` alpha=${record.test.alpha} significant=${record.test.significant}` +
+        `${record.stateContaminated ? ' state=contaminated' : ''}`
+      : 'statistics: legacy'
     const text = [
       `${record.id}  ${record.task}  ${record.verdict}  sigma=${Number(record.sigma).toFixed(4)}  delta=${Number(record.delta).toFixed(4)}`,
       `verification: ${shown.verification.label}`,
+      evaluatorLine,
+      testLine,
       ...(history && history.total > 1
         ? [
             `selection: attempt ${history.attempt} of ${history.total} for this card and body — a repeated run is escalated (run-selected)`,

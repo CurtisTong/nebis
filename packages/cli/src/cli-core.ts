@@ -14,6 +14,7 @@ import { fileURLToPath } from 'node:url'
 
 import { oneLine, readJson } from './util.js'
 import { chineseError, chineseText } from './locale.js'
+import { LedgerWriteError } from './ledger.js'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, scopeRoot, type ResolvedConfig } from './scope.js'
 import { applyTeamPolicy, resolveTeamMode } from './team.js'
 import type { CliFlags } from './types.js'
@@ -67,6 +68,10 @@ export function setJsonRequested(value: unknown, locale: unknown) {
 export function errorCodeFor(message: unknown, code: number = 1): string {
   const text = String(message ?? '')
   if (/incomplete ledger\.jsonl final line|ledger\.jsonl final line/i.test(text)) return 'ERR_LEDGER_TORN'
+  if (/corrupt JSONL in .*ledger\.jsonl/i.test(text)) return 'ERR_LEDGER_CORRUPT'
+  if (/ledger hash chain does not verify/i.test(text)) return 'ERR_LEDGER_CHAIN'
+  if (/ledger append lock/i.test(text)) return 'ERR_LEDGER_LOCK'
+  if (/ledger write failed|ledger\.jsonl is not writable/i.test(text)) return 'ERR_LEDGER_IO'
   if (/incomplete memory\.jsonl final line/i.test(text)) return 'ERR_MEMORY_TORN'
   if (/unfinished [a-z_]* ?store transaction|unfinished [a-z_]+ transaction|pending store transaction/i.test(text)) {
     return 'ERR_TX_PENDING'
@@ -172,13 +177,17 @@ export function warn(message: unknown) {
  */
 export function reportCrash(err: unknown) {
   const details = asErrorDetails(err)
+  // A ledger write failure is a refusal of the write (exit 3), not an
+  // unexpected crash: the audit log could not record the change.
+  const ledgerFailure = err instanceof LedgerWriteError
+  const exitCode = ledgerFailure ? 3 : 1
   if (process.env.NEBIS_DEBUG === '1') {
     process.stderr.write(`${details?.stack ?? String(err)}\n`)
     // The stack is for a human; the contract "with --json a failure is a
     // document" holds in debug mode too, or a script that sets NEBIS_DEBUG=1
     // silently gets nothing on stdout.
-    writeJsonError(String(details?.message ?? err).replace(/^Error:\s*/, ''), 1)
-    process.exit(1)
+    writeJsonError(String(details?.message ?? err).replace(/^Error:\s*/, ''), exitCode)
+    process.exit(exitCode)
   }
   // Same reason as `die`: a path or a payload value can put a newline in here, and
   // a second unprefixed line reads as output the kernel did not produce.
@@ -189,16 +198,16 @@ export function reportCrash(err: unknown) {
     const target = details?.path ? ` (${String(details.path)})` : ''
     const explained = oneLine(`${advice}${target}`)
     writeErrorLine(explained, err)
-    writeJsonError(explained, 1)
-    process.exit(1)
+    writeJsonError(explained, exitCode)
+    process.exit(exitCode)
   }
   // Node already prefixes the code ("EACCES: permission denied ..."), so only
   // add it when the message does not carry it.
   const code = errCode && !message.startsWith(`${String(errCode)}:`) ? `${String(errCode)}: ` : ''
   writeErrorLine(`${code}${message}`)
   process.stderr.write(chinese ? 'nebis: 设置 NEBIS_DEBUG=1 查看调用栈\n' : 'nebis: set NEBIS_DEBUG=1 to see the stack trace\n')
-  writeJsonError(`${code}${message}`, 1)
-  process.exit(1)
+  writeJsonError(`${code}${message}`, exitCode)
+  process.exit(exitCode)
 }
 
 export function out(value: unknown, asJson: unknown, raw: unknown = undefined): void {

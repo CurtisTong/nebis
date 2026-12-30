@@ -1,3 +1,13 @@
+/**
+ * Knowledge staleness checks (`inactive` / `file-changed` / `dependency-*`).
+ *
+ * This module intentionally does NOT carry revocation semantics. Team-skill
+ * revocation, versioned tombstones, stale host links/copies and exported pack
+ * cleanup live in `team.ts` / `skill-trust.ts` / `export-links.ts` /
+ * `export-pack.ts` and are surfaced by `doctor` (`staleExports`) and `export`;
+ * `stale` only measures whether recalled knowledge still matches the local
+ * code/usage evidence it claims (SPEC-26 §4: confirmed not revocation residue).
+ */
 import fs from 'node:fs'
 import path from 'node:path'
 import { die, out, resolvedScope } from './cli-core.js'

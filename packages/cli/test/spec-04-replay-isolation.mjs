@@ -37,6 +37,8 @@ const passingRun = (executor) => ({
   target: 'probe',
   candidateVerified: true,
   taskChanged: false,
+  // SPEC-23: synthetic legacy run records the opt-in it was created with.
+  legacyEvaluatorAllowed: true,
   delta: 2,
   se: 0.5,
   sigma: 1,
@@ -318,7 +320,7 @@ test('SPEC-04: gate and classify re-check mount and image digest under REPLAY_RE
   const isolated = {
     type: 'docker', image: DIGEST, network: 'none', args: [], mount: 'ro',
   }
-  const cfg = { REPLAY_REQUIRE_ISOLATION: true, REPLAY_REQUIRE_IMAGE_DIGEST: true }
+  const cfg = { REPLAY_REQUIRE_ISOLATION: true, REPLAY_REQUIRE_IMAGE_DIGEST: true, REPLAY_ALLOW_LEGACY_EVALUATOR: true }
   assert.equal(passesGate(proposal, cfg, passingRun(isolated)).pass, true)
   assert.match(
     passesGate(proposal, cfg, passingRun({ ...isolated, mount: 'rw' })).reason,
@@ -329,7 +331,7 @@ test('SPEC-04: gate and classify re-check mount and image digest under REPLAY_RE
     /replay-image-digest-required\(node:22\)/,
   )
 
-  const digestOnly = { REPLAY_REQUIRE_ISOLATION: false, REPLAY_REQUIRE_IMAGE_DIGEST: true }
+  const digestOnly = { REPLAY_REQUIRE_ISOLATION: false, REPLAY_REQUIRE_IMAGE_DIGEST: true, REPLAY_ALLOW_LEGACY_EVALUATOR: true }
   const unpinned = { ...isolated, image: 'node:22' }
   assert.equal(passesGate(proposal, digestOnly, passingRun(unpinned)).pass, true)
 

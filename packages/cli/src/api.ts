@@ -14,5 +14,16 @@ export { applyTeamPolicy, loadTeam, mergeStrictTeamPolicy, resolveTeamMode } fro
 export { createHybridRecallProvider, resolveRecallProvider } from './recall-hybrid.js'
 export { computeContractHashes, verifyReplayContract } from './replay.js'
 export { buildHealth, effectivenessPenalties } from './health.js'
-export { verificationStatusOf } from './proposal-validate.js'
+export { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
+export {
+  LEDGER_CHECKPOINT_FORMAT,
+  LEDGER_CHECKPOINT_SCHEMA,
+  LedgerWriteError,
+  appendLedgerRecord,
+  createLedgerCheckpoint,
+  reconcileLedgerWithStore,
+  signLedgerCheckpoint,
+  verifyLedgerCheckpoint,
+  verifyLedgerIntegrity,
+} from './ledger.js'
 export type * from './types.js'

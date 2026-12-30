@@ -32,10 +32,12 @@ import {
 import { refusalOf } from './refusal.js'
 import {
   JSONL_TAIL_STATES,
+  LedgerWriteError,
   appendLedgerRecord,
   assertJsonlComplete,
   inspectJsonlTail,
   repairLedgerTail,
+  verifyLedgerIntegrity,
   type FileModeOption,
   type LedgerRecordInput,
 } from './ledger.js'
@@ -92,7 +94,7 @@ export interface StoreLayoutPaths {
 
 export type TxState = (typeof TX_STATES)[keyof typeof TX_STATES]
 export type TxPhase = 'prepared' | 'committed'
-export type TxOp = 'proposal.accept' | 'proposal.rollback'
+export type TxOp = 'proposal.accept' | 'proposal.rollback' | 'proposal.reject'
 
 export interface StoreTxRecord {
   txId: string
@@ -204,6 +206,7 @@ usage.jsonl
 .lock.steal
 .tx/
 .ledger-quarantine/
+.restore-quarantine/
 `
 
 /** The entries of that file, for callers that have to compare a store's list. */
@@ -219,7 +222,7 @@ export const MACHINE_LOCAL_ENTRIES = MACHINE_LOCAL_IGNORE.split('\n')
  * the missing lines keeps the file the user's: rewording it would discard the
  * rules they added.
  */
-function ensureMachineIgnore(root: string, scope: string | null = null): void {
+export function ensureMachineIgnore(root: string, scope: string | null = null): void {
   const file = path.join(root, '.gitignore')
   let current = ''
   if (exists(file)) {
@@ -255,9 +258,78 @@ export function protectStats(dir: string): void {
  */
 export function appendLedger(scope: string, record: LedgerRecordInput, opts: StoreScopeOptions = {}): string {
   const paths = layout(scope, opts)
-  assertJsonlComplete(paths.ledger)
+  try {
+    assertJsonlComplete(paths.ledger)
+  } catch (err) {
+    if (err instanceof LedgerWriteError) throw err
+    const code = errnoCode(err)
+    throw new LedgerWriteError(
+      'ERR_LEDGER_IO',
+      `ledger write failed (${code ?? 'IO'}): ${errorMessage(err)}`,
+      { cause: err },
+    )
+  }
   appendLedgerRecord(paths.ledger, record, writeMode(scope))
   return paths.ledger
+}
+
+/**
+ * Fail closed before a store artifact is mutated when the ledger could not
+ * record the change. A torn tail, a complete-but-invalid JSON line, or a
+ * damaged hash chain is an operational condition of the audit log: callers get
+ * a `LedgerWriteError` (never a `ValidationError`), so a proposal is not
+ * mistaken for an invalid body and settled as rejected.
+ */
+export function assertLedgerWritable(scope: string, opts: StoreScopeOptions = {}): void {
+  const paths = layout(scope, opts)
+  if (!exists(paths.ledger)) return
+  let report: ReturnType<typeof verifyLedgerIntegrity>
+  try {
+    assertJsonlComplete(paths.ledger)
+    report = verifyLedgerIntegrity(paths.ledger)
+  } catch (err) {
+    // A ledger we cannot even read (EACCES, EISDIR, …) is deferred to the
+    // append itself: the write path reports the IO error, keeps the prepared
+    // journal, and a retry after the store is fixed can recover. Only a
+    // diagnosable torn/corrupt/damaged ledger fails before the store changes.
+    if (err instanceof LedgerWriteError) throw err
+    return
+  }
+  if (report.ok) return
+  const torn = report.issues.find((issue) => issue.code === 'ledger-torn-tail')
+  if (torn) {
+    throw new LedgerWriteError(
+      'ERR_LEDGER_TORN',
+      `incomplete ledger.jsonl final line: ${torn.detail}. Inspect it, then run \`nebis doctor --repair-ledger --write\``,
+    )
+  }
+  const invalid = report.issues.find((issue) => issue.code === 'ledger-invalid-json')
+  if (invalid) {
+    throw new LedgerWriteError(
+      'ERR_LEDGER_CORRUPT',
+      `corrupt JSONL in ${paths.ledger} at line ${invalid.line ?? '?'}: ${invalid.detail}`,
+    )
+  }
+  throw new LedgerWriteError(
+    'ERR_LEDGER_CHAIN',
+    `ledger hash chain does not verify (${report.issues
+      .map((issue) => `${issue.code}@${issue.line ?? '?'}: ${issue.detail}`)
+      .join('; ')}); refusing to write. Keep ledger.jsonl for audit and see docs/guides/recovery.zh-CN.md#ledger-chain`,
+  )
+}
+
+/** Fsync a directory after a rename/unlink so the directory entry survives power loss. */
+export function fsyncDir(dir: string): void {
+  try {
+    const fd = fs.openSync(dir, 'r')
+    try {
+      fs.fsyncSync(fd)
+    } finally {
+      fs.closeSync(fd)
+    }
+  } catch {
+    /* Directory fsync is best-effort where the platform refuses it. */
+  }
 }
 
 /** Record a stale-lock recovery in the store ledger without ever failing the lock. */
@@ -319,7 +391,7 @@ export const TX_STATES = Object.freeze({
 } as const)
 
 const VALID_TX_PHASES = new Set<string>(['prepared', 'committed'])
-const VALID_TX_OPS = new Set<string>(['proposal.accept', 'proposal.rollback'])
+const VALID_TX_OPS = new Set<string>(['proposal.accept', 'proposal.rollback', 'proposal.reject'])
 
 export function validateStoreTx(tx: unknown): StoreTxRecord {
   if (!tx || typeof tx !== 'object' || Array.isArray(tx)) {
@@ -427,13 +499,75 @@ export function commitStoreTx(scope: string, patch: Record<string, unknown> = {}
     committedAt: nowIso(),
   })
   writeJsonAtomic(file, updated, { ...writeMode(scope), fsync: true })
+  finalizeMemoryRowsForTx(scope, updated, opts)
   return updated
+}
+
+/**
+ * Publish memory rows written in the prepared phase of `tx` once the journal
+ * commits. Rows are keyed by `txId`; recall/export only consume `merged`, so a
+ * prepared crash never exposes an uncommitted claim, and a commit that dies
+ * before this runs is repaired by `rollForward` calling this again.
+ */
+export function finalizeMemoryRowsForTx(scope: string, tx: StoreTxRecord, opts: StoreScopeOptions = {}): number {
+  if (tx?.proposalScope !== 'memory') return 0
+  const paths = layout(scope, opts)
+  if (!exists(paths.memory)) return 0
+  const rows = readJsonl<Record<string, unknown>>(paths.memory)
+  let changed = 0
+  const supersedes = new Map<string, { id: string; at: string }>()
+  const next = rows.map((row) => {
+    if (!row || typeof row !== 'object') return row
+    if (row.txId === tx.txId) {
+      if (typeof row.pendingRetireBy === 'string') {
+        changed += 1
+        const retired: Record<string, unknown> = {
+          ...row,
+          status: 'retired',
+          retiredBy: row.pendingRetireBy,
+          retirementHash: row.pendingRetirementHash,
+          retiredAt: row.pendingRetiredAt ?? nowIso(),
+        }
+        if (typeof row.pendingRetiredReason === 'string') retired.retiredReason = row.pendingRetiredReason
+        delete retired.pendingRetireBy
+        delete retired.pendingRetirementHash
+        delete retired.pendingRetiredAt
+        delete retired.pendingRetiredReason
+        return retired
+      }
+      if (row.status === 'pending') {
+        changed += 1
+        if (typeof row.supersedes === 'string') {
+          supersedes.set(row.supersedes, { id: String(row.id), at: typeof row.ts === 'string' ? row.ts : nowIso() })
+        }
+        return { ...row, status: 'merged' }
+      }
+    }
+    return row
+  })
+  if (supersedes.size > 0) {
+    for (let index = 0; index < next.length; index += 1) {
+      const row = next[index]
+      if (!row || typeof row !== 'object' || typeof row.id !== 'string') continue
+      const target = supersedes.get(row.id)
+      if (!target) continue
+      if (row.status !== 'superseded' || row.supersededBy !== target.id) {
+        changed += 1
+        next[index] = { ...row, status: 'superseded', supersededBy: target.id, supersededAt: target.at }
+      }
+    }
+  }
+  if (changed === 0) return 0
+  writeJsonl(paths.memory, next, writeMode(scope))
+  fsyncDir(path.dirname(paths.memory))
+  return changed
 }
 
 export function finishStoreTx(scope: string, opts: StoreScopeOptions = {}): { cleaned: true; existed: boolean } {
   const file = txJournalPath(scope, opts)
   try {
     fs.unlinkSync(file)
+    fsyncDir(path.dirname(file))
   } catch (error: unknown) {
     if (errnoCode(error) === 'ENOENT') return { cleaned: true, existed: false }
     throw new StoreRecoveryError(
@@ -461,7 +595,14 @@ export function quarantineStoreTx(scope: string, { reason = 'manual-recovery', .
   const archivedFile = path.join(quarantineDir, `tx-${stamp}.json`)
   const diagnosticFile = path.join(quarantineDir, `tx-${stamp}.diag.json`)
   const rawBytes = fs.readFileSync(info.file)
-  fs.writeFileSync(archivedFile, rawBytes)
+  const archivedFd = fs.openSync(archivedFile, 'w')
+  try {
+    fs.writeSync(archivedFd, rawBytes)
+    fs.fsyncSync(archivedFd)
+  } finally {
+    fs.closeSync(archivedFd)
+  }
+  fsyncDir(quarantineDir)
   const diag = {
     quarantinedAt: nowIso(),
     scope,
@@ -514,12 +655,26 @@ export function recoverStoreTx(
   if (tx.phase === 'committed') {
     if (typeof handlers.rollForward === 'function') handlers.rollForward(tx)
     finishStoreTx(scope, { cwd, home })
-    return { recovered: true, action: 'rolled_forward', txId: tx.txId ?? null }
+    return {
+      recovered: true,
+      action: 'rolled_forward',
+      txId: tx.txId ?? null,
+      op: tx.op ?? null,
+      proposalId: tx.proposalId ?? null,
+      proposalScope: tx.proposalScope ?? null,
+    }
   }
   if (tx.phase === 'prepared') {
     if (typeof handlers.rollback === 'function') handlers.rollback(tx)
     finishStoreTx(scope, { cwd, home })
-    return { recovered: true, action: 'rolled_back', txId: tx.txId ?? null }
+    return {
+      recovered: true,
+      action: 'rolled_back',
+      txId: tx.txId ?? null,
+      op: tx.op ?? null,
+      proposalId: tx.proposalId ?? null,
+      proposalScope: tx.proposalScope ?? null,
+    }
   }
   throw new StoreRecoveryError(`transaction journal has unknown phase: ${JSON.stringify(tx.phase)}`, {
     txState: TX_STATES.UNKNOWN,

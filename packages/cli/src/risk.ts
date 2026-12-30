@@ -12,10 +12,12 @@ import { oneLine } from './text.js'
 import { evaluateConfidence } from './lifecycle.js'
 import { evaluateEvidenceIndependence } from './evidence-trust.js'
 import { hasValidBeforeAfter } from './validate.js'
-import { observedSessionMembership } from './observed.js'
-import { DEFAULTS, resolveSkillVerification, validateBudget } from './risk-config.js'
+import { resolveEvidenceEntry } from './evidence-chain.js'
+import type { EvidenceEntryLike, EvidenceUsageLike } from './evidence-chain.js'
+import { DEFAULTS, resolveSkillVerification, teamRequiresReplay, validateBudget } from './risk-config.js'
 import { digestPinned, isolatedExecutor } from './risk-executor.js'
 import { RISK_TABLE, RiskError, ambiguousApprovalClaim, normalizeRiskText, secondControlLayer, touchesProtected } from './risk-gates.js'
+import { evaluatorSummaryOf } from './replay-contract.js'
 import { formatSecretFindings, scanProposalSecrets } from './secrets.js'
 import type {
   ObservedQueueRecord,
@@ -171,9 +173,14 @@ export function classify(
   if (proposal.scope === 'skill') {
     const resolved = resolveSkillVerification(proposal, cfg)
     const allowBeforeAfter = resolved.required === 'before-after' && proposal.verification === 'before-after' && !proposal.replay
-    if (allowBeforeAfter) {
+    if (proposal.replay?.runMissing === true) {
+      // The proposal cites a run that is no longer readable. That is not the
+      // same as "no run was cited": a before-after fallback would silently
+      // downgrade the proof and let the change through without `--force`.
+      escalate.push('replay-run-missing')
+    } else if (allowBeforeAfter) {
       if (!hasValidBeforeAfter(proposal)) escalate.push('before-after-missing')
-    } else if (!proposal.replay && resolved.required === 'replay' && resolved.ruleIndex !== null) {
+    } else if (!proposal.replay && resolved.required === 'replay' && (resolved.ruleIndex !== null || teamRequiresReplay(cfg))) {
       escalate.push('replay-required-by-policy')
     } else {
       const verdict = proposal.replay?.verdict
@@ -186,6 +193,9 @@ export function classify(
     // run too old to carry the hash cannot be checked, which is its own reason
     // for a human to look.
     if (proposal.replay) {
+      if (proposal.replay.runMissing === true) {
+        // Already named above; none of the run-derived checks have data to read.
+      } else {
       if (proposal.replay.stale === true) escalate.push('replay-stale')
       else if (proposal.replay.verifiable === false) escalate.push('replay-unverified')
       // The run also has to name the body it tested. A number about an unnamed
@@ -196,8 +206,85 @@ export function classify(
       // The card is the command. A run pins it by hash; if the card was edited
       // afterwards, the numbers belong to a task that no longer exists.
       if (proposal.replay.taskChanged === true) escalate.push('replay-task-changed')
+      if (proposal.replay.taskStatus === 'missing') escalate.push('replay-task-missing')
+      if (proposal.replay.taskStatus === 'unreadable') escalate.push('replay-task-unreadable')
+      if (proposal.replay.taskStatus === 'invalid') escalate.push('replay-task-invalid')
       if (proposal.replay.contractChanged === true) {
         escalate.push(proposal.replay.contractReason ?? 'replay-contract-changed')
+      }
+      // A baseline that never scored is not a measurement of the change; keep
+      // that refusal visible even when the run file also fails integrity (the
+      // old run may have been edited while migrating it).
+      if (
+        (proposal.replay.integrity === 'bad' || proposal.replay.legacy === true) &&
+        proposal.replay.input !== 'artifact-stdin' &&
+        (proposal.replay.baselineUnscored === true ||
+          (proposal.replay.score === 'exit' && proposal.replay.passes?.baseline === 0))
+      ) {
+        escalate.push(
+          proposal.replay.score === 'exit'
+            ? `replay-baseline-unmeasured(${Number(proposal.replay.passes?.baseline ?? 0)}/${Number(proposal.replay.runs ?? 0)} passes)`
+            : 'replay-baseline-unmeasured(no non-zero score)',
+        )
+      }
+      if (proposal.replay.integrity === 'bad') {
+        escalate.push(`replay-run-integrity-failed(${String(proposal.replay.integrityReason ?? 'unknown')})`)
+      }
+      if (proposal.replay.verdictInconsistent === true) escalate.push('replay-verdict-inconsistent')
+      if (proposal.replay.legacy === true) escalate.push('replay-run-legacy')
+      if (proposal.replay.runStale === true) escalate.push(`replay-run-stale(${String(proposal.replay.runAgeDays ?? '?')}d)`)
+      if (proposal.replay.foreign === true) escalate.push('replay-run-foreign')
+      if (proposal.replay.inputChanged === true) escalate.push('replay-input-changed-during-run')
+      if (Array.isArray(proposal.replay.cardMismatch) && proposal.replay.cardMismatch.length > 0) {
+        escalate.push(`replay-card-mismatch(${proposal.replay.cardMismatch.join(', ')})`)
+      }
+      // SPEC-23: an Evaluator Contract + receipt is what separates a measurement
+      // from two commands whose exit codes differ. Legacy cards stay visible
+      // (high risk) unless the operator explicitly allowed legacy evaluators.
+      const evaluator = evaluatorSummaryOf(proposal.replay)
+      // Only the run's recorded opt-in counts; a later config change cannot
+      // relax an already-recorded decision (`--force` records `overrode`).
+      const legacyAllowed = evaluator.legacyAllowed === true
+      const legacyMode = evaluator.legacy && legacyAllowed
+      if (!evaluator.ok && !legacyMode) {
+        escalate.push(evaluator.reason ?? 'replay-evaluator-contract-missing')
+      }
+      if (proposal.replay.stateContaminated === true) {
+        escalate.push('replay-state-contaminated')
+      }
+      if (!legacyMode && proposal.replay.test && typeof proposal.replay.test === 'object' && proposal.replay.test.significant === false) {
+        const pValue = proposal.replay.test.pValue
+        const alpha = typeof proposal.replay.test.alpha === 'number' ? proposal.replay.test.alpha : 0.05
+        escalate.push(
+          `replay-not-significant(${typeof pValue === 'number' ? `p=${pValue.toFixed(4)}, alpha=${alpha}` : 'not-significant'})`,
+        )
+      }
+      if (typeof proposal.replay.minEffect === 'number' && proposal.replay.minEffect > 0) {
+        const delta = Number(proposal.replay.delta ?? 0)
+        if (!(delta >= proposal.replay.minEffect)) {
+          escalate.push(`below-min-effect(delta=${delta.toFixed(4)}, min=${proposal.replay.minEffect})`)
+        }
+      }
+      // Legacy mode keeps the old 2-SE rule; classify must name that refusal
+      // too, using the multiplier the run recorded (older runs fall back to cfg).
+      if (legacyMode && typeof proposal.replay.score === 'string') {
+        const score = proposal.replay.score
+        const binary =
+          score === 'exit' ||
+          (score === 'semantic' && (proposal.replay.scoreSpec?.mode ?? 'binary') === 'binary')
+        if (!binary) {
+          const se = Number(proposal.replay.se)
+          const spread = Number.isFinite(se) && se > 0 ? se : Number(proposal.replay.sigma ?? 0)
+          const delta = Number(proposal.replay.delta ?? 0)
+          const multiplier =
+            Number.isFinite(Number(proposal.replay.sigmaMultiplier)) && Number(proposal.replay.sigmaMultiplier) > 0
+              ? Number(proposal.replay.sigmaMultiplier)
+              : Number(cfg.SIGMA_MULTIPLIER ?? 2)
+          if (!(spread > 0)) escalate.push('replay-noise-floor-not-measured(sigma=0)')
+          else if (!(delta > multiplier * spread)) {
+            escalate.push(`below-noise-floor(delta=${delta.toFixed(4)}, ${multiplier}se=${(multiplier * spread).toFixed(4)})`)
+          }
+        }
       }
       // Same rule one level up: a policy configured in the store must be visible
       // in `proposal list`, not only at accept.
@@ -219,6 +306,9 @@ export function classify(
         if (Number(selection.unreadable) > 0) {
           escalate.push(`run-history-unreadable(${Number(selection.unreadable)})`)
         }
+        if (Number(selection.unplaced) > 0) {
+          escalate.push(`run-history-unplaced(${Number(selection.unplaced)})`)
+        }
         if (Number(selection.attempt) > 1) {
           escalate.push(`run-selected(${Number(selection.attempt)}/${Number(selection.total)})`)
         }
@@ -232,6 +322,7 @@ export function classify(
           escalate.push(`card-copy(${copies.slice(0, 3).map((card) => oneLine(card)).join(', ')})`)
         }
       }
+      }
     }
   }
   // A target that keeps coming back after being rejected is a loop, not an
@@ -244,145 +335,108 @@ export function classify(
   // in the queue, so it can ask whether the session a proposal cites was ever
   // seen — a claim resting on a session that does not exist is not "strong
   // evidence", it is invented evidence.
-  if (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) {
-    const observed = observedSessionMembership(usage)
-    const evidence = Array.isArray(proposal.evidence) ? proposal.evidence : []
-    const withRecord = (entry: RiskEvidenceEntry): entry is RiskEvidenceEntry & { observationId: string } =>
-      typeof entry?.observationId === 'string' && entry.observationId !== ''
-    const recordEntries = evidence.filter(withRecord)
-    const legacyEvidence = evidence.filter((entry) => !withRecord(entry))
-    const unseen = legacyEvidence
-      .map((entry) => entry?.session)
-      .filter((session): session is string => typeof session === 'string' && session !== '' && !observed.has(session))
-    if (unseen.length > 0) {
-      // These labels are printed in `proposal list` brackets, and the session ids
-      // come from the proposal: a newline in one forged a line in the gate's index.
-      escalate.push(`evidence-not-observed(${[...new Set(unseen)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
-    }
-    // A session exists but did not produce this signal: citing S2 for a turn
-    // that only ever produced S1 is the same overclaim one level down.
-    // A session that was observed with no signals has an empty array here.
-    // Treating that as "no data" skipped this check for exactly the quiet
-    // turns an invented S1/S2 most often cites. Only an older usage object
-    // without the `observedSignals` projection is unknown; an empty list is
-    // an answer: this session produced no such signal.
-    const signals = usage.observedSignals
-    const mismatched: string[] = []
-    for (const entry of legacyEvidence) {
-      const session = entry?.session
-      if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
-      if (!signals || typeof signals !== 'object' || Array.isArray(signals)) continue
-      const seen = signals[session]
-      if (!Array.isArray(seen)) continue
-      if (!seen.includes(entry?.signal)) mismatched.push(`${session}:${entry?.signal}`)
-    }
-    if (mismatched.length > 0) {
-      escalate.push(
-        `evidence-signal-unobserved(${[...new Set(mismatched)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
-      )
-    }
-    // The session produced the signal, but only because something asserted it.
-    // S1 is meant to be mechanical and S2 a user's words; an agent calling
-    // `record --source agent` is the model grading its own work, which S0
-    // already forbids in spirit. A claim resting only on those needs a human,
-    // the same way an unobserved session does. Records written before `source`
-    // existed are `unknown` and pass this check: they neither vouch nor accuse.
-    const sources = usage.observedSources ?? {}
-    const assertedOnly: string[] = []
-    for (const entry of legacyEvidence) {
-      const session = entry?.session
-      if (typeof session !== 'string' || session === '' || !observed.has(session)) continue
-      const produced = signals?.[session]
-      if (!Array.isArray(produced) || !produced.includes(entry?.signal)) continue
-      const layers = entry.signal ? sources[session]?.[entry.signal] : undefined
-      if (Array.isArray(layers) && layers.length > 0 && layers.every((layer) => layer === 'agent')) {
-        assertedOnly.push(`${session}:${entry.signal}`)
+  const evidenceUsage = usage as EvidenceUsageLike
+  const retainedEvidence =
+    (Array.isArray(usage.observedSessions) && usage.observedSessions.length > 0) ||
+    (evidenceUsage.observedRecordIndex !== undefined && Object.keys(evidenceUsage.observedRecordIndex).length > 0) ||
+    (evidenceUsage.observedRecords !== undefined && Object.keys(evidenceUsage.observedRecords).length > 0)
+  if (retainedEvidence) {
+    const evidence = (Array.isArray(proposal.evidence) ? proposal.evidence : []) as EvidenceEntryLike[]
+    const cwd = typeof opts.cwd === 'string' ? opts.cwd : undefined
+    // `storeScope` is the store the proposal lives in (`project`/`user`); the
+    // proposal's own `scope` is the kind of change (`skill`/`memory`). Passing
+    // the latter here made every project-store row look foreign.
+    // The caller's actual store scope wins over the proposal's own field (which
+    // a hand-written `propose --file` payload can set); both gate and preview
+    // use this same precedence.
+    const storeScope =
+      typeof opts.storeScope === 'string'
+        ? opts.storeScope
+        : typeof proposal.storeScope === 'string'
+          ? proposal.storeScope
+          : null
+    const list = (items: readonly string[]): string => [...new Set(items)].slice(0, 3).map((item) => oneLine(item)).join(', ')
+    const missing: string[] = []
+    const ambiguous: string[] = []
+    const projectMismatch: string[] = []
+    const sessionMismatch: string[] = []
+    const signalMismatch: string[] = []
+    const sourceMismatch: string[] = []
+    const legacyUnseen: string[] = []
+    const legacySignalUnobserved: string[] = []
+    const legacyProjectMismatch: string[] = []
+    const legacySourceMismatch: string[] = []
+    const recordAsserted: string[] = []
+    const recordWeak: string[] = []
+    const legacyAsserted: string[] = []
+    const legacyWeak: string[] = []
+    for (const entry of evidence) {
+      const hasId = typeof entry?.observationId === 'string' && entry.observationId !== ''
+      // One resolver for the gate, the preview and the auto-merge path. It
+      // namespaces ids by store, rejects duplicate ids as ambiguous and binds
+      // user-store rows to the project they were recorded in.
+      const resolution = resolveEvidenceEntry(entry, evidenceUsage, {
+        proposalScope: storeScope,
+        cwd,
+      })
+      if (!resolution.resolved) {
+        if (resolution.ambiguous) ambiguous.push(resolution.observationId ?? 'unknown')
+        else if (resolution.reason === 'project-mismatch') {
+          if (hasId) projectMismatch.push(resolution.observationId ?? 'unknown')
+          else legacyProjectMismatch.push(resolution.session ?? 'unknown')
+        } else if (resolution.reason === 'session-mismatch') sessionMismatch.push(resolution.observationId ?? 'unknown')
+        else if (resolution.reason === 'signal-mismatch') signalMismatch.push(`${resolution.observationId}:${resolution.signal}`)
+        else if (resolution.reason === 'source-mismatch') {
+          if (hasId) sourceMismatch.push(resolution.observationId ?? 'unknown')
+          else legacySourceMismatch.push(`${resolution.session}:${resolution.signal}`)
+        } else if (resolution.reason === 'not-observed') legacyUnseen.push(resolution.session ?? 'unknown')
+        else if (resolution.reason === 'signal-unobserved') legacySignalUnobserved.push(`${resolution.session}:${resolution.signal}`)
+        else if (hasId) missing.push(resolution.observationId ?? 'unknown')
+        else legacyUnseen.push(resolution.session ?? 'unknown')
+        continue
       }
-    }
-    if (assertedOnly.length > 0) {
-      escalate.push(
-        `evidence-agent-asserted(${[...new Set(assertedOnly)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
-      )
-    }
-    // A correction is not one thing. If every S2 the evidence cites was
-    // classified as something weaker than a rejection of the work — a standing
-    // preference, a new instruction, a bare "no" — the claim rests on "the user
-    // said something", which is what the keyword heuristic used to prove.
-    // Records whose adapter did not classify carry no categories and are not
-    // accused of anything.
-    const observedCategories = usage.observedCategories ?? {}
-    const weak: string[] = []
-    for (const entry of legacyEvidence) {
-      const session = entry?.session
-      if (typeof session !== 'string' || session === '' || entry?.signal !== 'S2') continue
-      if (!observed.has(session)) continue
-      const layers = sources[session]?.S2
-      if (Array.isArray(layers) && layers.includes('human')) continue
-      const categories = observedCategories[session]?.S2
-      if (!categories || typeof categories !== 'object') continue
-      const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
-      if (total === 0) continue
-      if ((Number(categories.explicit) || 0) === 0) weak.push(`${session}:S2`)
-    }
-    if (weak.length > 0) {
-      escalate.push(
-        `evidence-correction-weak(${[...new Set(weak)].slice(0, 3).map((pair) => oneLine(pair)).join(', ')})`,
-      )
-    }
-    // Evidence v2: an entry that names an observation is checked against that
-    // exact queue record — existence, session, signal, source and correction
-    // strength — instead of the session aggregate. Legacy entries without an id
-    // keep the session-level checks above.
-    if (recordEntries.length > 0) {
-      const records: Record<string, ObservedQueueRecord> =
-        usage.observedRecords && typeof usage.observedRecords === 'object' && !Array.isArray(usage.observedRecords)
-          ? usage.observedRecords
-          : {}
-      if (Object.keys(records).length === 0) {
-        const cited = recordEntries
-          .map((entry) => entry.session)
-          .filter((session): session is string => typeof session === 'string' && session !== '')
-        if (cited.length > 0) {
-          escalate.push(`evidence-unverifiable(${[...new Set(cited)].slice(0, 3).map((session) => oneLine(session)).join(', ')})`)
+      const layers = Object.keys(resolution.layers)
+      if (hasId) {
+        const record = resolution.record
+        if (record?.source === 'agent') recordAsserted.push(`${entry.session}:${entry.signal}`)
+        if (entry.signal === 'S2' && record?.source !== 'human') {
+          const categories = record?.correctionCategories
+          if (categories && typeof categories === 'object') {
+            const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
+            if (total > 0 && (Number(categories.explicit) || 0) === 0) recordWeak.push(`${entry.session}:S2`)
+          }
         }
       } else {
-        const missing: string[] = []
-        const sessionMismatch: string[] = []
-        const signalMismatch: string[] = []
-        const recordAsserted: string[] = []
-        const recordWeak: string[] = []
-        for (const entry of recordEntries) {
-          const id = entry.observationId
-          const record = Object.hasOwn(records, id) ? records[id] : null
-          if (!record || typeof record !== 'object') {
-            missing.push(id)
-            continue
-          }
-          if (record.session !== entry.session) {
-            sessionMismatch.push(id)
-            continue
-          }
-          const produced = Array.isArray(record.signals) ? record.signals : []
-          if (!entry.signal || !produced.includes(entry.signal)) {
-            signalMismatch.push(`${id}:${entry.signal}`)
-            continue
-          }
-          if (record.source === 'agent') recordAsserted.push(`${entry.session}:${entry.signal}`)
-          if (entry.signal === 'S2' && record.source !== 'human') {
-            const categories = record.correctionCategories
-            if (categories && typeof categories === 'object') {
-              const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
-              if (total > 0 && (Number(categories.explicit) || 0) === 0) recordWeak.push(`${entry.session}:S2`)
-            }
+        // The session produced the signal, but only because something asserted
+        // it. Records written before `source` existed are `unknown` and pass.
+        if (layers.length > 0 && layers.every((layer) => layer === 'agent')) {
+          legacyAsserted.push(`${entry.session}:${entry.signal}`)
+        }
+        if (entry.signal === 'S2' && !layers.includes('human')) {
+          const categories = usage.observedCategories?.[entry.session as string]?.S2
+          if (categories && typeof categories === 'object') {
+            const total = Object.values(categories).reduce((sum: number, value: unknown) => sum + (Number(value) || 0), 0)
+            if (total > 0 && (Number(categories.explicit) || 0) === 0) legacyWeak.push(`${entry.session}:S2`)
           }
         }
-        const list = (items: readonly string[]): string => [...new Set(items)].slice(0, 3).map((item) => oneLine(item)).join(', ')
-        if (missing.length > 0) escalate.push(`evidence-observation-missing(${list(missing)})`)
-        if (sessionMismatch.length > 0) escalate.push(`evidence-observation-session-mismatch(${list(sessionMismatch)})`)
-        if (signalMismatch.length > 0) escalate.push(`evidence-observation-signal-mismatch(${list(signalMismatch)})`)
-        if (recordAsserted.length > 0) escalate.push(`evidence-agent-asserted(${list(recordAsserted)})`)
-        if (recordWeak.length > 0) escalate.push(`evidence-correction-weak(${list(recordWeak)})`)
       }
+    }
+    if (ambiguous.length > 0) escalate.push(`evidence-observation-ambiguous(${list(ambiguous)})`)
+    if (projectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(projectMismatch)})`)
+    if (legacyProjectMismatch.length > 0) escalate.push(`evidence-project-mismatch(${list(legacyProjectMismatch)})`)
+    if (missing.length > 0) escalate.push(`evidence-observation-missing(${list(missing)})`)
+    if (sessionMismatch.length > 0) escalate.push(`evidence-observation-session-mismatch(${list(sessionMismatch)})`)
+    if (signalMismatch.length > 0) escalate.push(`evidence-observation-signal-mismatch(${list(signalMismatch)})`)
+    if (sourceMismatch.length > 0 || legacySourceMismatch.length > 0) {
+      escalate.push(`evidence-observation-source-mismatch(${list([...sourceMismatch, ...legacySourceMismatch])})`)
+    }
+    if (legacyUnseen.length > 0) escalate.push(`evidence-not-observed(${list(legacyUnseen)})`)
+    if (legacySignalUnobserved.length > 0) escalate.push(`evidence-signal-unobserved(${list(legacySignalUnobserved)})`)
+    if (recordAsserted.length > 0 || legacyAsserted.length > 0) {
+      escalate.push(`evidence-agent-asserted(${list([...recordAsserted, ...legacyAsserted])})`)
+    }
+    if (recordWeak.length > 0 || legacyWeak.length > 0) {
+      escalate.push(`evidence-correction-weak(${list([...recordWeak, ...legacyWeak])})`)
     }
   } else {
     // Nothing has been retained, so none of the checks above can run against what

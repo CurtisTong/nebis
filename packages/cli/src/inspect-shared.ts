@@ -126,9 +126,11 @@ export const PROBLEM_GROUPS = [
   ['pendingTransactions', 'unfinished or corrupted store transaction journal'],
   ['incompleteLedgers', 'ledger with an incomplete final line'],
   ['ledgerIntegrity', 'ledger hash-chain mismatch'],
+  ['ledgerReconciliation', 'ledger reconciliation mismatch'],
   ['emptyBatches', 'empty reflection batch'],
   ['pendingInOtherScopes', 'pending proposal in another scope'],
   ['pendingMissingReplay', 'pending without its replay run'],
+  ['staleExports', 'stale export artifact'],
 ] as const
 
 export type ProblemKey = typeof PROBLEM_GROUPS[number][0]
@@ -508,6 +510,7 @@ export interface DoctorDefects {
   unrollbackable: UnrollbackableDefect[]
   blockedPending: BlockedPendingDefect[]
   vanishedMerges: VanishedMergeDefect[]
+  staleExports: Array<Record<string, unknown>>
   reflectionDue: boolean
   [key: string]: unknown
 }
@@ -531,6 +534,7 @@ export interface DoctorTextEnInput {
   defects: DoctorDefects
   dropsByReason: Record<string, number>
   skillTrust: SkillTrustView | null
+  staleExports?: Record<string, unknown> | null
   diagnostics?: DiagnosticEntry[]
 }
 

@@ -65,6 +65,8 @@ export const doctorAdvice: Record<string, string> = {
   emptyBatches: '复盘批次未产生提案，请检查证据和任务记录',
   pendingInOtherScopes: '其他作用域存在待处理提案，请用 nebis proposal list --scope 指定作用域查看',
   pendingMissingReplay: '提案引用的回放记录已丢失，请重新回放或拒绝提案',
+  ledgerReconciliation: 'Store 与 ledger.jsonl 不一致；请按缺陷条目核对提案/技能/记忆状态，内核不会自动改写账本',
+  staleExports: '存在过期导出残留（已撤销技能的链接/副本/pack 或清理失败）；请运行 nebis export --write / export --pack <id> --write 并重新加载宿主',
 }
 
 const LABELS: Record<string, string> = Object.fromEntries(PROBLEM_GROUPS)
@@ -95,6 +97,8 @@ const GUIDE_BY_KEY: Record<string, string> = {
   teamKnowledge: 'export-exit-3',
   danglingTeamLinks: 'export-exit-3',
   mandatoryTeamOverrides: 'export-exit-3',
+  ledgerReconciliation: 'ledger-reconciliation',
+  staleExports: 'export-exit-3',
 }
 
 function withGuide(diagnosis: Omit<Diagnosis, 'guide'>, key: string | null): Diagnosis {
@@ -129,6 +133,8 @@ const EN_ADVICE: Record<string, string> = {
   emptyBatches: 'Check reflection evidence and task records for the empty batches',
   pendingInOtherScopes: 'List pending proposals in the other scope',
   pendingMissingReplay: 'Re-run the replay task or reject the proposal',
+  ledgerReconciliation: 'Inspect the named store/ledger drift; the kernel does not rewrite ledger.jsonl automatically',
+  staleExports: 'Run `nebis export --write` (or `nebis export --pack <id> --write`) to prune stale links/copies/packs, then reload the host; unmanaged copies are report-only',
 }
 
 function pick(lang: string, en: string, zh: string): string {
@@ -404,10 +410,31 @@ function defectDiagnosisCore(key: string, item: unknown, index: number, { lang =
         `Writes are blocked with ${record.errorCode ?? 'ERR_TX_PENDING'} until the journal is resumed or archived.`,
         `在事务恢复或归档前，写入会以 ${record.errorCode ?? 'ERR_TX_PENDING'} 被阻断。`),
       remediation: pick(lang,
-        'Resume proposal accept if the transaction is valid, or archive the journal with --recover-tx --write to unlock writes.',
-        '事务有效时请恢复 proposal accept；否则用 --recover-tx --write 归档日志并解除写入阻塞。'),
+        'A valid committed journal is rolled forward by `nebis doctor --recover-tx --write`; a valid prepared journal is rolled back (a prepared memory accept must be finished by retrying `nebis proposal accept <id>`). `--abandon` discards recovery and may leave partial store state.',
+        '有效的 committed 日志由 `nebis doctor --recover-tx --write` 前滚；有效的 prepared 日志会回滚（prepared memory accept 需重试 `nebis proposal accept <id>` 完成）。`--abandon` 会放弃恢复，可能留下半状态。'),
       nextCommand: 'nebis doctor --recover-tx --write',
       expectedExitCode: 0,
+    }
+  }
+  if (key === 'ledgerReconciliation') {
+    const record = (item ?? {}) as Record<string, unknown>
+    const scope = record.scope ?? 'project'
+    const code = record.code ?? 'ledger-drift'
+    const id = record.id ?? 'unknown'
+    return {
+      code: 'ledger-reconciliation',
+      severity: 'warning',
+      reason: pick(lang,
+        `Store↔ledger drift in ${scope} scope: ${code} for ${id} (${itemDetail(item) || 'no detail'}).`,
+        `${scope} 作用域的 Store 与账本不一致：${code}（${id}，${itemDetail(item) || '无详情'}）。`),
+      impact: pick(lang,
+        `The audit trail does not explain the store state (${record.errorCode ?? 'ERR_LEDGER_RECONCILIATION'}); doctor --strict exits non-zero while this remains.`,
+        `审计轨迹无法解释当前 Store 状态（${record.errorCode ?? 'ERR_LEDGER_RECONCILIATION'}）；在修复前 doctor --strict 会以非零退出。`),
+      remediation: pick(lang,
+        'Inspect the named proposal, skill or memory row and the ledger; fix the store/ledger by hand or retry the interrupted command. There is no automatic reconciliation rewrite.',
+        '请核对列出的提案、技能或记忆行与账本；手工修复 Store/账本或重试被中断的命令。内核不会自动改写对账结果。'),
+      nextCommand: null,
+      expectedExitCode: null,
     }
   }
   if (key === 'incompleteLedgers') {
@@ -446,6 +473,31 @@ function defectDiagnosisCore(key: string, item: unknown, index: number, { lang =
         '请保持 ledger.jsonl 原样用于审计，排查改动或损坏；在解释链失败原因前不要追加新记录，内核不会自动修复哈希链。'),
       nextCommand: null,
       expectedExitCode: null,
+    }
+  }
+  if (key === 'staleExports') {
+    const record = (item ?? {}) as Record<string, unknown>
+    const kind = typeof record.kind === 'string' ? record.kind : 'stale-export'
+    const detail = String(record.detail ?? record.warning ?? record.reason ?? kind)
+    const unmanaged = kind === 'host-copy-unmanaged'
+    return {
+      code: 'stale-export',
+      severity: 'warning',
+      reason: pick(lang,
+        `Stale export artifact (${kind}): ${detail}.`,
+        `存在过期导出残留（${kind}）：${detail}。`),
+      impact: pick(lang,
+        'A revoked or withdrawn skill may still be loaded by a host (or included in a previously uploaded pack); runtimeConformance remains unobserved until the host reloads/re-uploads.',
+        '已撤销或撤回的技能仍可能被宿主加载（或仍包含在已上传的 pack 中）；在宿主重新加载/重新上传前 runtimeConformance 仍为未观测。'),
+      remediation: unmanaged
+        ? pick(lang,
+            'The copy is not recorded as a managed export with a matching digest; inspect and remove it manually after review — nebis never deletes unmanaged copies.',
+            '该副本不是带匹配摘要的受管导出；请人工检查确认后手动移除，nebis 不会删除未受管副本。')
+        : pick(lang,
+            'Run `nebis export --write` (or `nebis export --pack <id> --write` for packs) and reload the host; cleanup failures are recorded in the ledger and remain reported.',
+            '请运行 `nebis export --write`（pack 使用 `nebis export --pack <id> --write`）并重新加载宿主；清理失败会写入 ledger 并持续报告。'),
+      nextCommand: unmanaged ? null : (kind === 'revoked-pack' ? 'nebis export --pack <id> --write' : 'nebis export --write'),
+      expectedExitCode: unmanaged ? null : 3,
     }
   }
   if (key === 'configuredNeverTriggered' && typeof item === 'string') {

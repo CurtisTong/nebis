@@ -6,6 +6,8 @@ import { StoreRecoveryError, acquireStoreLock, assertNoPendingStoreTx, listPropo
 import { oneLine } from './util.js'
 import { die, out, resolveContext } from './cli-core.js'
 import { projectKnowledgeState } from './knowledge-state.js'
+import { observedSessions } from './views.js'
+import { evidenceDigestOf, evidenceStatusOf, snapshotEvidence } from './evidence-chain.js'
 import type { CliFlags } from './types.js'
 import type { RiskClassification } from './risk.js'
 import {
@@ -69,7 +71,7 @@ export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
   // Same rule as `record`: the kernel knows which repository it is in; a
   // proposal does not get to name a different one.
   delete proposal.project
-  hydrateReplay(scope, proposal, { cwd, strict: true })
+  const replayRun = hydrateReplay(scope, proposal, { cwd, strict: true, config })
 
   let existing = null
   if (proposal.scope === 'skill') {
@@ -132,10 +134,20 @@ export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
     }
     checkProposalLimit(config, pending.length, 1)
 
-    const usage = proposalUsage(scope, proposal, cwd, config, null)
+    // Freeze what the proposal cites before the gate runs: the queue is
+    // retained history, and after `gc` removes a day file the snapshot is the
+    // only record of which source/project/row the proposal leaned on.
+    const observed = observedSessions(scope, cwd)
+    const evidenceSnapshot = snapshotEvidence(proposal, observed, { proposalScope: scope, cwd })
+    const evidenceDigest = evidenceDigestOf(evidenceSnapshot)
+    const evidenceState = evidenceStatusOf(proposal, observed, { proposalScope: scope, cwd })
+    proposal.evidenceSnapshot = evidenceSnapshot
+    proposal.evidenceDigest = evidenceDigest
+    proposal.evidenceStatusAtPropose = evidenceState.status
+    const usage = proposalUsage(scope, proposal, cwd, config, observed)
     let risk: RiskClassification
     try {
-      risk = classify(proposal, config, usage, { cwd })
+      risk = classify(proposal, config, usage, { cwd, storeScope: scope })
     } catch (err) {
       if (err instanceof RiskError) die(err.message, 3)
       throw err
@@ -169,7 +181,9 @@ export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
     // is the kind of change or the store. `scope` keeps its documented meaning.
     const knowledgeState = projectKnowledgeState('proposal', saved, {
       bucket: 'pending',
-      verification: verificationStatusOf(saved),
+      verification: verificationStatusOf(saved, { replayRun, observed, cwd, storeScope: scope }),
+      evidenceStatus: evidenceState.status,
+      evidenceIncomplete: evidenceState.incomplete,
     })
     const lines = [
       `${saved.id}  ${saved.risk}  ${saved.scope}/${saved.action}  ${saved.target}`,
@@ -184,6 +198,7 @@ export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
     const payload = {
       ...saved,
       storeScope: scope,
+      evidenceStatus: evidenceState.status,
       knowledgeState,
     }
     out(payload, flags.json, lines.join('\n'))

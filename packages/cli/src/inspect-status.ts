@@ -12,7 +12,7 @@ import { MAX_CLAIM_CHARS, MAX_MEMORY_ENTRIES, MEMORY_SKILL, generateMemorySkill,
 import { isLearnable } from './record.js'
 import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } from './lifecycle.js'
 import { projectMemoryState, projectProposalState, projectSkillState, projectVerification, summarizeKnowledgeStates } from './knowledge-state.js'
-import { verificationStatusOf } from './proposal-validate.js'
+import { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 import { buildLifecycleOverview } from './lifecycle-flow.js'
 import { manualPolicies } from './govern-policy.js'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.js'
@@ -21,7 +21,7 @@ import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.js'
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.js'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.js'
-import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
+import { configErrors, configValueWarnings, mergedLiveState, observedSessions, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 
 import { statusTextZh } from './inspect-text.js'
 import type { StatusCounter, StatusPayload, StatusScopeRow, StatusTeamSummary } from './inspect-text.js'
@@ -51,9 +51,18 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
     })()
     const skillNames = listSkills(scope, { cwd })
     const pendingProposals = listProposals(scope, 'pending', { cwd, onError: () => {} })
+    const observedQueue = observedSessions(scope, cwd)
     const pendingLevels: Record<string, number> = { L1: 0, L2: 0, L3: 0, unverified: 0, 'not-applicable': 0 }
     for (const proposal of pendingProposals) {
-      const level = projectVerification(verificationStatusOf(proposal)).level
+      const view = structuredClone(proposal) as typeof proposal
+      const replayRun = hydrateReplay(scope, view, { cwd, config, merged: false })
+      const level = projectVerification(verificationStatusOf(view, {
+        replayRun,
+        observed: observedQueue,
+        cwd,
+        bucket: 'pending',
+        storeScope: scope,
+      })).level
       if (Object.hasOwn(pendingLevels, level)) pendingLevels[level] += 1
     }
     const pendingVerification = { total: pendingProposals.length, byLevel: pendingLevels }

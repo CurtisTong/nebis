@@ -1,9 +1,22 @@
 {
   "id": "rt-example-number",
-  "description": "A numeric card: replace both commands with one that prints a metric on its last line. The gain must clear SIGMA_MULTIPLIER standard errors, so a command with no variance is a tie, not a gain.",
+  "description": "A numeric card with an Evaluator Contract. The evaluator writes its receipt to $NEBIS_EVALUATOR_RECEIPT (stdout stays the metric, last line) and prints the number the score reads. The gain must clear the Welch t test; with zero measured variance an explicit min_effect is required. Replace the commands with your real metric command and add candidate.artifact + contract.evaluatorPath for a proposal.",
   "target": "example-skill",
   "runs": 5,
+  "min_effect": 1,
   "score": { "type": "number" },
-  "baseline": { "cmd": "node -e \"console.log(10)\"" },
-  "candidate": { "cmd": "node -e \"console.log(12)\"" }
+  "baseline": {
+    "cmd": "node -e \"const fs=require('fs');const r={schema:'nebis-evaluator-receipt/v1',evaluatorDigest:process.env.NEBIS_EVALUATOR_DIGEST,inputDigest:process.env.NEBIS_EVALUATOR_INPUT_DIGEST,total:1,failed:0,assertions:[{id:'metric-reported',passed:true}]};fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT,JSON.stringify(r));console.log(10)\""
+  },
+  "candidate": {
+    "cmd": "node -e \"const fs=require('fs');const r={schema:'nebis-evaluator-receipt/v1',evaluatorDigest:process.env.NEBIS_EVALUATOR_DIGEST,inputDigest:process.env.NEBIS_EVALUATOR_INPUT_DIGEST,total:1,failed:0,assertions:[{id:'metric-reported',passed:true}]};fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT,JSON.stringify(r));console.log(12)\""
+  },
+  "contract": {
+    "assertions": [
+      { "id": "metric-reported", "description": "The evaluator reports the measured metric", "required": true }
+    ],
+    "minAssertions": 1,
+    "rejectEmptyAssertions": true,
+    "receipt": { "format": "nebis-evaluator-receipt/v1", "required": true }
+  }
 }

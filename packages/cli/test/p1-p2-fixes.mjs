@@ -492,9 +492,12 @@ test('C7: running more samples than the card asks is not a weakened run', (t) =>
     score: 'number', verdict: 'improved', runs: 5, runsRequested: 3, runsOverridden: true,
     sigma: 1, se: 0.5, delta: 2, baseline: { mean: 1 }, candidate: { mean: 3 },
     target: 'probe', candidateVerified: true, taskChanged: false, warnings: [],
+    legacyEvaluatorAllowed: true,
   }
   const proposal = { scope: 'skill', action: 'add', target: 'probe', replay: { candidateVerified: true } }
-  assert.equal(passesGate(proposal, {}, fake).pass, true)
+  // SPEC-23: this synthetic run predates the Evaluator Contract; explicit
+  // legacy mode keeps the sample-count/override assertion under test.
+  assert.equal(passesGate(proposal, { REPLAY_ALLOW_LEGACY_EVALUATOR: true }, fake).pass, true)
 })
 
 test('C8: a target rewritten during replay is flagged and the pre-run hash is recorded', (t) => {

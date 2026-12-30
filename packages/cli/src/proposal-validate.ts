@@ -6,13 +6,25 @@ import os from 'node:os'
 import path from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { createInterface } from 'node:readline/promises'
-import { replayTaskHash, validateReplayTask, verifyReplayContract } from './replay.js'
+import {
+  evaluatorSummaryOf,
+  recomputeReplayVerdict,
+  replayDefinitionKey,
+  replayRunDigest,
+  replayTaskDigest,
+  replayTaskHash,
+  resolveEffectiveReplayPolicy,
+  validateReplayTask,
+  verifyReplayContract,
+} from './replay.js'
 import { verificationBoundary, verificationEvidenceOf, verificationLevelOf } from './verification-contract.js'
+import { evidenceDigestOf, evidenceStatusOf, snapshotEvidence } from './evidence-chain.js'
+import type { EvidenceSnapshotEntry, EvidenceStatus, EvidenceUsageLike } from './evidence-chain.js'
 import { findRelatedAssets } from './recall.js'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.js'
 import { discoverProjectRoot, findProjectRoot } from './scope.js'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.js'
-import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.js'
+import { acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, removeSkill, showVersion, readReplayRun, readReplayTask, readReplayLedgerRuns, readReplayTaskStatus, retireMemory, writeProposal, writeSkill } from './store.js'
 import { refusalOf } from './refusal.js'
 import { exists, oneLine, sha256, today } from './util.js'
 import { die, out, resolveContext } from './cli-core.js'
@@ -33,12 +45,29 @@ export interface VerificationResult {
   label: string
   boundary: string
   evidence: ReturnType<typeof verificationEvidenceOf>
+  evidenceStatus?: EvidenceStatus
+  evidenceIncomplete?: boolean
+  liveState?: string
+  runMissing?: boolean
+}
+
+export interface VerificationOptions {
+  /** The full run file read by `hydrateReplay`; the stored snapshot is never L2 proof on its own. */
+  replayRun?: ReplayRunRecord | null
+  /** Retained observations, for recomputing evidence status on review surfaces. */
+  observed?: EvidenceUsageLike | null
+  cwd?: string
+  bucket?: string
+  liveState?: 'live' | 'missing' | 'replaced'
+  /** The store the proposal lives in (`project`/`user`), not the kind of change. */
+  storeScope?: string
 }
 
 export interface ProposalReplayHistory {
   attempt: number
   total: number
   unreadable: number
+  unplaced: number
   cards: number
   otherCards: string[]
   copies: string[]
@@ -102,6 +131,7 @@ export interface InheritedSkill {
 function verificationResult(
   proposal: Record<string, unknown> | null | undefined,
   { status, level, verified, label }: { status: string; level: string; verified: boolean; label: string },
+  extra: Partial<Pick<VerificationResult, 'evidenceStatus' | 'evidenceIncomplete' | 'liveState' | 'runMissing'>> = {},
 ): VerificationResult {
   const verificationLevel = verificationLevelOf(status, level)
   return {
@@ -112,12 +142,47 @@ function verificationResult(
     label,
     boundary: verificationBoundary(verificationLevel),
     evidence: verificationEvidenceOf(proposal),
+    ...(extra.evidenceStatus !== undefined ? { evidenceStatus: extra.evidenceStatus } : {}),
+    ...(extra.evidenceIncomplete !== undefined ? { evidenceIncomplete: extra.evidenceIncomplete } : {}),
+    ...(extra.liveState !== undefined ? { liveState: extra.liveState } : {}),
+    ...(extra.runMissing === true ? { runMissing: true } : {}),
   }
 }
 
-export function verificationStatusOf(proposal: Record<string, unknown> | null | undefined): VerificationResult {
+export function verificationStatusOf(
+  proposal: Record<string, unknown> | null | undefined,
+  options: VerificationOptions = {},
+): VerificationResult {
+  // Evidence state is computed from the retained queue when a caller supplies it
+  // (show/list/knowledge), so deleting an observation changes the projected
+  // status instead of leaving a stale "observed evidence only" label behind.
+  // The caller's actual store scope wins over the proposal's own field, matching
+  // `classify`/the gate.
+  const storeScope =
+    typeof options.storeScope === 'string'
+      ? options.storeScope
+      : typeof proposal?.storeScope === 'string'
+        ? proposal.storeScope
+        : null
+  const evidenceState = Array.isArray(proposal?.evidence) && proposal.evidence.length > 0
+    ? evidenceStatusOf(proposal, options.observed ?? null, { proposalScope: storeScope, cwd: options.cwd })
+    : null
+  const evidenceExtra = evidenceState === null
+    ? {}
+    : { evidenceStatus: evidenceState.status, evidenceIncomplete: evidenceState.incomplete }
   if (proposal?.action === 'retire') {
-    return verificationResult(proposal, { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' })
+    return verificationResult(proposal, { status: 'not-applicable', level: 'not-applicable', verified: true, label: 'retire' }, evidenceExtra)
+  }
+  if (evidenceState?.incomplete) {
+    // The cited observations are gone (pruned, deleted or unverifiable). That is
+    // true for a replay-backed skill too: a run cannot stand in for evidence the
+    // gate will refuse at accept, so show/list and accept stay in agreement.
+    return verificationResult(proposal, {
+      status: 'unverified',
+      level: 'unverified',
+      verified: false,
+      label: 'unverified (evidence unavailable)',
+    }, evidenceExtra)
   }
   if (proposal?.scope === 'skill') {
     const replay = proposal.replay as {
@@ -127,14 +192,45 @@ export function verificationStatusOf(proposal: Record<string, unknown> | null | 
       candidateVerified?: unknown
       taskChanged?: unknown
       contractChanged?: unknown
-      selection?: { attempt?: unknown; unreadable?: unknown; copies?: unknown } | null
+      runId?: unknown
+      runMissing?: unknown
+      selection?: { attempt?: unknown; unreadable?: unknown; unplaced?: unknown; copies?: unknown } | null
     } | null | undefined
+    const merged = options.bucket === 'merged' || proposal.status === 'merged' || typeof proposal.appliedAt === 'string'
+    if (merged && (options.liveState === 'replaced' || options.liveState === 'missing')) {
+      return verificationResult(
+        proposal,
+        {
+          status: 'superseded',
+          level: 'unverified',
+          verified: false,
+          label: options.liveState === 'missing'
+            ? 'unverified (superseded: the live body is gone)'
+            : 'unverified (superseded: the live body changed after merge)',
+        },
+        { ...evidenceExtra, liveState: options.liveState },
+      )
+    }
+    const citedRunId = typeof replay?.runId === 'string' && replay.runId !== '' ? replay.runId : null
+    const runMissing =
+      replay?.runMissing === true ||
+      (citedRunId !== null && (options.replayRun === undefined || options.replayRun === null))
+    if (runMissing) {
+      return verificationResult(
+        proposal,
+        { status: 'replay-run-missing', level: 'unverified', verified: false, label: 'unverified (replay run missing)' },
+        { ...evidenceExtra, ...(options.liveState ? { liveState: options.liveState } : {}), runMissing: true },
+      )
+    }
     const selection = replay?.selection
     const selected =
       Number(selection?.attempt) > 1 ||
       Number(selection?.unreadable) > 0 ||
+      Number(selection?.unplaced) > 0 ||
       (Array.isArray(selection?.copies) && selection.copies.length > 0)
     if (
+      options.replayRun !== undefined &&
+      options.replayRun !== null &&
       !selected &&
       replay?.verdict === 'improved' &&
       replay?.stale !== true &&
@@ -142,14 +238,14 @@ export function verificationStatusOf(proposal: Record<string, unknown> | null | 
       replay?.candidateVerified === true &&
       replay?.taskChanged !== true &&
       replay?.contractChanged !== true &&
-      passesGate(proposal, {}, replay as ReplayRunRecord).pass
+      passesGate(proposal, {}, options.replayRun).pass
     ) {
       return verificationResult(proposal, {
         status: 'verified-replay',
         level: 'behavioral',
         verified: true,
         label: 'verified (scripted replay)',
-      })
+      }, { ...evidenceExtra, ...(options.liveState ? { liveState: options.liveState } : {}) })
     }
     const beforeAfter = proposal.beforeAfter as { before?: unknown; after?: unknown } | null | undefined
     if (
@@ -165,14 +261,25 @@ export function verificationStatusOf(proposal: Record<string, unknown> | null | 
         level: 'structural',
         verified: false,
         label: 'unverified (before-after only; no check script)',
-      })
+      }, evidenceExtra)
     }
     return verificationResult(proposal, {
       status: 'unverified',
       level: 'unverified',
       verified: false,
       label: 'unverified (no check script)',
-    })
+    }, { ...evidenceExtra, ...(options.liveState ? { liveState: options.liveState } : {}) })
+  }
+  if (Array.isArray(proposal?.evidence) && proposal.evidence.length > 0 && evidenceState?.incomplete) {
+    // The cited observations are gone (pruned, deleted or unverifiable). Even
+    // if the proposal was filed with an evidence escalation, the honest label
+    // is "evidence unavailable", never L1.
+    return verificationResult(proposal, {
+      status: 'unverified',
+      level: 'unverified',
+      verified: false,
+      label: 'unverified (evidence unavailable)',
+    }, evidenceExtra)
   }
   if (Array.isArray(proposal?.escalate) && proposal.escalate.some((r) => String(r).startsWith('evidence-'))) {
     return verificationResult(proposal, {
@@ -180,24 +287,27 @@ export function verificationStatusOf(proposal: Record<string, unknown> | null | 
       level: 'unverified',
       verified: false,
       label: 'unverified (no observed/scripted check)',
-    })
+    }, evidenceExtra)
   }
   // A memory proposal with no evidence[] has no structural material to point at.
   // Calling it "observed evidence only" (L1) was an overclaim for empty claims.
   if (Array.isArray(proposal?.evidence) && proposal.evidence.length > 0) {
+    // Once the cited observations are gone (pruned, deleted or unverifiable),
+    // "observed evidence only" is no longer true. The evidence existed and is
+    // now unavailable; say so rather than claiming L1 support.
     return verificationResult(proposal, {
       status: 'unverified-evidence-only',
       level: 'structural',
       verified: false,
       label: 'unverified (observed evidence only; no check script)',
-    })
+    }, evidenceExtra)
   }
   return verificationResult(proposal, {
     status: 'unverified',
     level: 'unverified',
     verified: false,
     label: 'unverified (no evidence)',
-  })
+  }, evidenceExtra)
 }
 
 export const claimWords = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
@@ -416,11 +526,11 @@ export function judgeProposal(
   //    `classify` reads `proposal.replay.verdict`, which only exists after
   //    hydration. Classifying first reported `replay-run-missing` for a proposal
   //    whose run was present and whose real refusal was something else entirely.
-  const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false })
+  const replayRun = hydrateReplay(scope, proposal, { cwd, strict: false, config })
   // 3. Structural risk, before the store is consulted: a body that governs its
   //    own review is unusable whatever the store says about its target.
   try {
-    classify(proposal, config, {}, { cwd })
+    classify(proposal, config, {}, { cwd, storeScope: scope })
   } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
@@ -472,7 +582,7 @@ export function judgeProposal(
   const counted = proposalUsage(scope, proposal, cwd, config, usage)
   let risk: RiskClassification
   try {
-    risk = classify(proposal, config, counted, { cwd })
+    risk = classify(proposal, config, counted, { cwd, storeScope: scope })
   } catch (err) {
     if (!(err instanceof RiskError)) throw err
     return refuse('rule', true, err.message, `${id} rejected: ${err.message}`)
@@ -582,43 +692,63 @@ export function previewPatch(text: string): string {
  * re-running after a broken invocation is not a second attempt at the same
  * measurement.
  */
-export function replayRunHistory(scope: string, citedId: unknown, { cwd }: { cwd?: string } = {}): ProposalReplayHistory {
+export function replayRunHistory(
+  scope: string,
+  citedId: unknown,
+  { cwd }: { cwd?: string } = {},
+): ProposalReplayHistory {
   let unreadable = 0
   const runs = listReplayRuns(scope, { cwd, onError: () => { unreadable += 1 } })
+  const ledgerRows = readReplayLedgerRuns(scope, { cwd, onError: () => { unreadable += 1 } })
   const cited = runs.find((entry) => entry?.id === citedId)
-  if (!cited) return { attempt: 1, total: 0, unreadable, cards: 0, otherCards: [], copies: [] }
+  if (!cited) return { attempt: 1, total: 0, unreadable, unplaced: 0, cards: 0, otherCards: [], copies: [] }
   const named = (value: unknown): string => (typeof value === 'string' && value !== '' ? value : 'none')
   const bodyKey = (entry: ReplayRun): string => `${named(entry.candidateHash)}:${named(entry.targetHash)}`
   const cardOf = (entry: ReplayRun): string => named(entry.task)
-  const usable = runs.filter((entry) => runBlocker(entry) === null)
+  // The ledger is the durable attempt history: run files are pruned by GC and
+  // can be deleted. Rows without the grouping fields cannot be placed and are
+  // counted as unplaced (the gate asks for a human instead of assuming 1/1).
+  const unplaced = ledgerRows.filter(
+    (row) =>
+      typeof row.taskHash !== 'string' ||
+      !Object.prototype.hasOwnProperty.call(row, 'candidateHash') ||
+      !Object.prototype.hasOwnProperty.call(row, 'targetHash'),
+  ).length
+  const ledgerOnly = ledgerRows
+    .filter(
+      (row) =>
+        typeof row.id === 'string' &&
+        !runs.some((run) => run.id === row.id) &&
+        typeof row.taskHash === 'string' &&
+        Object.prototype.hasOwnProperty.call(row, 'candidateHash') &&
+        Object.prototype.hasOwnProperty.call(row, 'targetHash'),
+    )
+    .map((row) => ({
+      id: row.id as string,
+      task: typeof row.task === 'string' ? row.task : undefined,
+      taskHash: typeof row.taskHash === 'string' ? row.taskHash : undefined,
+      candidateHash: typeof row.candidateHash === 'string' ? row.candidateHash : null,
+      targetHash: typeof row.targetHash === 'string' ? row.targetHash : null,
+      verdict: typeof row.verdict === 'string' ? row.verdict : undefined,
+      runs: typeof row.runs === 'number' ? row.runs : undefined,
+      finished: typeof row.ts === 'string' ? row.ts : undefined,
+      definitionHash: typeof row.definitionHash === 'string' ? row.definitionHash : undefined,
+      ledgerOnly: true,
+    }) as unknown as ReplayRun)
+  const all = [...runs, ...ledgerOnly]
+  const usable = all.filter(
+    (entry) => (entry as unknown as { ledgerOnly?: boolean }).ledgerOnly === true || runBlocker(entry) === null,
+  )
   const sameBody = usable.filter((entry) => bodyKey(entry) === bodyKey(cited))
   const sameCard = sameBody
     .filter((entry) => cardOf(entry) === cardOf(cited))
     .sort((a, b) => String(a.finished ?? a.started ?? a.id).localeCompare(String(b.finished ?? b.started ?? a.id)))
   const index = sameCard.findIndex((entry) => entry.id === citedId)
   const cards = [...new Set(sameBody.map(cardOf))].sort()
-  // The same measurement under a second name. The group key is the card id, so
-  // writing a *new* card file resets the attempt count — and an agent that wants
-  // a run that improved can copy its own card and get attempt 1 back. What that
-  // cannot hide is that both cards ran the *same commands*: a definition is the
-  // two commands, the score, the sample size, the executor and the cwds, all of
-  // which the run already records. Two cards with one definition on one body are
-  // the same measurement whatever they are called.
-  //
-  // A team measuring two aspects of one change gives the two cards different
-  // commands, so this does not fire on that. Legacy runs (no `candidateHash`)
-  // are excluded: `none:none` would group unrelated old measurements together.
-  const definitionKey = (entry: ReplayRun): string =>
-    JSON.stringify([
-      entry.baseline?.cmd ?? null,
-      entry.candidate?.cmd ?? null,
-      entry.score ?? null,
-      entry.runs ?? null,
-      entry.executor?.type ?? null,
-      entry.executor?.image ?? null,
-      entry.baseline?.cwd ?? null,
-      entry.candidate?.cwd ?? null,
-    ])
+  const definitionKey = (entry: ReplayRun): string => {
+    const stored = (entry as unknown as { definitionHash?: unknown }).definitionHash
+    return typeof stored === 'string' && stored ? stored : replayDefinitionKey(entry)
+  }
   const copies = cited.candidateHash
     ? [...new Set(sameBody.filter((entry) => definitionKey(entry) === definitionKey(cited)).map(cardOf))]
         .filter((card) => card !== cardOf(cited))
@@ -628,6 +758,7 @@ export function replayRunHistory(scope: string, citedId: unknown, { cwd }: { cwd
     attempt: index < 0 ? 1 : index + 1,
     total: sameCard.length,
     unreadable,
+    unplaced,
     cards: cards.length,
     otherCards: cards.filter((card) => card !== cardOf(cited)),
     copies,
@@ -637,29 +768,132 @@ export function replayRunHistory(scope: string, citedId: unknown, { cwd }: { cwd
 export function hydrateReplay(
   scope: string,
   proposal: Record<string, unknown>,
-  { cwd, strict = false }: { cwd?: string; strict?: boolean } = {},
+  {
+    cwd,
+    strict = false,
+    config = {},
+    now = Date.now(),
+    merged = false,
+    liveHash: liveHashOverride,
+  }: {
+    cwd?: string
+    strict?: boolean
+    config?: Record<string, unknown>
+    now?: number
+    merged?: boolean
+    /** Compare against a named version body (knowledge review) instead of the live skill. */
+    liveHash?: string | null
+  } = {},
 ): ReplayRunRecord | null {
   const replayMeta = proposal?.replay as { runId?: unknown } | null | undefined
   const runId = replayMeta?.runId
   if (!runId) return null
+  const isMerged = merged || proposal.status === 'merged' || typeof proposal.appliedAt === 'string'
+  // A cited run that cannot be read is not "no run was cited": keep the run id
+  // and mark it missing so `risk`, `passesGate` and the views all agree that
+  // the before-after fallback may not silently take over.
+  const markRunMissing = (reason: string): null => {
+    proposal.replay = {
+      runId,
+      runMissing: true,
+      runMissingReason: reason,
+      verdict: 'missing',
+      stale: false,
+      verifiable: false,
+      candidateVerified: false,
+      taskChanged: false,
+      contractChanged: false,
+      warnings: [],
+      parseErrors: 0,
+      baselineUnscored: false,
+      runs: 0,
+      runsRequested: 0,
+      baseline: 0,
+      candidate: 0,
+      sigma: 0,
+      delta: 0,
+      integrity: 'missing',
+      integrityReason: reason,
+      hydrated: true,
+    }
+    return null
+  }
 
   let run: ReplayRunRecord | null
   try {
     run = readReplayRun(scope, runId, { cwd })
   } catch (err) {
-    if (err instanceof ValidationError) {
-      if (strict) die(err.message, 3)
-      return null
-    }
-    throw err
+    // A torn/corrupt run file is unreadable evidence, not a crash: `show`,
+    // `list` and `accept` must report the run as missing/unverifiable instead
+    // of throwing out of the read path.
+    if (strict) die(err instanceof Error ? err.message : String(err), 3)
+    return markRunMissing('unreadable-run')
   }
   if (!run) {
     if (strict) die(`replay run not found: ${runId}`, 3)
-    return null
+    return markRunMissing('run-not-found')
   }
   if (proposal.scope === 'skill' && (!run.target || run.target !== proposal.target)) {
     if (strict) die(`replay run ${runId} targets ${run.target ?? 'nothing'}, not ${proposal.target}`, 3)
+    // A run for another target is a gate-level mismatch (the risk table sees
+    // the stored verdict; `passesGate` refuses the target), not a missing run.
     return null
+  }
+  // Integrity: the run file's own digest must match, and the ledger's
+  // `replay:run` row must name the same run/verdict/hashes. A run written by
+  // an older kernel (no runDigest) is legacy: readable, but not L2 evidence.
+  const recordedRunDigest = typeof run.runDigest === 'string' ? run.runDigest : null
+  const ledgerRows = readReplayLedgerRuns(scope, { cwd })
+  let integrity: 'verified' | 'legacy' | 'bad' = recordedRunDigest ? 'verified' : 'legacy'
+  let integrityReason: string | null = null
+  if (recordedRunDigest) {
+    const computed = replayRunDigest(run)
+    if (computed !== recordedRunDigest) {
+      integrity = 'bad'
+      integrityReason = 'run-digest-mismatch'
+    } else {
+      const row = ledgerRows.find((entry) => entry?.id === run.id)
+      if (!row) {
+        integrity = 'bad'
+        integrityReason = 'ledger-run-missing'
+      } else {
+        const mismatch = (() => {
+          if (row.runDigest !== recordedRunDigest) return 'ledger-run-digest-mismatch'
+          if (row.task !== run.task) return 'ledger-task-mismatch'
+          if (row.verdict !== run.verdict) return 'ledger-verdict-mismatch'
+          if (typeof row.runs === 'number' && row.runs !== run.runs) return 'ledger-runs-mismatch'
+          if (row.taskHash !== run.taskHash) return 'ledger-task-hash-mismatch'
+          if ((row.candidateHash ?? null) !== (run.candidateHash ?? null)) return 'ledger-candidate-hash-mismatch'
+          if ((row.targetHash ?? null) !== (run.targetHash ?? null)) return 'ledger-target-hash-mismatch'
+          if (typeof row.policyHash === 'string' && typeof run.evidence?.policyHash === 'string' &&
+              row.policyHash !== run.evidence.policyHash) return 'ledger-policy-hash-mismatch'
+          return null
+        })()
+        if (mismatch) {
+          integrity = 'bad'
+          integrityReason = mismatch
+        }
+      }
+    }
+  }
+  // Recompute the verdict/statistics from the samples instead of trusting the
+  // fields the run file carries. Runs without samples are legacy synthetic
+  // records; the pure gate tests keep their old behaviour, while a hydrated
+  // proposal with a runDigest must be consistent.
+  const recompute = recomputeReplayVerdict(run)
+  const verdictInconsistent = recompute.ok && recompute.mismatches.length > 0
+  const evaluator = evaluatorSummaryOf(run)
+  const inputChanged = Array.isArray(run.warnings) &&
+    run.warnings.some((warning) => String(warning).startsWith('replay-input-changed-during-run'))
+  const legacy = integrity === 'legacy'
+  // The run must belong to the current project store (a run copied from another
+  // project cannot vouch for this one). User-scope proposals may cite runs from
+  // any project, so the check is project-scope only.
+  let foreign = false
+  if (scope === 'project' && typeof run.cwd === 'string' && run.cwd) {
+    const projectRoot = findProjectRoot(cwd ?? process.cwd(), { home: os.homedir() }) ?? path.resolve(cwd ?? process.cwd())
+    const rel = path.relative(projectRoot, run.cwd)
+    foreign = path.isAbsolute(rel) || rel === '..' || rel.startsWith(`..${path.sep}`)
   }
   // The run measured a *body*, not a name. Compared against the body the
   // proposal will change — read here rather than from `proposal.baseHash`,
@@ -670,11 +904,15 @@ export function hydrateReplay(
   //   hash === current body        -> measured this body (or measured its absence)
   //   hash !== current body        -> stale: the body changed after the run
   //   null and a body exists now   -> the body appeared after the run
-  const current = proposal.scope === 'skill' ? readSkill(scope, proposal.target as string, { cwd }) : null
-  const currentHash = current ? current.hash.slice(0, 12) : null
+  const current = proposal.scope === 'skill' && liveHashOverride === undefined
+    ? readSkill(scope, proposal.target as string, { cwd })
+    : null
+  const currentHash = liveHashOverride !== undefined
+    ? liveHashOverride
+    : current
+      ? current.hash.slice(0, 12)
+      : null
   const recordsHash = Object.prototype.hasOwnProperty.call(run, 'targetHash')
-  const stale = proposal.scope !== 'skill' || !recordsHash ? null : run.targetHash !== currentHash
-
   // What the candidate command was pointed at, and what accept is about to
   // write. A run that cannot name its candidate body measured "a candidate",
   // which is not the change under review — `candidateVerified` is `null` then,
@@ -686,35 +924,108 @@ export function hydrateReplay(
   const bodyAfter =
     proposal.scope === 'skill' && typeof patch?.after === 'string' ? patch.after : null
   const candidateExpected = bodyAfter === null ? null : sha256(bodyAfter).slice(0, 12)
+  const candidateDigestExpected = bodyAfter === null ? null : sha256(bodyAfter)
+  const candidateDigestVerified =
+    typeof run.candidateDigest === 'string' && candidateDigestExpected !== null
+      ? run.candidateDigest === candidateDigestExpected
+      : null
   const candidateVerified =
-    candidateHash === null || candidateExpected === null ? null : candidateHash === candidateExpected
+    candidateDigestVerified !== null
+      ? candidateDigestVerified
+      : candidateHash === null || candidateExpected === null
+        ? null
+        : candidateHash === candidateExpected
+  // For a pending proposal the run measured the body *before* the patch, so
+  // `targetHash` is compared with the live body. For a merged proposal the live
+  // body is the patch's `after`, so the run still applies only while the live
+  // body equals `candidateExpected`; replacing SKILL.md out of band makes the
+  // stored L2 proof stale instead of leaving it attached to a new body.
+  const stale = proposal.scope !== 'skill'
+    ? null
+    : isMerged
+      ? currentHash === null
+        ? true
+        : candidateExpected !== null
+          ? currentHash !== candidateExpected
+          : recordsHash
+            ? run.targetHash !== currentHash
+            : null
+      : !recordsHash
+        ? null
+        : run.targetHash !== currentHash
 
   // The card that produced the numbers, compared with the card on disk now. A
   // run pins the exact commands it executed; editing the card afterwards changes
   // what "this task" means, so the numbers describe a task that no longer exists.
   // `null` means the run predates the field — unverifiable, not changed.
-  const taskChanged = (() => {
-    if (typeof run.taskHash !== 'string') return null
-    let currentTask: ReturnType<typeof readReplayTask> = null
-    try {
-      currentTask = readReplayTask(scope, run.task, { cwd })
-    } catch {
-      currentTask = null
+  let currentTask: ReturnType<typeof readReplayTask> = null
+  let taskStatus: 'none' | 'ok' | 'missing' | 'unreadable' | 'invalid' = 'none'
+  let taskChanged: boolean | null = null
+  if (typeof run.taskHash === 'string') {
+    const status = readReplayTaskStatus(scope, run.task, { cwd })
+    taskStatus = status.status
+    if (status.status === 'ok') {
+      currentTask = status.task ?? null
+      try {
+        const normalizedTask = validateReplayTask(currentTask, run.task)
+        taskChanged = typeof run.taskDigest === 'string'
+          ? replayTaskDigest(normalizedTask) !== run.taskDigest
+          : replayTaskHash(normalizedTask) !== run.taskHash
+      } catch {
+        // A card that no longer validates is changed past recognition.
+        taskChanged = true
+      }
+    } else {
+      // A missing/unreadable/invalid card cannot vouch for the task the run
+      // measured; ask for a human instead of silently treating it as unchanged.
+      taskChanged = true
     }
-    // A deleted card is not a change: the run is the surviving record of it.
-    if (currentTask === null) return null
-    try {
-      return replayTaskHash(validateReplayTask(currentTask, run.task)) !== run.taskHash
-    } catch {
-      // A card that no longer validates is changed past recognition.
-      return true
+  }
+  const maxAgeDays = Number(config.REPLAY_MAX_RUN_AGE_DAYS)
+  let runAgeDays: number | null = null
+  let runStale = false
+  if (typeof run.finished === 'string') {
+    const at = Date.parse(run.finished)
+    if (Number.isFinite(at)) {
+      runAgeDays = (now - at) / 86_400_000
+      if (Number.isFinite(maxAgeDays) && maxAgeDays > 0 && runAgeDays > maxAgeDays) runStale = true
     }
-  })()
+  }
+  const cardMismatch: string[] = []
+  if (currentTask && taskChanged !== true) {
+    const cardRuns = Number((currentTask as Record<string, unknown>).runs ?? 3)
+    const requested = Number(run.runsRequested ?? run.runs ?? 0)
+    if (Number.isFinite(cardRuns) && requested !== cardRuns) {
+      cardMismatch.push(`runs-requested:${requested}!=${cardRuns}`)
+    }
+    const taskRecord = currentTask as Record<string, unknown>
+    const cardMin = taskRecord.min_effect ?? taskRecord.minEffect
+    const runMin = run.minEffect
+    if ((cardMin !== undefined || runMin !== undefined) && Number(cardMin) !== Number(runMin)) {
+      cardMismatch.push(`min-effect:${runMin ?? 'none'}!=${cardMin ?? 'none'}`)
+    }
+  }
 
-  const contractCheck = run.contract ? verifyReplayContract(run, null, cwd) : { ok: true, reason: null }
+  let expectedPolicyHash: string | null = null
+  if (currentTask && typeof run.evidence?.effectivePolicyHash === 'string') {
+    try {
+      expectedPolicyHash = resolveEffectiveReplayPolicy(
+        validateReplayTask(currentTask, run.task),
+        config,
+      ).effectivePolicyHash
+    } catch {
+      expectedPolicyHash = null
+    }
+  }
+  const contractCheck = verifyReplayContract(run, null, cwd, {
+    config,
+    expectedEffectivePolicyHash: expectedPolicyHash,
+  })
 
   proposal.replay = {
     runId,
+    // Re-read from the run file on this call; a stored snapshot is not proof.
+    hydrated: true,
     // No `cases` key: the runner executes one baseline/candidate pair, and a
     // field fixed at 1 implied a multi-case feature that does not exist.
     runs: run.runs,
@@ -733,9 +1044,17 @@ export function hydrateReplay(
     delta: Number.isFinite(run.delta) ? run.delta : (run.candidate?.mean ?? 0) - (run.baseline?.mean ?? 0),
     ...(Number.isFinite(run.se) ? { se: run.se } : {}),
     ...(Number.isFinite(run.minEffect) ? { minEffect: run.minEffect } : {}),
+    ...(Number.isFinite(run.sigmaMultiplier) ? { sigmaMultiplier: run.sigmaMultiplier } : {}),
     warnings: Array.isArray(run.warnings) ? run.warnings : [],
     parseErrors: Number(run.parseErrors ?? 0),
     baselineUnscored: run.baselineUnscored === true,
+    evaluator,
+    ...(run.test ? { test: run.test } : {}),
+    ...(run.scoreSpec ? { scoreSpec: run.scoreSpec } : {}),
+    ...(run.minPassDelta !== undefined ? { minPassDelta: run.minPassDelta } : {}),
+    ...(typeof run.orderSeed === 'string' ? { orderSeed: run.orderSeed } : {}),
+    stateChanged: run.stateChanged === true,
+    stateContaminated: run.stateContaminated === true,
     ...(run.passes ? { passes: run.passes } : {}),
     ...(typeof run.input === 'string' ? { input: run.input } : {}),
     ...(typeof run.baselineHash === 'string' ? { baselineHash: run.baselineHash } : {}),
@@ -743,7 +1062,36 @@ export function hydrateReplay(
     task: typeof run.task === 'string' ? run.task : null,
     taskHash: typeof run.taskHash === 'string' ? run.taskHash : null,
     taskChanged: taskChanged === true,
-    ...(run.contract ? { contract: run.contract, contractChanged: !contractCheck.ok, contractReason: contractCheck.reason } : {}),
+    taskStatus,
+    ...(run.contract ? { contract: run.contract } : {}),
+    contractChanged: !contractCheck.ok,
+    ...(contractCheck.reason ? { contractReason: contractCheck.reason } : {}),
+    integrity,
+    ...(integrityReason ? { integrityReason } : {}),
+    verdictInconsistent,
+    legacy,
+    ...(recompute.ok
+      ? {
+          recomputed: {
+            verdict: recompute.verdict,
+            baselinePasses: recompute.baselinePasses,
+            candidatePasses: recompute.candidatePasses,
+            delta: recompute.delta,
+            se: recompute.se,
+            ...(typeof recompute.significant === 'boolean' ? { significant: recompute.significant } : {}),
+          },
+        }
+      : {}),
+    ...(runAgeDays !== null ? { runAgeDays } : {}),
+    runStale,
+    foreign,
+    inputChanged,
+    ...(cardMismatch.length > 0 ? { cardMismatch } : {}),
+    ...(typeof run.runDigest === 'string' ? { runDigest: run.runDigest } : {}),
+    ...(typeof run.candidateDigest === 'string' ? { candidateDigest: run.candidateDigest } : {}),
+    ...(typeof run.taskDigest === 'string' ? { taskDigest: run.taskDigest } : {}),
+    ...(typeof run.inputDigestBefore === 'string' ? { inputDigestBefore: run.inputDigestBefore } : {}),
+    ...(typeof run.inputDigestAfter === 'string' ? { inputDigestAfter: run.inputDigestAfter } : {}),
     // Which attempt of this measurement this run was. Derived here, from the
     // runs the store still holds, so `accept` sees a proposal waiting while more
     // runs appeared; `classify` reads it and never touches the filesystem.
@@ -763,6 +1111,7 @@ export function hydrateReplay(
           verifiable: recordsHash,
           stale: stale === true,
           candidateHash,
+          ...(typeof run.candidateDigest === 'string' ? { candidateDigest: run.candidateDigest } : {}),
           candidateBound: candidateHash !== null,
           candidateVerified,
           ...(candidateExpected === null ? {} : { candidateExpected }),

@@ -9,11 +9,13 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { INDEX_SKILL, MEMORY_SKILL, applyExport, descriptionOf, generateIndexSkill, tierOf, formatExportPlan, MAX_CLAIM_CHARS, generateMemorySkill, planExport, renderMemorySkill, selectTargets, targetRoot, unusableSkill } from './export.js'
+import { INDEX_SKILL, MEMORY_SKILL, appendCleanupFailure, applyExport, descriptionOf, generateIndexSkill, tierOf, formatExportPlan, MAX_CLAIM_CHARS, generateMemorySkill, planExport, renderMemorySkill, selectTargets, targetRoot, unusableSkill } from './export.js'
+import { markSnapshotsRevokedForStore, recordLocalTombstones, normalizeRevocations } from './export-links.js'
 import { allAdapters } from './adapters.js'
 import { activeMemory, lifecycleOf } from './lifecycle.js'
 import { discoverProjectRoot } from './scope.js'
-import { teamForConfig } from './team.js'
+import { revocationTimeOf, revocationUpdatedAt, teamForConfig, writeTeamStateCache } from './team.js'
+import type { TeamRevoked } from './team.js'
 import { preflightTeamHostExport } from './skill-admission.js'
 import { SKILL_NAME, ValidationError } from './validate.js'
 import { StoreRecoveryError, appendLedger, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.js'
@@ -130,6 +132,11 @@ export function cmdExport(flags: CliFlags, cwd: string) {
   // own view and leaves the team source alone. Loaded before the tiers so a team
   // skill's own `tier` can decide whether it is linked or listed.
   const config = loadConfig(base, home)
+  // Team policy also gates user-scope host writes when a team source is
+  // configured (POLICY-010 / SPEC-26 REVOCATION-001): a same-named local copy
+  // must not silently bypass a team denial or revocation. The fallback `team`
+  // below still controls which team skills are linked for user scope.
+  const resolvedTeam = teamForConfig(config, { cwd: base, home })
   const team: LoadedTeam =
     scope === 'project'
       ? teamForConfig(config, { cwd: base, home })
@@ -157,26 +164,47 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     scope,
     cwd: base,
     home,
-    team,
+    team: resolvedTeam,
     source: 'export',
   })
   const teamTrust = preflight.skillTrust
   const blocking = preflight.blocking
   const admissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
-  const refusalNames = [...new Set([...blocking.deniedSkills, ...blocking.unknownSkills])]
+  const refusalNames = [
+    ...new Set([
+      ...blocking.deniedSkills,
+      ...blocking.unknownSkills,
+      ...(((blocking as { revokedSkills?: string[] }).revokedSkills) ?? []),
+    ]),
+  ]
   const refusalMessage = admissionRefusal
     ? `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
       `(${blocking.blockingReasons.join(', ') || 'unknown'})`
     : null
-  const pruneNames = [
-    ...new Set([
-      ...((team.revoked ?? []).map((item) => item.name)),
-      ...((team.blocked ?? []).map((item) => item.name)),
-      ...((teamTrust?.skills ?? [])
-        .filter((skill) => skill.admission === 'denied' || skill.admission === 'excluded' || skill.admission === 'unknown')
-        .map((skill) => skill.skill)),
-    ]),
+  const teamRevokedEntries = normalizeRevocations(resolvedTeam.revoked ?? [])
+  const revokedUpdatedAt = revocationUpdatedAt(teamRevokedEntries)
+  const revocationWarnings = teamRevokedEntries.length > 0 && teamRevokedEntries.some((entry) => !revocationTimeOf(entry))
+    ? [{ code: 'revocation-time-unknown', detail: `team revocation entries without revokedAt/since: ${teamRevokedEntries.filter((entry) => !revocationTimeOf(entry)).map((entry) => entry.name).join(', ')}` }]
+    : []
+  const pruneEntries: TeamRevoked[] = [
+    ...teamRevokedEntries,
+    ...((resolvedTeam.blocked ?? []).map((item) => ({ name: item.name, reason: item.reason ?? null, since: null, status: 'revoked' as const }))),
   ]
+  // Denied/unknown/collision names need name-level cleanup entries; versioned
+  // tombstone entries keep matching by digest/version only.
+  for (const name of [
+    ...(blocking.deniedSkills ?? []),
+    ...(blocking.unknownSkills ?? []),
+    ...(((blocking as { revokedSkills?: string[] }).revokedSkills) ?? []),
+    ...((teamTrust?.skills ?? [])
+      .filter((skill) => skill.admission === 'denied' || skill.admission === 'excluded' || skill.admission === 'unknown')
+      .map((skill) => skill.skill)),
+  ]) {
+    if (!pruneEntries.some((entry) => entry.name === name && (entry.status !== 'tombstone'))) {
+      const hasNameLevel = pruneEntries.some((entry) => entry.name === name && !entry.version && !entry.sha256 && !entry.packageDigest && entry.status !== 'tombstone')
+      if (!hasNameLevel) pruneEntries.push({ name, reason: null, since: null, status: 'revoked' })
+    }
+  }
   const admittedNames = teamTrust
     ? new Set(teamTrust.skills.filter((skill) => skill.admission === 'admitted').map((skill) => skill.skill))
     : null
@@ -184,6 +212,14 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     ? (team.skills ?? [])
     : (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
   const admissionLedgerRecord = () => preflight.ledgerRecord
+  // POLICY-009: the digest admitted for each team skill travels with the plan
+  // so `applyExport` can refuse if the file changed between admission and the
+  // link write.
+  const admittedDigests = new Map(
+    (teamTrust?.skills ?? [])
+      .filter((skill) => skill.admission === 'admitted' && typeof skill.skillSha256 === 'string')
+      .map((skill) => [skill.skill, skill.skillSha256 as string]),
+  )
 
   // Which skills load every turn and which wait for a matching task. The tier
   // lives in the body's frontmatter, so it travels with the skill — including a
@@ -212,18 +248,23 @@ export function cmdExport(flags: CliFlags, cwd: string) {
       cwd: base,
       home,
       teamSkills: [],
-      teamRoot: team.root ?? null,
-      teamRoots: team.roots ?? [],
+      teamRoot: resolvedTeam.root ?? null,
+      teamRoots: resolvedTeam.roots ?? [],
       tiers: {},
-      revokedSkills: pruneNames,
+      revokedSkills: pruneEntries,
+      cleanupOnly: true,
     }).filter(
       (plan) =>
-        plan.action === 'remove' &&
-        (plan.level === 'team' ||
-          (team.roots ?? (team.root ? [team.root] : [])).some(
-            (r) => typeof plan.source === 'string' && plan.source.startsWith(`${path.join(r, 'skills')}${path.sep}`),
-          )),
+        (plan.action === 'remove' &&
+          (plan.level === 'team' ||
+            Boolean(plan.revocation) ||
+            Boolean(plan.copy) ||
+            (resolvedTeam.roots ?? (resolvedTeam.root ? [resolvedTeam.root] : [])).some(
+              (r) => typeof plan.source === 'string' && plan.source.startsWith(`${path.join(r, 'skills')}${path.sep}`),
+            ))) ||
+        plan.hostCopyUnmanaged === true,
     )
+    const storeRoot = layout(scope, { cwd: base, home }).root
     if (flags.write) {
       try {
         withStoreLock(
@@ -232,13 +273,18 @@ export function cmdExport(flags: CliFlags, cwd: string) {
             assertNoPendingStoreTx(scope, { cwd: base, home })
             const record = admissionLedgerRecord()
             if (record) appendLedger(scope, record, { cwd: base, home })
-            results = cleanupPlans.map((plan) => applyExport(plan, { write: true }))
+            if (resolvedTeam.usable) writeTeamStateCache({ cwd: base, home, team: resolvedTeam })
+            results = cleanupPlans.map((plan) => applyExport(plan, { write: true, storeRoot, scope }))
           },
           { cwd: base, home },
         )
       } catch (err) {
         if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
         throw err
+      }
+      if (teamRevokedEntries.length > 0) {
+        recordLocalTombstones(storeRoot, teamRevokedEntries)
+        markSnapshotsRevokedForStore(storeRoot, teamRevokedEntries)
       }
     } else {
       results = cleanupPlans.map((plan) => applyExport(plan, { write: false }))
@@ -261,6 +307,7 @@ export function cmdExport(flags: CliFlags, cwd: string) {
         const record = admissionLedgerRecord()
         if (record) appendLedger(scope, record, { cwd: base, home })
       }
+      if (flags.write && resolvedTeam.usable) writeTeamStateCache({ cwd: base, home, team: resolvedTeam })
       const generatedIndex = flags.uninstall
         ? { name: INDEX_SKILL, entries: 0, retained: true }
         : generateIndexSkill(scope, { cwd: base, home, tiers, teamSkills, dryRun: !flags.write })
@@ -281,19 +328,75 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     if (index.error) die(index.error, 3)
     if (memory.error) die(memory.error, 3)
 
+    const storeRoot = layout(scope, { cwd: base, home }).root
     results = planExport(scope, targets, {
       cwd: base,
       home,
       uninstall: flags.uninstall,
       teamSkills: effectiveTeamSkills,
-      teamRoot: team.root ?? null,
-      teamRoots: team.roots ?? [],
+      teamRoot: resolvedTeam.root ?? null,
+      teamRoots: resolvedTeam.roots ?? [],
       tiers,
-      revokedSkills: pruneNames,
-    }).map((plan) => applyExport(plan, { write: flags.write }))
+      revokedSkills: pruneEntries,
+    }).map((plan) => {
+      const contentDigest = plan.level === 'team' && plan.action === 'create' ? admittedDigests.get(plan.skill) : undefined
+      return applyExport(contentDigest ? { ...plan, contentDigest } : plan, { write: flags.write, storeRoot, scope })
+    })
+    if (flags.write && teamRevokedEntries.length > 0) {
+      recordLocalTombstones(storeRoot, teamRevokedEntries)
+      markSnapshotsRevokedForStore(storeRoot, teamRevokedEntries)
+    }
   }
   const changed = results.filter((r) => r.action === 'create' || r.action === 'remove')
   const refused = results.filter((r) => r.action === 'conflict' || r.action === 'error')
+  const contentChanged = results.filter(
+    (r) => r.action === 'error' && typeof r.reason === 'string' && r.reason.includes('team-content-changed'),
+  )
+  if (flags.write) {
+    for (const result of results) {
+      if (result.action !== 'error') continue
+      if (!result.cleanup && !result.copy && !result.revocation) continue
+      appendCleanupFailure(
+        scope,
+        {
+          event: result.copy ? 'skill:cleanup-failed' : 'host:cleanup-failed',
+          target: result.target ?? null,
+          skill: result.skill,
+          dest: result.dest,
+          reason: result.reason ?? 'cleanup failed',
+          code: (result as { code?: string }).code ?? 'ERR_CLEANUP_FAILED',
+          cleanupKind: result.copy ? 'host-copy' : 'host-link',
+        },
+        { cwd: base, home },
+      )
+    }
+  }
+  if (contentChanged.length > 0 && flags.write && teamTrust && preflight.ledgerRecord) {
+    // The pre-write check already refused when content drifted; this is the
+    // narrow race between plan and link write. Record the refusal so the
+    // ledger's last word is not the earlier `ok: true`.
+    const names = [...new Set(contentChanged.map((r) => r.skill))]
+    const baseRecord = preflight.ledgerRecord
+    const refusalRecord = {
+      ...baseRecord,
+      ok: false,
+      sourceProblems: [...new Set([...(baseRecord.sourceProblems ?? []), 'team-content-changed'])],
+      decisions: baseRecord.decisions.map((decision) =>
+        names.includes(decision.skill)
+          ? {
+              ...decision,
+              admission: 'unknown',
+              reasons: [...new Set([...decision.reasons, 'team-content-changed'])].sort(),
+            }
+          : decision,
+      ),
+    }
+    try {
+      withStoreLock(scope, () => appendLedger(scope, refusalRecord, { cwd: base, home }), { cwd: base, home })
+    } catch {
+      /* the export refusal below is still reported; doctor surfaces ledger errors */
+    }
+  }
   // Store artefacts are changes too, and counting only the links made the
   // summary lie in the case that matters most: an accepted memory that has no
   // new skill to link regenerates `nebis-memory` and nothing else, so the run
@@ -339,6 +442,8 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     // success for a command that is about to exit 5.
     admissionRefusal
       ? `${verb} refused — team admission gate`
+      : contentChanged.length > 0
+        ? `${verb} refused — team content changed after admission`
       : flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
         ? `${verb} (nothing written — ${refused.length} path(s) refused)`
         : flags.write
@@ -352,7 +457,17 @@ export function cmdExport(flags: CliFlags, cwd: string) {
             `${blocking.warnings.length} heuristic warning(s))`,
         ]
       : []),
+    ...(teamRevokedEntries.length > 0
+      ? [
+          `revocation: ${teamRevokedEntries.length} withdrawn entr${teamRevokedEntries.length === 1 ? 'y' : 'ies'} — ` +
+            `revocationUpdatedAt=${revokedUpdatedAt ?? 'unknown'} (${teamRevokedEntries.map((entry) => `${entry.name}${revocationTimeOf(entry) ? `@${revocationTimeOf(entry)}` : ''}`).join(', ')})`,
+        ]
+      : []),
+    ...revocationWarnings.map((warning) => `warning: ${warning.code}: ${warning.detail}`),
     ...(admissionRefusal ? [`refused: ${refusalMessage}`] : []),
+    ...(contentChanged.length > 0
+      ? [`refused: team skill admission refused: ${[...new Set(contentChanged.map((r) => r.skill))].join(', ')} (team-content-changed)`]
+      : []),
     `memory: ${MEMORY_SKILL} — ${memoryNote}`,
     ...(index.entries > 0 || index.removed
       ? [
@@ -401,6 +516,22 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     memory,
     index,
     skillTrust: teamTrust,
+    admissionResult: teamTrust?.admissionResult ?? null,
+    revocationUpdatedAt: revokedUpdatedAt,
+    revocation: {
+      updatedAt: revokedUpdatedAt,
+      warnings: revocationWarnings,
+      entries: teamRevokedEntries.map((entry) => ({
+        name: entry.name,
+        version: entry.version ?? null,
+        packageDigest: entry.packageDigest ?? null,
+        sha256: entry.sha256 ?? null,
+        revokedAt: revocationTimeOf(entry),
+        since: entry.since ?? null,
+        status: entry.status ?? 'revoked',
+        reason: entry.reason ?? null,
+      })),
+    },
     targets: targets.map((target) => ({
       id: target.id,
       label: target.label,
@@ -420,6 +551,9 @@ export function cmdExport(flags: CliFlags, cwd: string) {
       // the JSON projection forgets is a field that only half exists.
       note: r.note ?? null,
       applied: r.applied ?? false,
+      ...(r.copy ? { copy: true } : {}),
+      ...(r.hostCopyUnmanaged ? { hostCopyUnmanaged: true, code: 'host-copy-unmanaged' } : {}),
+      ...(r.action === 'error' && typeof (r as { code?: unknown }).code === 'string' ? { code: (r as { code: string }).code } : {}),
     })),
   }
   // A non-zero exit still owes `--json` the documented `{error, code}` fields;
@@ -430,6 +564,11 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     lines.join('\n'),
     admissionRefusal
       ? { code: EXIT_CODES.REFUSED, error: refusalMessage }
+      : contentChanged.length > 0
+        ? {
+            code: EXIT_CODES.REFUSED,
+            error: `team skill admission refused: ${[...new Set(contentChanged.map((r) => r.skill))].join(', ')} (team-content-changed)`,
+          }
       : refused.length > 0
         ? { code: EXIT_CODES.PARTIAL, error: `${refused.length} path(s) refused — existing files were not overwritten` }
         : {},

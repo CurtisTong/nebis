@@ -1,10 +1,22 @@
 {
   "id": "rt-example-docker",
-  "description": "The same numeric card in a container: run it when the toolchain is not on the host or the measurement must not touch it. No network unless the card asks for it.",
+  "description": "A pass/fail card in a container with an Evaluator Contract: run it when the toolchain is not on the host or the measurement must not touch it. No network unless the card asks for it. The receipt is printed on stdout; for a numeric container card write the receipt to a path inside the mounted workspace and keep the metric on stdout.",
   "target": "example-skill",
-  "runs": 5,
-  "score": { "type": "number" },
+  "runs": 3,
+  "score": { "type": "exit" },
   "executor": { "type": "docker", "image": "node:22-alpine" },
-  "baseline": { "cmd": "node -e \"console.log(10)\"" },
-  "candidate": { "cmd": "node -e \"console.log(12)\"" }
+  "baseline": {
+    "cmd": "node -e \"const r={schema:'nebis-evaluator-receipt/v1',evaluatorDigest:process.env.NEBIS_EVALUATOR_DIGEST,inputDigest:process.env.NEBIS_EVALUATOR_INPUT_DIGEST,total:1,failed:1,assertions:[{id:'candidate-behavior',passed:false}]};console.log(JSON.stringify(r));process.exit(1)\""
+  },
+  "candidate": {
+    "cmd": "node -e \"const r={schema:'nebis-evaluator-receipt/v1',evaluatorDigest:process.env.NEBIS_EVALUATOR_DIGEST,inputDigest:process.env.NEBIS_EVALUATOR_INPUT_DIGEST,total:1,failed:0,assertions:[{id:'candidate-behavior',passed:true}]};console.log(JSON.stringify(r));process.exit(0)\""
+  },
+  "contract": {
+    "assertions": [
+      { "id": "candidate-behavior", "description": "The candidate satisfies the declared behavior", "required": true }
+    ],
+    "minAssertions": 1,
+    "rejectEmptyAssertions": true,
+    "receipt": { "format": "nebis-evaluator-receipt/v1", "required": true }
+  }
 }

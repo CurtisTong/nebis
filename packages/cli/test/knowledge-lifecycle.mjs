@@ -410,11 +410,19 @@ test('P1-02: zero-proposal close, batch cancel and missing-evidence refusal stay
 test('P1-02: L2 behavior verification projects consistently and never becomes a fake L3 claim', (t) => {
   const fx = fixture(t)
   fx.init()
+  // SPEC-23: this fixture predates the Evaluator Contract; opt into the
+  // explicit legacy evaluator mode so the L2 lifecycle projection is still
+  // exercised end to end (the contract path is covered by replay-evaluator-contract).
+  fx.config({ REPLAY_ALLOW_LEGACY_EVALUATOR: true })
 
   const body = '---\nname: l2-skill\ndescription: replay verified skill\n---\n\nRun the offline check first.\n'
   fs.mkdirSync(path.join(fx.store, 'replay/candidates'), { recursive: true })
   fs.mkdirSync(path.join(fx.store, 'replay/tasks'), { recursive: true })
   fs.writeFileSync(path.join(fx.store, 'replay/candidates/l2-skill.md'), body)
+  // The counter lives outside the workspace: a legacy card may still be L2, but
+  // a baseline that writes into the shared workspace is state-contaminated and
+  // refused even in legacy mode.
+  const counter = path.join(fx.root, 'l2-counter.txt')
   fs.writeFileSync(
     path.join(fx.store, 'replay/tasks/rt-l2.json'),
     JSON.stringify({
@@ -422,8 +430,9 @@ test('P1-02: L2 behavior verification projects consistently and never becomes a 
       target: 'l2-skill',
       runs: 3,
       score: { type: 'exit', expect: 0 },
+      env: { NEBIS_TEST_COUNTER: counter },
       baseline: {
-        cmd: 'n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; if [ $n -eq 1 ]; then exit 0; else exit 1; fi',
+        cmd: `node -e "const fs=require('node:fs');let n=0;try{n=Number(fs.readFileSync(process.env.NEBIS_TEST_COUNTER,'utf8'))||0}catch{};fs.writeFileSync(process.env.NEBIS_TEST_COUNTER,String(n+1));process.exit(n===0?0:1)"`,
       },
       candidate: { cmd: 'exit 0', artifact: '.nebis/replay/candidates/l2-skill.md' },
     }),

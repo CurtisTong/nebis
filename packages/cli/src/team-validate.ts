@@ -19,11 +19,14 @@ import { findSecrets } from './secrets.js'
 import { diagnoseTeamSkills, reportBlocking } from './skill-trust.js'
 import {
   loadTeamNode,
+  manifestRevocations,
   readManifest,
   readTeamSkills,
+  revocationUpdatedAt,
   teamPolicyHash,
   verifyTeamNodeSignature,
   type TeamManifestData,
+  type TeamNode,
   type TeamProblem,
   type TeamSkill,
 } from './team.js'
@@ -51,6 +54,8 @@ export interface ValidateTeamPayload {
   dir: string
   policyHash: string | null
   trustedPolicyHash: string | null
+  publishedAt?: string | null
+  revocationUpdatedAt?: string | null
   checked: { pages: number; skills: number }
   errors: TeamValidationProblem[]
   warnings: TeamValidationProblem[]
@@ -73,6 +78,7 @@ interface ValidatePageInput {
   dir: string
   assetsDir: string
   manifest: TeamManifestData
+  effectivePolicy: TeamManifestData['policy']
   currentPolicyHash: string
   scoped: boolean
   fullText: string
@@ -260,6 +266,7 @@ function validatePage({
   dir,
   assetsDir,
   manifest,
+  effectivePolicy,
   currentPolicyHash,
   scoped,
   fullText,
@@ -318,10 +325,12 @@ function validatePage({
     errors.push(err('secret', file, `page contains secret-like content: ${secretKinds.join(', ')}`))
   }
   if (kind === 'skill') {
-    if (manifest.policy.publish.allowSkills !== true) {
+    // POLICY-006: page checks use the merged effective policy (parent + child),
+    // not the child manifest's raw policy.
+    if (effectivePolicy.publish.allowSkills !== true) {
       errors.push(err('skill-publish-disabled', file, 'team policy does not allow publishing skills'))
     }
-    if (manifest.policy.replay.requireIsolation === true) {
+    if (effectivePolicy.replay.requireIsolation === true) {
       if (!meta.nebis_replay_run) {
         errors.push(err('skill-replay-missing', file, 'skill page is missing nebis_replay_run'))
       }
@@ -335,7 +344,7 @@ function validatePage({
         errors.push(err('skill-replay-not-isolated', file, 'skill replay mount must be ro or snapshot'))
       }
     }
-    if (manifest.policy.replay.requireImageDigest === true) {
+    if (effectivePolicy.replay.requireImageDigest === true) {
       if (!/@sha256:[a-f0-9]{64}$/i.test(meta.nebis_replay_image ?? '')) {
         errors.push(err('skill-replay-no-image-digest', file, 'skill replay image must be pinned with @sha256:<64hex>'))
       }
@@ -373,6 +382,8 @@ export function validateTeamRepo({
         dir: root,
         policyHash: null,
         trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+        publishedAt: null,
+        revocationUpdatedAt: null,
         checked: { pages: 0, skills: 0 },
         errors,
         warnings: [],
@@ -392,6 +403,8 @@ export function validateTeamRepo({
         dir: root,
         policyHash: null,
         trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+        publishedAt: null,
+        revocationUpdatedAt: null,
         checked: { pages: 0, skills: 0 },
         errors,
         warnings: [],
@@ -401,15 +414,18 @@ export function validateTeamRepo({
   }
   let effectivePolicy = manifest.policy
   let inheritedProblems: TeamProblem[] = []
+  let inheritedNode: TeamNode | null = null
   if (Array.isArray(manifest.extends) && manifest.extends.length > 0) {
-    const node = loadTeamNode(root)
-    if (!node.usable) {
-      inheritedProblems = node.problems
-      for (const item of node.problems) {
+    inheritedNode = loadTeamNode(root)
+    // POLICY-003/004: parent problems and skills are always part of the
+    // diagnosis, whether or not the parent node is usable.
+    inheritedProblems = inheritedNode.problems
+    if (!inheritedNode.usable) {
+      for (const item of inheritedNode.problems) {
         errors.push(err(item.kind, relFile(root, item.file), item.detail))
       }
-    } else if (node.effectivePolicy) {
-      effectivePolicy = node.effectivePolicy
+    } else if (inheritedNode.effectivePolicy) {
+      effectivePolicy = inheritedNode.effectivePolicy
     }
   }
   const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy)
@@ -509,6 +525,7 @@ export function validateTeamRepo({
         dir: root,
         assetsDir,
         manifest,
+        effectivePolicy,
         currentPolicyHash,
         scoped,
         fullText: text,
@@ -540,6 +557,7 @@ export function validateTeamRepo({
     sourceProblems: skillSourceProblems,
     loadedSkills: loadedTeamSkills,
     skillProblems,
+    ...(inheritedNode ? { node: inheritedNode } : {}),
     signature: {
       status: effectivePolicy?.skills?.requireSignature === true
         ? (sigProblem ? 'failed' : 'verified')
@@ -549,6 +567,15 @@ export function validateTeamRepo({
   })
   const blocking = reportBlocking(skillTrust)
   const warnings: TeamValidationProblem[] = [...blocking.warnings]
+  const revocationEntries = inheritedNode ? (inheritedNode.revoked ?? []) : manifestRevocations(manifest)
+  const revocationUpdated = revocationUpdatedAt(revocationEntries)
+  if (revocationEntries.length > 0 && !revocationUpdated) {
+    warnings.push({
+      code: 'revocation-time-unknown',
+      file: 'nebis-team.json',
+      detail: 'revoked entries have no revokedAt/since timestamp; offline revocation last-updated time is unknown',
+    })
+  }
   for (const skill of skillTrust.skills) {
     for (const reason of skill.reasons ?? []) {
       if (reason.code === 'skill-revoked') continue
@@ -560,7 +587,8 @@ export function validateTeamRepo({
       errors.push(err(reason.code, reason.file, reason.detail))
     }
   }
-  const activeMandatory = loadedTeamSkills
+  const mandatoryPool = inheritedNode?.usable ? inheritedNode.skills : loadedTeamSkills
+  const activeMandatory = mandatoryPool
     .filter((skill) => skill.mandatory === true && skill.status !== 'deprecated')
     .map((skill) => {
       const line = JSON.stringify({
@@ -603,6 +631,8 @@ export function validateTeamRepo({
       dir: root,
       policyHash: currentPolicyHash,
       trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+      publishedAt: manifest.publishedAt ?? null,
+      revocationUpdatedAt: revocationUpdated,
       checked: { pages: checkedPages, skills: checkedSkills },
       errors,
       warnings,

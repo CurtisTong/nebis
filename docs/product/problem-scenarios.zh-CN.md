@@ -424,7 +424,7 @@ nebis promote --projects <projectA>,<projectB> --write --json
 **限制**
 
 - `replay run` 是内核唯一执行命令的入口；本地 `local` 回放必须显式 `--allow-unsafe-local`；团队/CI 建议配置 `REPLAY_EXECUTOR: "docker"`、`REPLAY_REQUIRE_ISOLATION: true` 与 `REPLAY_REQUIRE_IMAGE_DIGEST: true`。
-- 回放检查 `candidateHash`、退出码、交替采样标准误与尝试次数，但无法发现空洞的校验脚本或语义级信息泄漏，也不保证真实任务收益。
+- 回放要求 Evaluator Contract（`contract.assertions` + `nebis-evaluator-receipt/v1` 回执），检查 `candidateHash`、退出码、平衡随机顺序、工作区状态与尝试次数，并对 exit/binary 用 Fisher、number/ratio 用 Welch t；没有断言、没有有效回执、或候选样本声称成功却报告 required 断言失败的 checker 会被拒绝；声明了断言并持续输出一致有效回执的空转 checker 仍可能通过——契约不证明断言测对了行为，也无法发现语义级信息泄漏或保证真实任务收益。
 - `beforeAfter` 只是提案方写的两段例子，默认未被自动执行；L1 不代表行为验证。
 - `promote` 不调用模型；过期来源会阻断；个人作用域中曾被回滚的条目默认跳过（显式 `--force` 才覆盖）。
 - L3 基线对照/真实任务评估的完整契约与当前状态见[Replay、验证等级与 Promotion 指南](../guides/replay-and-promotion.zh-CN.md)；当前仓库没有真实外部效果评估结果，不把 L2 写成 L3。

@@ -9,7 +9,7 @@ import path from 'node:path'
 import { BackupError, applyRestore, planBackup, planRestore, readBackup, writeBackup } from './backup.js'
 import { VERSION, die, out } from './cli-core.js'
 import { defaultWriteScope } from './scope.js'
-import { layout, withStoreLock } from './store.js'
+import { ensureMachineIgnore, layout, withStoreLock } from './store.js'
 import { exists } from './util.js'
 import type { BackupPlan, BackupSkippedEntry, BackupWriteResult, RestoreApplyResult, RestorePlan } from './backup.js'
 import type { CliFlags } from './types.js'
@@ -117,15 +117,25 @@ export function cmdRestore(flags: CliFlags, args: string[], cwd: string) {
       return plan
     }
     const result: RestorePlan | RestoreApplyResult = flags.write
-      ? withStoreLock(scope, () => applyRestore({ plan: freshPlan(), backupDir, exact }), { cwd, home })
+      ? withStoreLock(scope, () => {
+          // A store created by an older kernel lacks newer machine-local
+          // entries (notably `.restore-quarantine/`); restore is a write path,
+          // so backfill the ignore rules before it can create that directory.
+          ensureMachineIgnore(root, scope)
+          return applyRestore({ plan: freshPlan(), backupDir, exact })
+        }, { cwd, home })
       : freshPlan()
     const changed = result.changes.filter((entry) => entry.action !== 'unchanged')
     const modeLabel = result.mode === 'exact' ? 'exact (extra files quarantined)' : 'safe (extra files preserved)'
+    const ledgerCheckpointNote =
+      'restore replaces ledger.jsonl with the backup copy (history rolls back to the backup point); ' +
+      'verify an externally stored checkpoint with `nebis ops ledger checkpoint verify` to detect a rewritten or truncated history'
     const lines = [
       result.dryRun ? `restore plan (${modeLabel}, dry run — add --write to apply)` : `restore complete (${modeLabel})`,
       `scope: ${scope}`,
       `backup: ${backupDir} (created ${result.manifest.createdAt ?? 'unknown'})`,
       `target: ${root}`,
+      `ledger history: ${ledgerCheckpointNote}`,
       `changes: create ${result.counts.create}, update ${result.counts.update}, unchanged ${result.counts.unchanged}, ${result.mode === 'exact' ? 'quarantine' : 'preserved'} extra ${result.counts.extra}`,
       ...changed.map((entry) => `  ${entry.action} ${entry.path} (${entry.size} bytes${entry.action === 'update' ? `, was ${entry.currentSize} bytes` : ''})`),
       ...(result.extra.length > 0
@@ -135,6 +145,9 @@ export function cmdRestore(flags: CliFlags, args: string[], cwd: string) {
               : 'preserved (not in backup; left untouched in safe mode — use --exact to quarantine them):',
             ...result.extra.map((entry) => `  ${entry.path} (${entry.size} bytes)`),
           ]
+        : []),
+      ...(result.mode === 'exact'
+        ? ['exact quarantine: extra files are retained in .restore-quarantine/ (machine-local, gitignored); delete manually only after audit review']
         : []),
       ...(result.pendingTransaction
         ? [
@@ -169,6 +182,7 @@ export function cmdRestore(flags: CliFlags, args: string[], cwd: string) {
         quarantineDir: result.dryRun ? null : (result.quarantineDir ?? null),
         consistency: result.dryRun ? null : (result.consistency ?? null),
         pendingTransaction: result.pendingTransaction,
+        ledgerCheckpointNote,
         verified: true,
         written: !result.dryRun,
         restored: result.dryRun ? 0 : result.restored,

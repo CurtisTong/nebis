@@ -22,6 +22,7 @@
  */
 
 import { spawnSync, type SpawnSyncReturns } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -35,15 +36,25 @@ import {
   ENV_NAME,
   buildReplayEnv,
   canonicalJson,
+  checkEvaluatorReceipt,
+  contractForInput,
   computeContractHashes,
   environmentDigest,
   environmentHash,
   evaluatorScoreSpec,
+  evaluatorSummaryOf,
   isSecretName,
+  parseContractSpec,
+  parseEvaluatorReceipt,
+  RECEIPT_SCHEMA,
+  replayInputDigest,
+  replayTaskDigest,
   replayTaskHash,
   verifyReplayContract,
   type NormalizedReplayTask,
+  type ReceiptExpectation,
   type ReplayCommandResult,
+  type ReplayEvaluatorSummary,
   type ReplayRunRecord,
   type ReplaySampleResult,
   type ReplayScoreOutcome,
@@ -51,10 +62,10 @@ import {
   type ReplayTaskSide,
 } from './replay-contract.js'
 import { evaluateSemanticScore, validateSemanticScore } from './replay-semantic.js'
-import { copySnapshot, normalizeSnapshotSpec } from './replay-snapshot.js'
+import { copySnapshot, copyWorkspaceForSample, normalizeSnapshotSpec, workspaceDigest } from './replay-snapshot.js'
 import { DOCKER_IMAGE, dockerArgs, dockerSecurityBaseline, type ResolvedExecutor } from './replay-docker.js'
 import { assertDockerAvailable, resolveEffectiveReplayPolicy, type DockerProbe } from './replay-policy.js'
-import { combinedSigma, exitVerdict, intervalOf, standardError, stats, verdictOf } from './replay-stats.js'
+import { decideReplayVerdict } from './replay-stats.js'
 
 export { ReplayError } from './replay-error.js'
 export * from './replay-path.js'
@@ -151,6 +162,29 @@ export function validateReplayTask(input: unknown, id: unknown): NormalizedRepla
       throw new ReplayError('task.min_effect only applies to a number card (or semantic ratio card): a pass/fail card has no effect size')
     }
   }
+  // A pre-registered minimum pass-rate difference lets a card say "a sweep of
+  // 1/3 -> 3/3 is enough for this measurement" instead of relying on the
+  // default exact test. It is a pass/fail card property, recorded in the run.
+  for (const [label, value] of [
+    ['min_pass_delta', task.min_pass_delta],
+    ['minPassDelta', task.minPassDelta],
+  ] as const) {
+    if (value === undefined) continue
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1) {
+      throw new ReplayError(`task.${label} must be a number greater than 0 and at most 1`)
+    }
+    if (type === 'number' || (type === 'semantic' && task.score?.mode === 'ratio')) {
+      throw new ReplayError(`task.${label} only applies to a pass/fail card (exit or semantic binary)`)
+    }
+  }
+  if (task.order_seed !== undefined) {
+    if (typeof task.order_seed !== 'string' && typeof task.order_seed !== 'number') {
+      throw new ReplayError('task.order_seed must be a string or number')
+    }
+    if (String(task.order_seed).length > 128) {
+      throw new ReplayError('task.order_seed must be at most 128 characters')
+    }
+  }
   if (task.timeout_ms !== undefined && (!Number.isInteger(task.timeout_ms) || task.timeout_ms < 1000 || task.timeout_ms > 3600000)) {
     throw new ReplayError('task.timeout_ms must be an integer from 1000 to 3600000')
   }
@@ -215,7 +249,19 @@ export function validateReplayTask(input: unknown, id: unknown): NormalizedRepla
       throw new ReplayError('task.contract must be an object')
     }
     for (const key of Object.keys(c)) {
-      if (!['fixturePaths', 'evaluatorPath', 'evaluatorVersion'].includes(key)) {
+      if (
+        ![
+          'fixturePaths',
+          'evaluatorPath',
+          'evaluatorVersion',
+          'evaluatorDigest',
+          'inputDigest',
+          'assertions',
+          'minAssertions',
+          'rejectEmptyAssertions',
+          'receipt',
+        ].includes(key)
+      ) {
         throw new ReplayError(`task.contract has unknown key ${JSON.stringify(key)}`)
       }
     }
@@ -244,6 +290,7 @@ export function validateReplayTask(input: unknown, id: unknown): NormalizedRepla
         throw new ReplayError('task.contract.evaluatorVersion must be a non-empty string (<= 64 chars)')
       }
     }
+    parseContractSpec(c)
   }
   return { ...task, score: { ...(task.score ?? {}), type } } as NormalizedReplayTask
 }
@@ -253,6 +300,7 @@ function scoreOf(task: NormalizedReplayTask, result: ReplayCommandResult, inputD
   // ENOBUFS-truncated run was parsed from its partial stdout and looked like a
   // clean measurement with sigma 0.
   if (result.spawnError) return { score: 0, parseError: true, runError: result.spawnError }
+  if (result.timedOut) return { score: 0, parseError: false, runError: 'ETIMEDOUT' }
   // A command that exited 127 never ran: the shell reached its "command not found"
   // path. Reporting that as "the last non-empty stdout line was not a number" sends
   // the reader to their parsing when the binary is missing — the same wrong-diagnosis
@@ -314,6 +362,13 @@ function scoreOf(task: NormalizedReplayTask, result: ReplayCommandResult, inputD
     return evaluateSemanticScore(result.stdout, task.score)
   }
   const expect = Number.isInteger(task.score.expect) ? task.score.expect : 0
+  if (result.exit === null) {
+    return {
+      score: 0,
+      parseError: false,
+      runError: result.signal ? `terminated-by-signal(${result.signal})` : 'command-did-not-run(no-exit)',
+    }
+  }
   return { score: result.exit === expect && !result.timedOut ? 1 : 0, parseError: false }
 }
 
@@ -444,6 +499,67 @@ interface ReplayArtifact {
   hash: string
 }
 
+interface ReplaySampleInternal extends ReplaySampleResult {
+  receipt?: { total: number; failed: number; assertions?: Array<{ id: string; passed: boolean }> }
+  receiptOk?: boolean
+  evaluatorReason?: string | null
+  failedRequired?: string[]
+  workdirBefore?: string | null
+  workdirAfter?: string | null
+  stateChanged?: boolean
+  isolated?: boolean
+}
+
+/** Small deterministic PRNG so a recorded `orderSeed` reproduces the run order. */
+function seededRandom(seed: string): () => number {
+  let hash = 2166136261
+  for (let index = 0; index < seed.length; index += 1) {
+    hash ^= seed.charCodeAt(index)
+    hash = Math.imul(hash, 16777619)
+  }
+  let state = hash >>> 0
+  return () => {
+    state = (state + 0x6d2b79f5) >>> 0
+    let t = state
+    t = Math.imul(t ^ (t >>> 15), t | 1)
+    t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+  }
+}
+
+/**
+ * Balanced, seeded pair order. `true` means baseline then candidate; `false`
+ * means candidate then baseline. Half of the pairs run each way (as evenly as
+ * an odd sample count allows), so a fixed B→C order cannot bias the comparison.
+ */
+function balancedOrder(runs: number, seed: string): boolean[] {
+  const order = Array.from({ length: runs }, (_, index) => index < Math.floor(runs / 2))
+  const random = seededRandom(seed)
+  for (let index = order.length - 1; index > 0; index -= 1) {
+    const swap = Math.floor(random() * (index + 1))
+    const value = order[index]
+    order[index] = order[swap]
+    order[swap] = value
+  }
+  return order
+}
+
+const RECEIPT_REASON_PRIORITY = [
+  'replay-evaluator-unbound',
+  'replay-evaluator-invalid',
+  'replay-empty-assertions',
+  'replay-min-assertions',
+  'replay-required-assertion-failed',
+  'replay-input-changed',
+]
+
+function pickReceiptReason(reasons: readonly string[]): string | null {
+  for (const reason of RECEIPT_REASON_PRIORITY) {
+    if (reasons.includes(reason)) return reason
+  }
+  return reasons[0] ?? null
+}
+
 export function runReplay(
   task: NormalizedReplayTask,
   { cwd, runs, parentEnv = process.env, config = {}, checkDocker = false, dockerProbe }: RunReplayOptions = {} as RunReplayOptions,
@@ -489,39 +605,249 @@ export function runReplay(
   if (checkDocker && executor.type === 'docker' && effectivePolicy.requireIsolation) {
     assertDockerAvailable(dockerProbe)
   }
+  // Bind the exact inputs the run is about to use. The same snapshot is
+  // recomputed after execution; a difference means the evaluator/fixture (or
+  // another declared input) changed while samples were running.
+  const rawContractBefore = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+  const contractFlags = rawContractBefore
+    ? {
+        assertions: rawContractBefore.assertions ?? [],
+        explicitAssertions: rawContractBefore.explicitAssertions === true,
+        minAssertions: rawContractBefore.minAssertions ?? 0,
+        rejectEmptyAssertions: rawContractBefore.rejectEmptyAssertions !== false,
+        receiptRequired: rawContractBefore.receipt?.required !== false,
+        legacy: rawContractBefore.legacyEvaluator === true,
+        requiredAssertions: rawContractBefore.requiredAssertions ?? [],
+        evaluatorDigest: rawContractBefore.evaluatorDigest ?? null,
+        hasEvaluatorPath:
+          typeof rawContractBefore.evaluatorPath === 'string' && rawContractBefore.evaluatorPath.trim() !== '',
+      }
+    : {
+        assertions: [],
+        explicitAssertions: false,
+        minAssertions: 0,
+        rejectEmptyAssertions: true,
+        receiptRequired: false,
+        legacy: true,
+        requiredAssertions: [],
+        evaluatorDigest: null,
+        hasEvaluatorPath: false,
+      }
+  const receiptExpected = Boolean(
+    task.contract && contractFlags.assertions.length > 0 && contractFlags.receiptRequired && !contractFlags.legacy,
+  )
+  const envFingerprint = environmentDigest(parentEnv, executor, {
+    cwd: taskCwd,
+    passed,
+    explicit,
+    envValues: env,
+  })
+  const envHash = environmentHash(envFingerprint)
+  const inputBase = {
+    task,
+    taskCwd,
+    baselineCwd,
+    candidateCwd,
+    baselineDigest: baseline?.digest ?? null,
+    candidateDigest: candidate?.digest ?? null,
+    // A contract that pins `inputDigest` must not feed that pin into the digest
+    // it pins; the pin is compared against the digest of everything else.
+    contract: contractForInput(rawContractBefore),
+    environment: envFingerprint,
+    effectivePolicyHash,
+  }
+  const inputDigestBefore = replayInputDigest(inputBase)
+  const baselineInputDigest = paired ? baseline!.digest : inputDigestBefore
+  const candidateInputDigest = paired ? candidate!.digest : inputDigestBefore
+  if (rawContractBefore?.inputDigestPin && rawContractBefore.inputDigestPin !== baselineInputDigest) {
+    throw new ReplayError('task.contract.inputDigest does not match the declared baseline input digest')
+  }
+  const orderSeedRaw = task.order_seed ?? (config as Record<string, unknown>).REPLAY_ORDER_SEED
+  const orderSeed =
+    orderSeedRaw !== undefined && orderSeedRaw !== null
+      ? String(orderSeedRaw)
+      : randomBytes(8).toString('hex')
+  const orderPairs = balancedOrder(totalRuns, orderSeed)
+  const sampleIsolation = executor.type === 'local' && config.REPLAY_SAMPLE_ISOLATION === true
+  const isolationMode =
+    executor.type === 'docker'
+      ? executor.mount === 'snapshot' || executor.mount === 'ro'
+        ? 'isolated'
+        : 'shared'
+      : sampleIsolation
+        ? 'isolated'
+        : 'shared'
 
-  const runOne = (cmd: string, runCwd: string, artifact: ReplayArtifact | null): ReplaySampleResult => {
-    const run = (effectiveExecutor: ResolvedExecutor): ReplaySampleResult => {
-      const command = runCommand(cmd, { cwd: runCwd, timeoutMs, env, executor: effectiveExecutor, input: artifact?.bytes })
-      return { ...command, ...scoreOf(task, command, artifact?.digest) }
-    }
-    if (executor.type === 'docker' && executor.mount === 'snapshot') {
-      // Every baseline and candidate sample gets its own clean copy. Reusing one
-      // snapshot across runs lets an earlier sample's writes contaminate later
-      // measurements (and leaks state between the two variants).
-      const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-snapshot-'))
-      try {
-        const workspace = path.join(root, 'workspace')
+  const runOne = (
+    side: 'baseline' | 'candidate',
+    cmd: string,
+    runCwd: string,
+    artifact: ReplayArtifact | null,
+    pairIndex: number,
+  ): ReplaySampleInternal => {
+    let tempRoot: string | null = null
+    let receiptRoot: string | null = null
+    let sampleCwd = runCwd
+    let effectiveExecutor: ResolvedExecutor = executor
+    let isolated = isolationMode === 'isolated'
+    try {
+      if (executor.type === 'docker' && executor.mount === 'snapshot') {
+        // Every baseline and candidate sample gets its own clean copy. Reusing
+        // one snapshot across runs lets an earlier sample's writes contaminate
+        // later measurements (and leaks state between the two variants).
+        tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-snapshot-'))
+        const workspace = path.join(tempRoot, 'workspace')
         copySnapshot(runCwd, workspace, executor.snapshot)
-        return run({ ...executor, mountSource: workspace })
-      } finally {
-        try { fs.rmSync(root, { recursive: true, force: true }) } catch { /* temp cleanup */ }
+        sampleCwd = workspace
+        effectiveExecutor = { ...executor, mountSource: workspace }
+        isolated = true
+      } else if (sampleIsolation) {
+        // Local isolation: copy the workspace for this sample, run in the copy,
+        // and remove it afterwards. Writes in one sample cannot be seen by the
+        // other side or by later samples.
+        tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-sample-'))
+        const workspace = path.join(tempRoot, 'workspace')
+        copyWorkspaceForSample(runCwd, workspace)
+        sampleCwd = workspace
+        isolated = true
+      }
+      const workdirBefore = workspaceDigest(sampleCwd).digest
+      const sampleEnv: NodeJS.ProcessEnv = { ...env }
+      let receiptFile: string | null = null
+      if (receiptExpected) {
+        // The evaluator learns the two digests it must echo; the receipt itself
+        // goes to a per-sample file (or the last stdout line for exit cards).
+        sampleEnv.NEBIS_EVALUATOR_DIGEST = contractFlags.evaluatorDigest ?? ''
+        sampleEnv.NEBIS_EVALUATOR_INPUT_DIGEST = side === 'baseline' ? baselineInputDigest : candidateInputDigest
+        if (executor.type !== 'docker') {
+          receiptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-receipt-'))
+          receiptFile = path.join(receiptRoot, `receipt-${side}-${pairIndex}.json`)
+          sampleEnv.NEBIS_EVALUATOR_RECEIPT = receiptFile
+        } else {
+          // In a container the host temp directory is not visible. Point the
+          // evaluator at a relative file inside the mounted workspace; the
+          // runner reads it after the sample and removes it before the
+          // workdir digest, so it is not mistaken for task state.
+          const receiptName = `.nebis-evaluator-receipt-${side}-${pairIndex}.json`
+          receiptFile = path.join(sampleCwd, receiptName)
+          sampleEnv.NEBIS_EVALUATOR_RECEIPT = receiptName
+        }
+      }
+      const command = runCommand(cmd, {
+        cwd: sampleCwd,
+        timeoutMs,
+        env: sampleEnv,
+        executor: effectiveExecutor,
+        input: artifact?.bytes,
+      })
+      const scored = scoreOf(task, command, artifact?.digest)
+      let receipt: ReplaySampleInternal['receipt']
+      let receiptOk: boolean | undefined
+      let evaluatorReason: string | null = null
+      let failedRequired: string[] | undefined
+      let score = scored.score
+      if (receiptExpected) {
+        let fileText: string | null = null
+        if (receiptFile) {
+          try {
+            fileText = fs.readFileSync(receiptFile, 'utf8')
+          } catch {
+            fileText = null
+          }
+          // A container receipt lives in the workspace; remove it before the
+          // post-run digest. (Local receipts are in a private temp directory.)
+          try { fs.rmSync(receiptFile, { force: true }) } catch { /* best-effort */ }
+        }
+        const parsed = parseEvaluatorReceipt(command.stdout, fileText)
+        const expected: ReceiptExpectation = {
+          evaluatorDigest: contractFlags.evaluatorDigest,
+          inputDigest: side === 'baseline' ? baselineInputDigest : candidateInputDigest,
+          minAssertions: contractFlags.minAssertions,
+          rejectEmptyAssertions: contractFlags.rejectEmptyAssertions,
+          requiredAssertions: contractFlags.requiredAssertions,
+          hasEvaluatorPath: contractFlags.hasEvaluatorPath,
+          side,
+        }
+        const check = checkEvaluatorReceipt(parsed, expected)
+        receiptOk = check.ok
+        evaluatorReason = check.reason
+        if (check.failedRequired.length > 0) failedRequired = check.failedRequired
+        if (check.receipt) {
+          receipt = {
+            total: check.receipt.total,
+            failed: check.receipt.failed,
+            assertions: check.receipt.assertions,
+          }
+        }
+        // The evaluator's own assertion failures are authoritative for a
+        // pass/fail card: an exit 0 that reports failed assertions is not a pass.
+        const binary =
+          task.score.type === 'exit' ||
+          (task.score.type === 'semantic' && (task.score?.mode ?? 'binary') === 'binary')
+        if (check.ok && check.receipt) {
+          const claimedPass =
+            task.score.type === 'exit'
+              ? command.exit === (Number.isInteger(task.score.expect) ? task.score.expect : 0)
+              : binary
+                ? scored.score === 1
+                : // A measured number/ratio has no exit-code notion of "pass":
+                  // every candidate sample is a claimed measurement, so a
+                  // required assertion that failed on it invalidates the run.
+                  side === 'candidate'
+          const failedRequiredAssertions = contractFlags.requiredAssertions.filter((id) => {
+            const entry = check.receipt!.assertions.find((assertion) => assertion.id === id)
+            return Boolean(entry) && entry!.passed !== true
+          })
+          // A normal failing sample (exit 1) may fail a required assertion; a
+          // sample that claims success while its required assertion failed is
+          // an inconsistent evaluator.
+          if (claimedPass && failedRequiredAssertions.length > 0) {
+            receiptOk = false
+            evaluatorReason = 'replay-required-assertion-failed'
+            failedRequired = failedRequiredAssertions
+          }
+          if (check.receipt.failed > 0 && binary) score = 0
+        }
+      }
+      const workdirAfter = workspaceDigest(sampleCwd).digest
+      return {
+        ...command,
+        ...scored,
+        score,
+        ...(receipt ? { receipt } : {}),
+        ...(receiptOk !== undefined ? { receiptOk } : {}),
+        ...(evaluatorReason ? { evaluatorReason } : {}),
+        ...(failedRequired ? { failedRequired } : {}),
+        workdirBefore,
+        workdirAfter,
+        stateChanged: workdirBefore !== workdirAfter,
+        isolated,
+      }
+    } finally {
+      if (receiptRoot) {
+        try { fs.rmSync(receiptRoot, { recursive: true, force: true }) } catch { /* temp cleanup */ }
+      }
+      if (tempRoot) {
+        try { fs.rmSync(tempRoot, { recursive: true, force: true }) } catch { /* temp cleanup */ }
       }
     }
-    return run(executor)
   }
 
-  // Interleaved, not "all baseline then all candidate": a machine that gets
-  // busier or a cache that warms between the two blocks shows up as a difference
-  // between the variants. Running them in turn gives any drift to both sides.
-  const baselineResults: ReplaySampleResult[] = []
-  const candidateResults: ReplaySampleResult[] = []
+  // Interleaved and balanced: each pair randomly runs B→C or C→B (from the
+  // recorded seed), so neither variant always gets the first (cold) slot.
+  const baselineResults: ReplaySampleInternal[] = []
+  const candidateResults: ReplaySampleInternal[] = []
   const order: string[] = []
   for (let i = 0; i < totalRuns; i += 1) {
-    baselineResults.push(runOne(baselineCmd, baselineCwd, baseline))
-    order.push('baseline')
-    candidateResults.push(runOne(candidateCmd, candidateCwd, paired ? candidate : null))
-    order.push('candidate')
+    const sequence = orderPairs[i] ? ['baseline', 'candidate'] : ['candidate', 'baseline']
+    for (const side of sequence) {
+      if (side === 'baseline') {
+        baselineResults.push(runOne('baseline', baselineCmd, baselineCwd, baseline, i))
+      } else {
+        candidateResults.push(runOne('candidate', candidateCmd, candidateCwd, paired ? candidate : null, i))
+      }
+      order.push(side)
+    }
   }
 
   // A `number` task whose command never prints a parseable last line scores 0
@@ -573,14 +899,6 @@ export function runReplay(
       )
     }
   }
-  // Three runs estimate a standard deviation from two degrees of freedom. That
-  // is enough for the gate to make a call, and not enough to forget it: say so
-  // in the run rather than only in the documentation.
-  if (task.score.type === 'number' && totalRuns < 5) {
-    warnings.push(
-      `few-samples(${totalRuns}/5): a standard error from ${totalRuns} runs is a rough estimate; more runs narrow it`,
-    )
-  }
   if (parseErrors > 0) {
     warnings.push(
       task.score.type === 'number'
@@ -589,35 +907,51 @@ export function runReplay(
     )
   }
 
-  const baselineStats = stats(baselineResults.map((entry) => entry.score))
-  const candidateStats = stats(candidateResults.map((entry) => entry.score))
-  const sigma = combinedSigma(baselineStats.sigma, candidateStats.sigma)
-  const delta = candidateStats.mean - baselineStats.mean
-  // What the difference is measured against for a `number` card: its own
-  // standard error, which grows smaller with more samples. `sigma` stays in the
-  // record for a reader comparing runs and for runs written before this.
-  const se = standardError(baselineStats.sigma, candidateStats.sigma, baselineStats.n, candidateStats.n)
-  const ci = intervalOf(delta, se)
-  // A pass/fail card is judged on its counts, not on a variance it cannot have:
-  // the same rule that calls 0/3 → 3/3 a tie is the one that made every exit
-  // task unable to pass the gate. `number` cards use the standard error.
+  const minPassDeltaRaw =
+    task.min_pass_delta ??
+    task.minPassDelta ??
+    ((config as Record<string, unknown>).REPLAY_MIN_PASS_DELTA as number | null | undefined)
+  const minPassDelta =
+    typeof minPassDeltaRaw === 'number' && Number.isFinite(minPassDeltaRaw) && minPassDeltaRaw > 0
+      ? minPassDeltaRaw
+      : null
+  const alphaRaw = (config as Record<string, unknown>).REPLAY_ALPHA
+  const alpha =
+    typeof alphaRaw === 'number' && Number.isFinite(alphaRaw) && alphaRaw > 0 && alphaRaw < 1 ? alphaRaw : 0.05
+  const decision = decideReplayVerdict({
+    scoreType: task.score.type ?? 'exit',
+    mode: task.score.mode,
+    baselineScores: baselineResults.map((entry) => entry.score),
+    candidateScores: candidateResults.map((entry) => entry.score),
+    runs: totalRuns,
+    minEffect: task.min_effect ?? null,
+    minPassDelta,
+    alpha,
+  })
+  const baselineStats = decision.baselineStats
+  const candidateStats = decision.candidateStats
+  const sigma = decision.sigma
+  const delta = decision.delta
+  const se = decision.se
+  const ci = decision.ci
   const isBinarySemantic = task.score.type === 'semantic' && (task.score.mode ?? 'binary') === 'binary'
-  const isRatioSemantic = task.score.type === 'semantic' && task.score.mode === 'ratio'
-  const baselinePasses = baselineResults.filter((entry) => entry.score === 1).length
-  const candidatePasses = candidateResults.filter((entry) => entry.score === 1).length
-  let verdict: string
-  if (task.score.type === 'exit' || isBinarySemantic) {
-    verdict = exitVerdict(baselinePasses, candidatePasses, totalRuns)
-  } else if (isRatioSemantic && se === 0) {
-    const threshold = task.min_effect ?? 0
-    if (delta > 0 && delta >= threshold) verdict = 'improved'
-    else if (delta < 0 && Math.abs(delta) >= threshold) verdict = 'regressed'
-    else verdict = 'tie'
-  } else {
-    verdict = verdictOf(delta, se)
-  }
+  const baselinePasses = decision.baselinePasses
+  const candidatePasses = decision.candidatePasses
+  const verdict = decision.verdict
+  warnings.push(...decision.warnings)
 
   const rawContract = task.contract ? computeContractHashes(task.contract, taskCwd, task) : null
+  if (canonicalJson(rawContractBefore) !== canonicalJson(rawContract)) {
+    warnings.push(
+      'replay-input-changed-during-run: evaluator/fixture/contract bytes changed while the replay was running; the numbers may not describe the declared inputs',
+    )
+  }
+  const inputDigestAfter = replayInputDigest({ ...inputBase, contract: contractForInput(rawContract) })
+  if (inputDigestBefore !== inputDigestAfter && !warnings.some((entry) => String(entry).startsWith('replay-input-changed-during-run'))) {
+    warnings.push(
+      'replay-input-changed-during-run: the declared replay inputs changed while samples were running',
+    )
+  }
   const contractDigest = rawContract ? { ...rawContract, effectivePolicyHash } : null
 
   const executorRecord = {
@@ -635,8 +969,6 @@ export function runReplay(
     } : {}),
   }
   const isolation = evaluateReplayIsolation(executorRecord, config)
-  const envFingerprint = environmentDigest(parentEnv, executor, { cwd: taskCwd, passed, explicit })
-  const envHash = environmentHash(envFingerprint)
 
   // NEBIS-017: distinguish requested sample count from actual executed/succeeded/failed/timedOut/skipped counts.
   const allSampleResults = [...baselineResults, ...candidateResults]
@@ -649,6 +981,127 @@ export function runReplay(
     (entry) => !entry.timedOut && Boolean(entry.spawnError || entry.runError || entry.parseError),
   ).length
   const runsSkipped = Math.max(0, totalRuns * 2 - runsExecuted)
+
+  // Evaluator evidence: every sample must carry a valid receipt bound to this
+  // run's evaluator/input digests, and the contract must declare assertions.
+  const evaluatorSamples = [
+    ...baselineResults.map((entry, index) => ({
+      side: 'baseline',
+      index,
+      receiptOk: entry.receiptOk === true,
+      reason: entry.evaluatorReason ?? null,
+      failedRequired: entry.failedRequired ?? [],
+      receipt: entry.receipt ?? null,
+    })),
+    ...candidateResults.map((entry, index) => ({
+      side: 'candidate',
+      index,
+      receiptOk: entry.receiptOk === true,
+      reason: entry.evaluatorReason ?? null,
+      failedRequired: entry.failedRequired ?? [],
+      receipt: entry.receipt ?? null,
+    })),
+  ]
+  const evaluator: ReplayEvaluatorSummary = (() => {
+    const receipts = {
+      baseline: baselineResults.filter((entry) => entry.receiptOk === true).length,
+      candidate: candidateResults.filter((entry) => entry.receiptOk === true).length,
+      valid: evaluatorSamples.filter((entry) => entry.receiptOk === true).length,
+      expected: receiptExpected ? totalRuns * 2 : 0,
+    }
+    const base = {
+      contractPresent: Boolean(rawContractBefore),
+      assertions: contractFlags.assertions,
+      assertionCount: contractFlags.assertions.length,
+      minAssertions: contractFlags.minAssertions,
+      rejectEmptyAssertions: contractFlags.rejectEmptyAssertions,
+      receiptRequired: contractFlags.receiptRequired,
+      evaluatorDigest: contractFlags.evaluatorDigest,
+      inputDigest: baselineInputDigest,
+      requiredAssertions: contractFlags.requiredAssertions,
+      receipts,
+      samples: evaluatorSamples,
+    }
+    const legacyAllowed = Boolean((config as Record<string, unknown>).REPLAY_ALLOW_LEGACY_EVALUATOR)
+    if (!rawContractBefore) {
+      return {
+        ...base,
+        legacy: true,
+        legacyAllowed,
+        ok: false,
+        reason: 'replay-evaluator-contract-missing',
+        reasons: ['replay-evaluator-contract-missing'],
+        failedRequired: [],
+      }
+    }
+    if (
+      contractFlags.assertions.length === 0 &&
+      contractFlags.explicitAssertions &&
+      contractFlags.rejectEmptyAssertions
+    ) {
+      return {
+        ...base,
+        legacy: false,
+        legacyAllowed: false,
+        ok: false,
+        reason: 'replay-empty-assertions',
+        reasons: ['replay-empty-assertions'],
+        failedRequired: [],
+      }
+    }
+    if (contractFlags.legacy) {
+      return {
+        ...base,
+        legacy: true,
+        legacyAllowed,
+        ok: false,
+        reason: 'replay-evaluator-contract-missing',
+        reasons: ['replay-evaluator-contract-missing'],
+        failedRequired: [],
+      }
+    }
+    const reasons = [
+      ...new Set(
+        evaluatorSamples
+          .map((entry) => entry.reason)
+          .filter((reason): reason is string => typeof reason === 'string' && reason !== ''),
+      ),
+    ]
+    const failedRequired = [...new Set(evaluatorSamples.flatMap((entry) => entry.failedRequired))]
+    const ok = reasons.length === 0 && evaluatorSamples.every((entry) => entry.receiptOk === true)
+    return {
+      ...base,
+      legacy: false,
+      legacyAllowed: false,
+      ok,
+      reason: ok ? null : pickReceiptReason(reasons),
+      reasons,
+      failedRequired,
+    }
+  })()
+  const stateChanged = allSampleResults.some((entry) => entry.stateChanged === true)
+  const stateContaminated = allSampleResults.some(
+    (entry) => entry.stateChanged === true && entry.isolated !== true,
+  )
+  if (stateContaminated) {
+    warnings.push(
+      'replay-state-contaminated: a sample changed the shared workspace, so the samples are not independent; enable REPLAY_SAMPLE_ISOLATION or use a fresh workspace',
+    )
+  }
+  const workdirDigest = {
+    baseline: baselineResults.map((entry) => ({
+      before: entry.workdirBefore ?? null,
+      after: entry.workdirAfter ?? null,
+      changed: entry.stateChanged === true,
+      isolated: entry.isolated === true,
+    })),
+    candidate: candidateResults.map((entry) => ({
+      before: entry.workdirBefore ?? null,
+      after: entry.workdirAfter ?? null,
+      changed: entry.stateChanged === true,
+      isolated: entry.isolated === true,
+    })),
+  }
 
   const teamState = config?.__teamState as { policyHash?: unknown; replayPolicyHash?: unknown } | null | undefined
   const run: ReplayRunRecord = {
@@ -668,16 +1121,35 @@ export function runReplay(
     // the card declared, even if the card is edited afterwards: the run is the
     // record of the definition that produced the numbers.
     ...(task.min_effect !== undefined ? { minEffect: task.min_effect } : {}),
+    ...(minPassDelta !== null ? { minPassDelta } : {}),
+    // The legacy 2-SE threshold in force when this run was executed; the legacy
+    // gate reads it back instead of a later config change (default 2).
+    sigmaMultiplier:
+      Number.isFinite(Number((config as Record<string, unknown>).SIGMA_MULTIPLIER)) &&
+      Number((config as Record<string, unknown>).SIGMA_MULTIPLIER) > 0
+        ? Number((config as Record<string, unknown>).SIGMA_MULTIPLIER)
+        : 2,
+    evaluator,
+    test: decision.test,
+    robust: decision.robust,
+    outliers: decision.outliers,
     target: task.target,
     cwd: taskCwd,
     // The body the candidate command was pointed at, hashed before the runs.
     // `null` says the card named no artifact, which is a fact the gate reads.
     candidateHash: candidate?.hash ?? null,
+    candidateDigest: candidate?.digest ?? null,
+    ...(paired ? { baselineDigest: baseline!.digest } : {}),
     ...(paired ? { input: task.input, baselineHash: baseline!.hash } : {}),
     // The card that produced these numbers, and the environment they ran in.
     // Name lists only: a value in the record would put an operator's token into
     // a file that gets committed and read by a model.
     taskHash: replayTaskHash(task),
+    taskDigest: replayTaskDigest(task),
+    hashAlgo: 'sha256',
+    hashLength: 64,
+    inputDigestBefore,
+    inputDigestAfter,
     // Where it ran: the toolchain fingerprint, so a run that was taken on another
     // machine is visible as one rather than being compared with this one.
     environment: envFingerprint,
@@ -704,9 +1176,28 @@ export function runReplay(
       cwd: baselineCwd,
       ...baselineStats,
       results: baselineResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: ReplaySampleResult) => ({
+        ({
+          exit,
+          signal,
+          timedOut,
+          durationMs,
+          score,
+          parseError,
+          error,
+          runError,
+          inputHash,
+          semantic,
+          receipt,
+          evaluatorReason,
+          workdirBefore,
+          workdirAfter,
+          stateChanged: sampleStateChanged,
+          isolated,
+        }: ReplaySampleInternal) => ({
           ...(inputHash ? { inputHash } : {}),
           ...(semantic ? { semantic } : {}),
+          ...(receipt ? { receipt } : {}),
+          ...(evaluatorReason ? { evaluatorReason } : {}),
           exit,
           signal,
           timedOut,
@@ -715,6 +1206,10 @@ export function runReplay(
           parseError,
           runError: runError ?? null,
           error,
+          ...(workdirBefore !== undefined ? { workdirBefore } : {}),
+          ...(workdirAfter !== undefined ? { workdirAfter } : {}),
+          ...(sampleStateChanged !== undefined ? { stateChanged: sampleStateChanged } : {}),
+          ...(isolated !== undefined ? { isolated } : {}),
         }),
       ),
     },
@@ -723,9 +1218,28 @@ export function runReplay(
       cwd: candidateCwd,
       ...candidateStats,
       results: candidateResults.map(
-        ({ exit, signal, timedOut, durationMs, score, parseError, error, runError, inputHash, semantic }: ReplaySampleResult) => ({
+        ({
+          exit,
+          signal,
+          timedOut,
+          durationMs,
+          score,
+          parseError,
+          error,
+          runError,
+          inputHash,
+          semantic,
+          receipt,
+          evaluatorReason,
+          workdirBefore,
+          workdirAfter,
+          stateChanged: sampleStateChanged,
+          isolated,
+        }: ReplaySampleInternal) => ({
           ...(inputHash ? { inputHash } : {}),
           ...(semantic ? { semantic } : {}),
+          ...(receipt ? { receipt } : {}),
+          ...(evaluatorReason ? { evaluatorReason } : {}),
           exit,
           signal,
           timedOut,
@@ -734,6 +1248,10 @@ export function runReplay(
           parseError,
           runError: runError ?? null,
           error,
+          ...(workdirBefore !== undefined ? { workdirBefore } : {}),
+          ...(workdirAfter !== undefined ? { workdirAfter } : {}),
+          ...(sampleStateChanged !== undefined ? { stateChanged: sampleStateChanged } : {}),
+          ...(isolated !== undefined ? { isolated } : {}),
         }),
       ),
     },
@@ -745,6 +1263,11 @@ export function runReplay(
     // Which variant ran in which position: interleaving is the reason a drift in
     // the machine shows up in both sides rather than in one.
     runOrder: order,
+    orderSeed,
+    sampleIsolation: isolationMode === 'isolated',
+    stateChanged,
+    stateContaminated,
+    workdirDigest,
     warnings,
     parseErrors,
     sigmaBaseline: baselineStats.sigma,

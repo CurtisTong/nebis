@@ -236,6 +236,13 @@ export function projectVerification(verification: unknown = null) {
     ...(item.evidence && typeof item.evidence === 'object' && !Array.isArray(item.evidence)
       ? { evidence: item.evidence }
       : {}),
+    // Evidence availability is orthogonal to the proof level: a claim whose
+    // observations were pruned keeps its historical status, but the review
+    // surface must be able to say the rows are no longer there.
+    ...(typeof item.evidenceStatus === 'string' ? { evidenceStatus: item.evidenceStatus } : {}),
+    ...(typeof item.evidenceIncomplete === 'boolean' ? { evidenceIncomplete: item.evidenceIncomplete } : {}),
+    ...(typeof item.liveState === 'string' ? { liveState: item.liveState } : {}),
+    ...(item.runMissing === true ? { runMissing: true } : {}),
   }
 }
 
@@ -251,9 +258,24 @@ export function projectKnowledgeState(
   else if (kind === 'skill') projected = projectSkillState(record, options as { current?: boolean; policyAction?: unknown })
   else if (kind === 'captured') projected = projectCapturedState(record, options)
   else throw new TypeError(`unknown knowledge kind: ${kind}`)
+  const verification = projectVerification(options.verification ?? null)
+  const evidenceStatus = typeof options.evidenceStatus === 'string'
+    ? options.evidenceStatus
+    : typeof verification.evidenceStatus === 'string'
+      ? verification.evidenceStatus
+      : undefined
+  const evidenceIncomplete = typeof options.evidenceIncomplete === 'boolean'
+    ? options.evidenceIncomplete
+    : typeof verification.evidenceIncomplete === 'boolean'
+      ? verification.evidenceIncomplete
+      : undefined
+  const evidenceLegacy = typeof options.evidenceLegacy === 'boolean' ? options.evidenceLegacy : undefined
   return {
     ...projected,
-    verification: projectVerification(options.verification ?? null),
+    verification,
+    ...(evidenceStatus !== undefined ? { evidenceStatus } : {}),
+    ...(evidenceIncomplete !== undefined ? { evidenceIncomplete } : {}),
+    ...(evidenceLegacy !== undefined ? { evidenceLegacy } : {}),
   } as { state: string; reason: string; internal: Record<string, unknown>; verification: ReturnType<typeof projectVerification>; [key: string]: unknown }
 }
 

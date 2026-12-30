@@ -640,6 +640,52 @@ check('SPEC-11: unreadable proposal metadata is reported and decays to unknown',
   }
 })
 
+check('REVOCATION-003/006: revoke keeps digest/version + ISO timestamps/tombstones; new version publishes with old tombstone; rollback keeps tombstone', () => {
+  const out = path.join(sandbox, 'tombstone-team')
+  const a = makeStore('tomb-a', { rule: skillBody('rule', 'v1 rule') })
+  const b = makeStore('tomb-b', { rule: skillBody('rule', 'v1 rule') })
+  const from = `${a},${b}`
+  run(['publish', '--from', from, '--out', out, '--id', 'tomb', '--name', 'Tomb', '--write'])
+  const manifestFile = path.join(out, 'nebis-team.json')
+  const m1 = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  const v1 = m1.skills.rule
+  const revoked = runJson(['revoke', '--out', out, '--skill', 'rule', '--reason', 'regression', '--write'])
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(revoked.revokedAt)) throw new Error(`revokedAt=${revoked.revokedAt}`)
+  if (!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}/.test(revoked.since)) throw new Error(`since=${revoked.since}`)
+  const mRev = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  const r1 = mRev.skills.rule
+  if (r1.status !== 'revoked' || r1.sha256 !== v1.sha256 || r1.packageDigest !== v1.packageDigest || r1.version !== v1.version) {
+    throw new Error(`revoke lost metadata: ${JSON.stringify(r1)}`)
+  }
+  if (!Array.isArray(mRev.revokedVersions) || !mRev.revokedVersions.some((entry) => entry.name === 'rule' && entry.sha256 === v1.sha256 && entry.status === 'tombstone')) {
+    throw new Error(`missing tombstone: ${JSON.stringify(mRev.revokedVersions)}`)
+  }
+  run(['verify', '--out', out])
+
+  // Same unchanged body stays blocked; a real v2 publishes and keeps the v1 tombstone.
+  const same = runJson(['publish', '--from', from, '--out', out, '--write'])
+  if (!same.skipped.some((item) => item.reason === 'revoked-in-previous-manifest')) throw new Error('unchanged revoked body was not blocked')
+  const v2Body = skillBody('rule', 'v2 rule')
+  fs.writeFileSync(path.join(a, '.nebis', 'skills', 'rule', 'SKILL.md'), v2Body)
+  fs.writeFileSync(path.join(b, '.nebis', 'skills', 'rule', 'SKILL.md'), v2Body)
+  const pub2 = runJson(['publish', '--from', from, '--out', out, '--write'])
+  if (!pub2.publish.some((item) => item.name === 'rule')) throw new Error(`v2 not published: ${JSON.stringify(pub2.publish)}`)
+  const m2 = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  if (m2.skills.rule.status !== 'published' || m2.skills.rule.version !== '1.1.0') throw new Error(`v2 entry=${JSON.stringify(m2.skills.rule)}`)
+  const v2Sha = m2.skills.rule.sha256
+  if (!m2.revokedVersions.some((entry) => entry.sha256 === v1.sha256)) throw new Error('v1 tombstone lost after v2 publish')
+  run(['verify', '--out', out])
+
+  // Revoke v2, then rollback to v1: v2 tombstone is preserved while v1 becomes published.
+  run(['revoke', '--out', out, '--skill', 'rule', '--reason', 'v2 bad', '--write'])
+  const rollback = runJson(['rollback', '--out', out, '--skill', 'rule', '--to', '1.0.0', '--reason', 'restore v1', '--write'])
+  if (rollback.newVersion !== '1.1.1') throw new Error(`rollback version=${rollback.newVersion}`)
+  const m3 = JSON.parse(fs.readFileSync(manifestFile, 'utf8'))
+  if (m3.skills.rule.status !== 'published' || m3.skills.rule.sha256 !== v1.sha256) throw new Error(`rollback entry=${JSON.stringify(m3.skills.rule)}`)
+  if (!m3.revokedVersions.some((entry) => entry.sha256 === v2Sha && entry.name === 'rule')) throw new Error('rollback lost revoked v2 tombstone')
+  run(['verify', '--out', out])
+})
+
 fs.rmSync(sandbox, { recursive: true, force: true })
 process.stdout.write(`\n${passed} passed, ${failed} failed\n`)
 process.exit(failed > 0 ? 1 : 0)

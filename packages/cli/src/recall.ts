@@ -13,7 +13,8 @@ import { chineseText } from './locale.js'
 import { findProjectRoot, type ResolvedConfig } from './scope.js'
 import { exposureKey, sessionHistory, appendExposure, versionedId, type ExposureKey } from './exposure-key.js'
 import { layout, listSkills, memoryHash, readMemory, readSkill, withStoreLock } from './store.js'
-import { teamForConfig } from './team.js'
+import { admittedTeamSkills } from './skill-trust.js'
+import { isNameLevelRevocation, teamForConfig } from './team.js'
 import { oneLine } from './text.js'
 import { exists, sha256 } from './util.js'
 import type { PolicyEntry } from './govern-policy.js'
@@ -414,8 +415,35 @@ function lookup(text: string, cwd: string, scopes: string[], limit: number, { no
   const preloadedTeam: LoadedTeam | null = scopes.includes('team')
     ? teamForConfig(config, { cwd }) as LoadedTeam
     : null
+  // POLICY-002: team skills enter recall only through the shared admitted
+  // view. Denied, static-blocked and mandatory-denied skills are never
+  // candidates, so they cannot be injected into a prompt or returned by MCP.
+  const teamView = preloadedTeam ? admittedTeamSkills(config as Record<string, unknown>, { cwd, now }) : null
+  // Local project/user skills whose name collides with a team-revoked or
+  // team-denied skill are not recalled silently (REVOCATION-013 / crossScope).
+  const teamBlockedNames = new Set<string>()
+  const addBlockedFrom = (team: LoadedTeam) => {
+    const activeNames = new Set((team.skills ?? []).map((skill) => skill.name))
+    for (const entry of team.revoked ?? []) {
+      const name = (entry as { name?: unknown } | null)?.name
+      if (typeof name !== 'string') continue
+      if (isNameLevelRevocation(entry as never) || !activeNames.has(name)) teamBlockedNames.add(name)
+    }
+    const denied = (team.policy as { skills?: { deniedSkills?: unknown } } | null | undefined)?.skills?.deniedSkills
+    if (Array.isArray(denied)) for (const name of denied) if (typeof name === 'string') teamBlockedNames.add(name)
+  }
+  if (preloadedTeam?.configured) {
+    addBlockedFrom(preloadedTeam)
+  } else {
+    try {
+      const resolvedTeam = teamForConfig(config, { cwd }) as LoadedTeam
+      if (resolvedTeam.configured) addBlockedFrom(resolvedTeam)
+    } catch {
+      /* no team source resolvable */
+    }
+  }
   const mandatoryTeamSkills = new Set(
-    (preloadedTeam?.skills ?? [])
+    (teamView?.admitted ?? [])
       .filter((skill) => (skill.mandatory === true || skill.kind === 'policy') && skill.status !== 'deprecated')
       .map((skill) => skill.name),
   )
@@ -530,12 +558,18 @@ function lookup(text: string, cwd: string, scopes: string[], limit: number, { no
     if (promotedOnly) continue
     const team: LoadedTeam | null = scope === 'team' ? (preloadedTeam ?? teamForConfig(config, { cwd }) as LoadedTeam) : null
     if (team?.problems.length) warnings.push(`team: ${team.problems.length} problem(s), check nebis doctor`)
-    const skills: SkillEntry[] = team?.skills ?? listSkills(scope, { cwd }).map((name: string) => ({
-      name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
-    }))
+    const skills: SkillEntry[] = scope === 'team'
+      ? (teamView?.admitted ?? [])
+      : listSkills(scope, { cwd }).map((name: string) => ({
+          name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
+        }))
     for (const skill of skills) {
       const { name, file } = skill
       if (scope === 'project' && mandatoryTeamSkills.has(name)) continue
+      if ((scope === 'project' || scope === 'user') && teamBlockedNames.has(name)) {
+        warnings.push(`${scope}: skill ${name} matches a team revoked/denied skill and is not recalled (crossScope)`)
+        continue
+      }
       if (seenSkills.has(name)) continue
       // 先确定同名技能的来源，不能因某个旧版本更匹配就绕过覆盖关系。
       seenSkills.add(name)

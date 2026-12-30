@@ -2669,6 +2669,13 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
   }
 
   step('init', ['init', '--json'])
+  // SPEC-23: this first-use fixture uses a contract-less numeric card; opt into
+  // explicit legacy mode so the documented flow stays under test. The
+  // Evaluator Contract path is covered by replay-evaluator-contract.
+  fs.writeFileSync(
+    path.join(repo, '.nebis', 'config.json'),
+    JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }),
+  )
   const wired = JSON.parse(step('wire', ['adapters', '--apply', '--write', '--tool', 'claude-code', '--json']).stdout)
   if (wired.plans[0].action !== 'create') throw new Error(`wiring action=${wired.plans[0].action}`)
   // The written command must be the plain one: `nebis` is on PATH in this env.
@@ -2685,6 +2692,11 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
   // The candidate artifact is the body under test. The run hashes it, and the
   // proposal may only cite it while its own `patch.after` still hashes the same.
   const tipBody = '---\nname: build-tip\ndescription: Maven and JDK notes\n---\nUse Maven 3.6.3 with JDK 8.\n'
+  // The sample counters live outside the repo workspace: a baseline/candidate
+  // that writes into the workspace is state-contaminated and refused even in
+  // legacy mode.
+  const firstUseCounters = path.join(sandbox, 'firstuse-counters')
+  fs.mkdirSync(firstUseCounters, { recursive: true })
   fs.writeFileSync(path.join(repo, 'tip-candidate.md'), tipBody)
   fs.writeFileSync(
     path.join(repo, '.nebis', 'replay', 'tasks', 'rt-first.json'),
@@ -2694,11 +2706,15 @@ await checkAsync('the documented first-use flow runs end to end in a fresh home'
       claim: 'first-use measurement',
       runs: 3,
       score: { type: 'number' },
+      env: {
+        NEBIS_TEST_BASE: path.join(firstUseCounters, 'b'),
+        NEBIS_TEST_CAND: path.join(firstUseCounters, 'w'),
+      },
       baseline: {
-        cmd: "n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac",
+        cmd: 'n=$(cat "$NEBIS_TEST_BASE" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$NEBIS_TEST_BASE"; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac',
       },
       candidate: {
-        cmd: "n=$(cat .w 2>/dev/null || echo 0); n=$((n+1)); echo $n > .w; case $n in 1) echo 0.90;; 2) echo 0.92;; *) echo 0.88;; esac",
+        cmd: 'n=$(cat "$NEBIS_TEST_CAND" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$NEBIS_TEST_CAND"; case $n in 1) echo 0.90;; 2) echo 0.92;; *) echo 0.88;; esac',
         artifact: 'tip-candidate.md',
       },
     }),

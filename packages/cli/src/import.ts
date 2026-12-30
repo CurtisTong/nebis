@@ -43,6 +43,7 @@ import { formatSecretFindings, scanFields } from './secrets.js'
 import { SKILL_NAME, ValidationError, assertProposalShape, hasValidBeforeAfter } from './validate.js'
 import type { NormalizedRecord } from './record.js'
 import type { RiskClassification } from './risk.js'
+import { observedSessions } from './views.js'
 import type { CliFlags } from './types.js'
 
 type ReadStdin = (opts?: { idleMs?: number; maxMs?: number; maxBytes?: number | null }) => Promise<string>
@@ -544,12 +545,13 @@ export async function cmdImport(flags: CliFlags, args: string[], cwd: string, re
           entry.proposal.id = finalIds[i]
           let risk: RiskClassification
           try {
-            risk = classify(entry.proposal, config, {}, { cwd })
+            risk = classify(entry.proposal, config, {}, { cwd, storeScope: scope })
           } catch (err) {
             if (err instanceof RiskError) die(err.message, 3)
             throw err
           }
-          const saved = writeProposal(scope, { ...entry.proposal, risk: risk.risk, escalate: risk.escalate }, { cwd })
+          const observed = observedSessions(scope, cwd)
+          const saved = writeProposal(scope, { ...entry.proposal, risk: risk.risk, escalate: risk.escalate }, { cwd, observed })
           entry.proposal = saved as unknown as DraftProposal
           writtenProposals.push(saved.id)
         }

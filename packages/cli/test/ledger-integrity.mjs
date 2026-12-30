@@ -6,7 +6,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { JSONL_TAIL_STATES, inspectJsonlTail, repairLedgerTail } from '../dist/ledger.js'
+import { JSONL_TAIL_STATES, LedgerWriteError, inspectJsonlTail, repairLedgerTail } from '../dist/ledger.js'
 import { appendLedger, initScope, layout, withStoreLock } from '../dist/store.js'
 import { readJsonl } from '../dist/util.js'
 
@@ -63,7 +63,12 @@ test('P0: ledger append refuses a torn tail, doctor detects it, and repair quara
 
   assert.throws(
     () => appendLedger('project', { ts: new Date().toISOString(), event: 'would-corrupt' }, { cwd: project, home }),
-    /incomplete ledger\.jsonl final line/,
+    (err) => {
+      assert.ok(err instanceof LedgerWriteError, 'torn ledger must throw LedgerWriteError, not a body ValidationError')
+      assert.equal(err.code, 'ERR_LEDGER_TORN')
+      assert.match(err.message, /incomplete ledger\.jsonl final line/)
+      return true
+    },
   )
   assert.equal(fs.readFileSync(ledger, 'utf8'), original + tornBytes, 'refused append must not modify the file')
 

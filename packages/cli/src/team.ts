@@ -44,8 +44,10 @@ export interface TeamSkillGovernance {
   kind: string
   sha256: string | null
   packageDigest?: string | null
+  version?: string | null
   reason: string | null
   since: string | null
+  revokedAt?: string | null
 }
 
 /** A validated skill offered by a team source. */
@@ -65,6 +67,7 @@ export interface TeamSkill {
   status: string
   mandatory: boolean
   kind: string
+  version?: string | null
   reason: string | null
   inheritedFrom?: string
   [key: string]: unknown
@@ -81,6 +84,8 @@ export interface TeamManifestData {
   description: string | null
   extends: string[]
   governed: Record<string, TeamSkillGovernance>
+  tombstones: TeamRevoked[]
+  revokedVersions: TeamRevoked[]
   policy: CanonicalTeamPolicy
   [key: string]: unknown
 }
@@ -95,6 +100,166 @@ export interface TeamRevoked {
   name: string
   reason: string | null
   since: string | null
+  revokedAt?: string | null
+  version?: string | null
+  sha256?: string | null
+  packageDigest?: string | null
+  status?: 'revoked' | 'tombstone'
+  sourceTeamId?: string | null
+  inherited?: boolean
+  [key: string]: unknown
+}
+
+/** A target artifact a revocation can apply to (name plus optional version/digests). */
+export interface RevocationTarget {
+  name?: string | null
+  version?: string | null
+  sha256?: string | null
+  packageDigest?: string | null
+}
+
+/** A revocation that carries no version/digest applies to the whole skill name. */
+export function isNameLevelRevocation(entry: TeamRevoked | null | undefined): boolean {
+  if (!entry) return false
+  if (entry.status === 'tombstone') return false
+  return !entry.version && !entry.sha256 && !entry.packageDigest
+}
+
+/** The effective timestamp of a revocation entry, or null when missing/invalid. */
+export function revocationTimeOf(entry: Partial<TeamRevoked> | null | undefined): string | null {
+  if (!entry) return null
+  for (const value of [entry.revokedAt, entry.since]) {
+    if (typeof value === 'string' && value.trim() !== '') {
+      const trimmed = value.trim()
+      if (Number.isFinite(Date.parse(trimmed))) return trimmed
+    }
+  }
+  return null
+}
+
+/** Latest revocation timestamp across entries, or null when none carries a time. */
+export function revocationUpdatedAt(entries: readonly TeamRevoked[] | null | undefined): string | null {
+  let latest: string | null = null
+  let latestMs = -Infinity
+  for (const entry of entries ?? []) {
+    const time = revocationTimeOf(entry)
+    if (!time) continue
+    const ms = Date.parse(time)
+    if (ms > latestMs) {
+      latestMs = ms
+      latest = time
+    }
+  }
+  return latest
+}
+
+/**
+ * Does a revocation entry apply to a concrete artifact? Name-level current
+ * revocations apply to the whole name; versioned tombstones only apply when the
+ * version, sha256 or package digest matches.
+ */
+export function revocationMatches(entry: TeamRevoked | null | undefined, target: RevocationTarget | null | undefined): boolean {
+  if (!entry || !target || !target.name || entry.name !== target.name) return false
+  if (isNameLevelRevocation(entry)) return true
+  if (typeof entry.packageDigest === 'string' && entry.packageDigest && typeof target.packageDigest === 'string' && target.packageDigest === entry.packageDigest) return true
+  if (typeof entry.sha256 === 'string' && entry.sha256 && typeof target.sha256 === 'string' && target.sha256 === entry.sha256) return true
+  if (typeof entry.version === 'string' && entry.version && typeof target.version === 'string' && target.version === entry.version) return true
+  return false
+}
+
+/** The first matching revocation entry, preferring name-level entries. */
+export function findRevocation(entries: readonly TeamRevoked[] | null | undefined, target: RevocationTarget | null | undefined): TeamRevoked | null {
+  if (!target?.name) return null
+  let fallback: TeamRevoked | null = null
+  for (const entry of entries ?? []) {
+    if (!revocationMatches(entry, target)) continue
+    if (isNameLevelRevocation(entry)) return entry
+    if (!fallback) fallback = entry
+  }
+  return fallback
+}
+
+function revocationKey(entry: TeamRevoked): string {
+  return [entry.name, entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? '', entry.status ?? 'revoked'].join('|')
+}
+
+function normalizeTombstoneEntry(name: string | null, value: unknown): TeamRevoked | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const raw = value as Record<string, unknown>
+  const skill = typeof raw.name === 'string' && raw.name.trim() !== '' ? raw.name.trim() : name
+  if (!skill) return null
+  const pickString = (key: string): string | null => (typeof raw[key] === 'string' && (raw[key] as string).trim() !== '' ? (raw[key] as string) : null)
+  const entry: TeamRevoked = {
+    name: skill,
+    reason: pickString('reason'),
+    since: pickString('since'),
+    revokedAt: pickString('revokedAt') ?? pickString('since'),
+    version: pickString('version'),
+    sha256: pickString('sha256'),
+    packageDigest: pickString('packageDigest'),
+    status: 'tombstone',
+    sourceTeamId: pickString('sourceTeamId'),
+  }
+  return entry
+}
+
+function parseTombstones(value: unknown): TeamRevoked[] {
+  const out: TeamRevoked[] = []
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      const entry = normalizeTombstoneEntry(null, item)
+      if (entry) out.push(entry)
+    }
+  } else if (value && typeof value === 'object') {
+    for (const [name, item] of Object.entries(value as Record<string, unknown>)) {
+      if (Array.isArray(item)) {
+        for (const part of item) {
+          const entry = normalizeTombstoneEntry(name, part)
+          if (entry) out.push(entry)
+        }
+      } else {
+        const entry = normalizeTombstoneEntry(name, item)
+        if (entry) out.push(entry)
+      }
+    }
+  }
+  const seen = new Set<string>()
+  return out.filter((entry) => {
+    const key = revocationKey(entry)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
+}
+
+/** Revocations implied by a normalized manifest: current revoked entries + tombstones. */
+export function manifestRevocations(manifest: TeamManifestData | null | undefined, sourceTeamId?: string | null): TeamRevoked[] {
+  if (!manifest) return []
+  const own: TeamRevoked[] = Object.entries(manifest.governed ?? {})
+    .filter(([, state]) => state.status === 'revoked')
+    .map(([name, state]) => ({
+      name,
+      reason: state.reason,
+      since: state.since ?? null,
+      revokedAt: state.revokedAt ?? state.since ?? null,
+      version: state.version ?? null,
+      sha256: state.sha256 ?? null,
+      packageDigest: state.packageDigest ?? null,
+      status: 'revoked' as const,
+      sourceTeamId: sourceTeamId ?? manifest.id ?? null,
+    }))
+  const tombstones = [...(manifest.tombstones ?? []), ...(manifest.revokedVersions ?? [])].map((entry) => ({
+    ...entry,
+    status: 'tombstone' as const,
+    sourceTeamId: entry.sourceTeamId ?? sourceTeamId ?? manifest.id ?? null,
+  }))
+  const seen = new Set<string>()
+  return [...own, ...tombstones].filter((entry) => {
+    const key = revocationKey(entry)
+    if (seen.has(key)) return false
+    seen.add(key)
+    return true
+  })
 }
 
 export interface TeamBlocked {
@@ -445,8 +610,10 @@ export function readManifest(root: string): ReadManifestResult {
           kind,
           sha256: expectedSha256,
           packageDigest,
+          version: entry && typeof entry.version === 'string' ? entry.version : null,
           reason: entry && typeof entry.reason === 'string' ? oneLine(entry.reason, 200) : null,
           since: entry && typeof entry.since === 'string' ? entry.since : null,
+          revokedAt: entry && typeof entry.revokedAt === 'string' ? entry.revokedAt : null,
         }
       }
     }
@@ -468,6 +635,10 @@ export function readManifest(root: string): ReadManifestResult {
     }
   }
   if (problems.length > 0) return { file, manifest: null, problems }
+  const tombstones = [
+    ...parseTombstones(parsed.tombstones),
+    ...parseTombstones(parsed.revokedVersions),
+  ].filter((entry, index, all) => all.findIndex((other) => revocationKey(other) === revocationKey(entry)) === index)
   return {
     file,
     manifest: {
@@ -480,6 +651,8 @@ export function readManifest(root: string): ReadManifestResult {
       description: typeof parsed.description === 'string' ? parsed.description : null,
       extends: extendsList,
       governed,
+      tombstones,
+      revokedVersions: tombstones,
       policy: normalizedPolicy.policy as CanonicalTeamPolicy,
     },
     problems,
@@ -770,6 +943,7 @@ export function readTeamSkills(
       status: state.status,
       mandatory: Boolean(state.mandatory),
       kind: state.kind ?? (state.mandatory ? 'policy' : 'knowledge'),
+      version: state.version ?? null,
       reason: state.reason,
     })
   }
@@ -845,7 +1019,8 @@ export function loadTeamNode(
   let effectivePolicy = manifest.policy
   const parentSkills = new Map<string, TeamSkill>()
   const parentMandatory = new Map<string, TeamSkill>()
-  const parentRevoked = new Map<string, TeamRevoked>()
+  const parentRevokedKeys = new Set<string>()
+  const parentRevoked: TeamRevoked[] = []
   const parentBlocked: TeamBlocked[] = []
   const chain = [manifest.id]
   const roots = [root]
@@ -856,13 +1031,15 @@ export function loadTeamNode(
     problems.push(...parent.problems)
     if (!parent.usable) {
       // Fail closed: a broken or missing parent team must not silently drop
-      // inherited security restrictions.
+      // inherited security restrictions. Keep the child's own revocations too
+      // so a damaged source never loses the withdrawal list it still carries.
+      const ownKnown = manifestRevocations(manifest)
       return {
         usable: false,
         manifest: null,
         skills: [],
         problems,
-        revoked: [...parentRevoked.values()],
+        revoked: dedupeRevocations([...parentRevoked, ...ownKnown]),
         blocked: [...parentBlocked],
         effectivePolicy: null,
         chain,
@@ -877,7 +1054,16 @@ export function loadTeamNode(
       effectivePolicy = mergeStrictTeamPolicy(parent.effectivePolicy, effectivePolicy)
     }
     for (const r of parent.revoked) {
-      if (!parentRevoked.has(r.name)) parentRevoked.set(r.name, r)
+      const inheritedEntry: TeamRevoked = {
+        ...r,
+        inherited: true,
+        sourceTeamId: r.sourceTeamId ?? parent.manifest?.id ?? null,
+      }
+      const key = revocationKey(inheritedEntry)
+      if (!parentRevokedKeys.has(key)) {
+        parentRevokedKeys.add(key)
+        parentRevoked.push(inheritedEntry)
+      }
     }
     parentBlocked.push(...parent.blocked)
     for (const skill of parent.skills) {
@@ -889,6 +1075,8 @@ export function loadTeamNode(
     }
   }
 
+  const governed = manifest.governed ?? {}
+  const ownRevocations = manifestRevocations(manifest)
   const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy)
   if (sigProblem) {
     problems.push(sigProblem)
@@ -897,37 +1085,48 @@ export function loadTeamNode(
       manifest: null,
       skills: [],
       problems,
-      revoked: [...parentRevoked.values()],
+      revoked: dedupeRevocations([...parentRevoked, ...ownRevocations]),
       blocked: [...parentBlocked],
       effectivePolicy,
       chain,
+      roots,
     }
   }
 
-  const governed = manifest.governed ?? {}
   const ownSkills = readTeamSkills(root, problems, governed, effectivePolicy)
-  const ownRevoked = Object.entries(governed)
-    .filter(([, state]) => state.status === 'revoked')
-    .map(([name, state]) => ({ name, reason: state.reason, since: state.since }))
 
-  const allRevokedMap = new Map(parentRevoked)
-  for (const r of ownRevoked) allRevokedMap.set(r.name, r)
+  const allRevoked = dedupeRevocations([
+    ...parentRevoked,
+    ...ownRevocations.map((entry) => ({
+      ...entry,
+      sourceTeamId: entry.sourceTeamId ?? manifest.id ?? null,
+    })),
+  ])
+  const skillRevoked = (skill: TeamSkill): boolean =>
+    allRevoked.some((entry) =>
+      revocationMatches(entry, {
+        name: skill.name,
+        version: skill.version ?? null,
+        sha256: skill.expectedHash ?? skill.hash ?? null,
+        packageDigest: skill.expectedPackageDigest ?? skill.packageDigest ?? null,
+      }),
+    )
 
   const mergedSkills = new Map<string, TeamSkill>()
   // 1. Parent mandatory policies always take precedence and cannot be shadowed by child teams.
   for (const [name, skill] of parentMandatory) {
-    if (allRevokedMap.has(name)) continue
+    if (skillRevoked(skill)) continue
     mergedSkills.set(name, skill)
   }
   // 2. Child team's own skills (unless revoked by parent or shadowed by parent mandatory policy).
   for (const skill of ownSkills) {
-    if (allRevokedMap.has(skill.name)) continue
+    if (skillRevoked(skill)) continue
     if (mergedSkills.has(skill.name)) continue
     mergedSkills.set(skill.name, skill)
   }
   // 3. Inherited non-mandatory parent knowledge skills fill in remaining names.
   for (const [name, skill] of parentSkills) {
-    if (allRevokedMap.has(name)) continue
+    if (skillRevoked(skill)) continue
     if (mergedSkills.has(name)) continue
     mergedSkills.set(name, skill)
   }
@@ -949,12 +1148,25 @@ export function loadTeamNode(
     manifest,
     skills: [...mergedSkills.values()].sort((a, b) => a.name.localeCompare(b.name)),
     problems,
-    revoked: [...allRevokedMap.values()],
+    revoked: allRevoked,
     blocked: [...blockedMap.values()],
     effectivePolicy,
     chain,
     roots,
   }
+}
+
+function dedupeRevocations(entries: TeamRevoked[]): TeamRevoked[] {
+  const seen = new Set<string>()
+  const out: TeamRevoked[] = []
+  for (const entry of entries) {
+    if (!entry || !entry.name) continue
+    const key = revocationKey(entry)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push(entry)
+  }
+  return out
 }
 
 function buildLoadedTeam(root: string, node: TeamNode): LoadedTeam {
@@ -983,6 +1195,138 @@ function buildLoadedTeam(root: string, node: TeamNode): LoadedTeam {
     mandatory,
     policies,
     chain: node.chain,
+    revocationState: 'current',
+    teamUnavailable: false,
+  }
+}
+
+export interface TeamStateCache {
+  schema: number
+  savedAt: string
+  root?: string | null
+  teamId: string | null
+  manifestId: string | null
+  version: string | null
+  publishedAt: string | null
+  revoked: TeamRevoked[]
+}
+
+function nearestStoreCachePath(cwd: string): string | null {
+  let dir = path.resolve(cwd)
+  for (let i = 0; i < 16; i += 1) {
+    const store = path.join(dir, '.nebis')
+    try {
+      if (fs.statSync(store).isDirectory()) return path.join(store, 'exports', 'team-state.json')
+    } catch {
+      /* keep walking up */
+    }
+    const parent = path.dirname(dir)
+    if (parent === dir) break
+    dir = parent
+  }
+  return null
+}
+
+function userStoreCachePath(home: string): string | null {
+  try {
+    const store = path.join(home, '.nebis')
+    if (fs.statSync(store).isDirectory()) return path.join(store, 'exports', 'team-state.json')
+  } catch {
+    /* no user store */
+  }
+  return null
+}
+
+function readCacheFile(file: string | null): TeamStateCache | null {
+  if (!file) return null
+  try {
+    const parsed = JSON.parse(fs.readFileSync(file, 'utf8')) as Partial<TeamStateCache>
+    if (!parsed || parsed.schema !== 1 || !Array.isArray(parsed.revoked)) return null
+    const revoked = parsed.revoked.filter((item): item is TeamRevoked => Boolean(item && typeof item === 'object' && typeof item.name === 'string'))
+    return {
+      schema: 1,
+      savedAt: typeof parsed.savedAt === 'string' ? parsed.savedAt : '',
+      root: typeof parsed.root === 'string' ? parsed.root : null,
+      teamId: typeof parsed.teamId === 'string' ? parsed.teamId : null,
+      manifestId: typeof parsed.manifestId === 'string' ? parsed.manifestId : null,
+      version: typeof parsed.version === 'string' ? parsed.version : null,
+      publishedAt: typeof parsed.publishedAt === 'string' ? parsed.publishedAt : null,
+      revoked,
+    }
+  } catch {
+    return null
+  }
+}
+
+function canonicalRootForCache(root: string | null | undefined): string | null {
+  if (typeof root !== 'string' || root.trim() === '') return null
+  try {
+    return fs.realpathSync(root)
+  } catch {
+    return path.resolve(root)
+  }
+}
+
+/**
+ * Read the last successfully loaded team revocation state for the configured
+ * team root only. A cache belonging to another team/project is never merged
+ * into this team's revocation state (scope isolation).
+ */
+export function readTeamStateCache({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  root = null,
+}: { cwd?: string; home?: string; root?: string | null } = {}): TeamStateCache | null {
+  const expectedRoot = canonicalRootForCache(root)
+  const candidates = [readCacheFile(nearestStoreCachePath(cwd)), readCacheFile(userStoreCachePath(home))]
+    .filter((item): item is TeamStateCache => Boolean(item))
+    .filter((item) => {
+      if (!expectedRoot) return true
+      if (item.root) return canonicalRootForCache(item.root) === expectedRoot
+      // Legacy cache without root cannot be attributed to a specific team.
+      return false
+    })
+  if (candidates.length === 0) return null
+  candidates.sort((a, b) => Date.parse(b.savedAt || '') - Date.parse(a.savedAt || ''))
+  return candidates[0]
+}
+
+/** Persist the known revocation state for the current store only (write paths call this). */
+export function writeTeamStateCache({
+  cwd = process.cwd(),
+  home = os.homedir(),
+  team,
+}: {
+  cwd?: string
+  home?: string
+  team?: {
+    configured?: boolean
+    usable?: boolean
+    root?: string | null
+    manifest?: { id?: string | null; version?: string | null; publishedAt?: string | null } | null
+    revoked?: TeamRevoked[]
+  } | null
+} = {}): void {
+  if (!team || !team.configured || !team.usable) return
+  const file = nearestStoreCachePath(cwd)
+  if (!file) return
+  const payload: TeamStateCache = {
+    schema: 1,
+    savedAt: new Date().toISOString(),
+    root: canonicalRootForCache(team.root),
+    teamId: team.manifest?.id ?? null,
+    manifestId: team.manifest?.id ?? null,
+    version: team.manifest?.version ?? null,
+    publishedAt: team.manifest?.publishedAt ?? null,
+    revoked: (team.revoked ?? []).map((entry) => ({ ...entry })),
+  }
+  try {
+    fs.mkdirSync(path.dirname(file), { recursive: true })
+    const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}`
+    fs.writeFileSync(tmp, `${JSON.stringify(payload, null, 2)}\n`, 'utf8')
+    fs.renameSync(tmp, file)
+  } catch {
+    /* a read-only store or concurrent writer must not break writes */
   }
 }
 
@@ -994,10 +1338,12 @@ export function loadTeam({
 }: TeamRootOptions = {}): LoadedTeam {
   const root = teamRoot({ cwd, home, env, config })
   if (root === null) {
-    return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
+    return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [], revocationState: 'none', teamUnavailable: false }
   }
   const node = loadTeamNode(root, { home, env })
   if (!node.usable) {
+    const cached = readTeamStateCache({ cwd, home, root })
+    const revoked = dedupeRevocations([...(node.revoked ?? []), ...(cached?.revoked ?? [])])
     return {
       configured: true,
       usable: false,
@@ -1006,12 +1352,17 @@ export function loadTeam({
       manifest: null,
       skills: [],
       problems: node.problems,
-      revoked: [],
-      blocked: [],
+      revoked,
+      blocked: node.blocked ?? [],
       deprecated: [],
       mandatory: [],
       policies: [],
-      chain: [],
+      chain: node.chain ?? [],
+      revocationState: revoked.length > 0 ? 'cached' : 'unknown',
+      teamUnavailable: true,
+      cachedManifest: cached
+        ? { teamId: cached.teamId, version: cached.version, publishedAt: cached.publishedAt, savedAt: cached.savedAt }
+        : null,
     }
   }
   return buildLoadedTeam(root, node)
@@ -1032,21 +1383,7 @@ export function teamForConfig(
     if (state.teamMode !== true) {
       return { configured: false, usable: false, root: null, roots: [], manifest: null, skills: [], problems: [], revoked: [], blocked: [], deprecated: [], mandatory: [], policies: [], chain: [] }
     }
-    return {
-      configured: true,
-      usable: false,
-      root: state.root ?? null,
-      roots: state.root ? [state.root] : [],
-      manifest: null,
-      skills: [],
-      problems: state.problems ?? [],
-      revoked: [],
-      blocked: [],
-      deprecated: [],
-      mandatory: [],
-      policies: [],
-      chain: [],
-    }
+    return loadTeam({ cwd, home, env, config })
   }
   return loadTeam({ cwd, home, env, config })
 }

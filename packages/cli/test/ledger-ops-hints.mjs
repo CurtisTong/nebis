@@ -164,6 +164,11 @@ test('P1: pending store transactions emit ERR_TX_PENDING on JSON failures and do
 
 test('P1: errorCode classification is stable for ledger, tx and evidence families', () => {
   assert.equal(errorCodeFor('incomplete ledger.jsonl final line (3 byte(s) at offset 0); writing would fuse records', 3), 'ERR_LEDGER_TORN')
+  assert.equal(errorCodeFor('corrupt JSONL in /tmp/store/.nebis/ledger.jsonl at line 2: Unexpected token', 2), 'ERR_LEDGER_CORRUPT')
+  assert.equal(errorCodeFor('ledger hash chain does not verify (ledger-hash-mismatch@2: ...)', 2), 'ERR_LEDGER_CHAIN')
+  assert.equal(errorCodeFor('ledger append lock failed: lock timeout after 2000ms: /tmp/ledger-append.lock', 2), 'ERR_LEDGER_LOCK')
+  assert.equal(errorCodeFor('ledger write failed (EACCES): EACCES: permission denied, open ledger.jsonl', 2), 'ERR_LEDGER_IO')
+  assert.equal(errorCodeFor('ERR_LEDGER_IO: ledger write failed (EACCES): permission denied', 2), 'ERR_LEDGER_IO')
   assert.equal(errorCodeFor('incomplete memory.jsonl final line, inspect and repair it before writing', 3), 'ERR_MEMORY_TORN')
   assert.equal(errorCodeFor('unfinished store transaction tx-1 (prepared, proposal p-1) in project scope', 3), 'ERR_TX_PENDING')
   assert.equal(errorCodeFor('unfinished rollback_committed transaction tx-1 (proposal p-1)', 3), 'ERR_TX_PENDING')

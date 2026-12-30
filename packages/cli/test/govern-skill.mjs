@@ -52,6 +52,10 @@ try {
   delete process.env.NEBIS_REMOTE_DIR
   delete process.env.NEBIS_TEAM_DIR
   invoke(['init'])
+  // SPEC-23: the replay fixture below predates the Evaluator Contract; opt
+  // into explicit legacy mode so the governance preview/accept flow stays
+  // under test.
+  put('config.json', { REPLAY_ALLOW_LEGACY_EVALUATOR: true })
   const first = seed('check', 1)
   const second = seed('verify', 2)
   const text = body('check') + '核对结果。\n'

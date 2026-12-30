@@ -3,6 +3,7 @@ import type {
   PublishPlan,
   ReleaseSnapshot,
   SkillGovernanceEntry,
+  SkillRevocationTombstone,
   SkillVersionHistoryEntry,
   TeamManifest,
 } from './types.js'
@@ -23,7 +24,7 @@ function nextSkillVersion(prior: SkillGovernanceEntry | undefined, hash: string)
   const prevHistory: SkillVersionHistoryEntry[] = Array.isArray(prior?.history)
     ? prior.history.filter((h): h is SkillVersionHistoryEntry => Boolean(h && typeof h.version === 'string' && typeof h.sha256 === 'string'))
     : []
-  if (prior?.sha256 === hash && typeof prior?.version === 'string') {
+  if (prior?.sha256 === hash && typeof prior?.version === 'string' && prior.status !== 'revoked') {
     const history = prevHistory.length > 0 ? prevHistory : [{ version: prior.version, sha256: hash }]
     return { version: prior.version, history }
   }
@@ -47,6 +48,27 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   owners?: Record<string, string> | null
 }): TeamManifest & { digest: string } {
   const skills: Record<string, SkillGovernanceEntry> = {}
+  const tombstoneMap = new Map<string, SkillRevocationTombstone>()
+  const tombstoneKey = (entry: { name?: unknown; version?: unknown; sha256?: unknown; packageDigest?: unknown }): string =>
+    [entry.name ?? '', entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? ''].join('|')
+  for (const entry of [...(previous?.revokedVersions ?? []), ...(previous?.tombstones ?? [])]) {
+    if (!entry || typeof entry.name !== 'string') continue
+    tombstoneMap.set(tombstoneKey(entry), { ...entry })
+  }
+  const preserveTombstone = (skillName: string, prior: SkillGovernanceEntry): void => {
+    if (prior.status !== 'revoked' && !prior.revokedAt) return
+    const entry: SkillRevocationTombstone = {
+      name: skillName,
+      status: 'tombstone',
+      version: prior.version ?? null,
+      sha256: prior.sha256 ?? null,
+      packageDigest: prior.packageDigest ?? null,
+      reason: prior.reason ?? null,
+      since: prior.since ?? null,
+      revokedAt: prior.revokedAt ?? prior.since ?? null,
+    }
+    tombstoneMap.set(tombstoneKey(entry), entry)
+  }
   const ownerFor = (skillName: string): string | undefined => {
     if (owners && Object.hasOwn(owners, skillName)) return owners[skillName]
     const prior = previous?.skills?.[skillName]?.owner
@@ -65,6 +87,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
         }
     const owner = ownerFor(item.name)
     const hash = skillHash(item.text)
+    if (prior) preserveTombstone(item.name, prior)
     const ver = nextSkillVersion(prior, hash)
     skills[item.name] = {
       ...governanceState(state),
@@ -103,9 +126,20 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   // the next publish must refuse it again.
   for (const [skillName, state] of Object.entries(previous?.skills ?? {})) {
     if (state?.status !== 'revoked') continue
+    preserveTombstone(skillName, state)
     if (Object.hasOwn(skills, skillName)) continue
     const owner = ownerFor(skillName)
-    skills[skillName] = { ...governanceState(state), ...(owner ? { owner } : {}) }
+    skills[skillName] = {
+      ...governanceState(state),
+      ...(typeof state.sha256 === 'string' ? { sha256: state.sha256 } : {}),
+      ...(typeof state.packageDigest === 'string' ? { packageDigest: state.packageDigest } : {}),
+      ...(typeof state.revokedAt === 'string' ? { revokedAt: state.revokedAt } : {}),
+      ...(owner ? { owner } : {}),
+    }
+  }
+  for (const item of plan.deferred ?? []) {
+    const prior = previous?.skills?.[item.name]
+    if (prior?.status === 'revoked') preserveTombstone(item.name, prior)
   }
   const provenance: Record<string, unknown> = Object.fromEntries(
     plan.publish.map((item) => [item.name, { stores: item.stores, evidence: item.evidence }]),
@@ -126,6 +160,9 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
     generatedBy: '@nebis/registry',
     sources: plan.stores,
     skills,
+    ...(tombstoneMap.size > 0
+      ? { revokedVersions: [...tombstoneMap.values()].sort((a, b) => a.name.localeCompare(b.name) || String(a.version ?? '').localeCompare(String(b.version ?? ''))) }
+      : {}),
     // Provenance per published skill: how many stores arrived at this body.
     provenance,
   }
@@ -138,7 +175,7 @@ export function buildManifest({ plan, previous = null, id, name, version, descri
   return { ...manifest, digest: releaseDigest(snapshot(manifest)) }
 }
 
-function governanceState({ status, mandatory, kind, reason, since, version, history }: SkillGovernanceEntry): SkillGovernanceEntry {
+function governanceState({ status, mandatory, kind, reason, since, version, history, revokedAt }: SkillGovernanceEntry): SkillGovernanceEntry {
   return {
     status,
     ...(mandatory === true ? { mandatory: true } : {}),
@@ -147,6 +184,7 @@ function governanceState({ status, mandatory, kind, reason, since, version, hist
     ...(Array.isArray(history) && history.length > 0 ? { history } : {}),
     ...(typeof reason === 'string' ? { reason } : {}),
     ...(typeof since === 'string' ? { since } : {}),
+    ...(typeof revokedAt === 'string' ? { revokedAt } : {}),
   }
 }
 
@@ -161,8 +199,9 @@ function hashJson(value: unknown): string {
   }))
 }
 
-export function snapshot(manifest: TeamManifest): ReleaseSnapshot {
-  const { schema, id, version, digest: _digest, publishedAt: _publishedAt, ...metadata } = manifest
+export function snapshot(manifest: TeamManifest, { legacy = false }: { legacy?: boolean } = {}): ReleaseSnapshot {
+  const { schema, id, version, digest: _digest, ...metadata } = manifest
+  if (legacy) delete metadata.publishedAt
   const skills = Object.fromEntries(
     Object.entries(metadata.skills ?? {})
       .filter((entry): entry is [string, SkillGovernanceEntry & { sha256: string }] => {
@@ -171,10 +210,10 @@ export function snapshot(manifest: TeamManifest): ReleaseSnapshot {
       })
       .map(([name, state]) => [name, state.sha256]),
   )
-  return { schema, id, version, metadataHash: hashJson(metadata), skills }
+  return { schema, id, version, ...(typeof manifest.publishedAt === 'string' || manifest.publishedAt === null ? { publishedAt: manifest.publishedAt } : {}), metadataHash: hashJson(metadata), skills }
 }
 
-export function releaseDigest({ schema, id, version, metadataHash, skills }: ReleaseSnapshot): string {
+export function releaseDigest({ schema, id, version, publishedAt: _publishedAt, metadataHash, skills }: ReleaseSnapshot): string {
   return hashJson({ schema, id, version, metadataHash, skills })
 }
 

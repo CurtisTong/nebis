@@ -131,9 +131,20 @@ export function evaluateEvidenceIndependence(
   const duplicateSessions = new Set<string>()
   const duplicateTasks = new Set<string>()
   for (const item of items) {
-    const rec = typeof item?.observationId === 'string' && observedRecords && Object.hasOwn(observedRecords, item.observationId)
-      ? observedRecords[item.observationId] ?? null
-      : null
+    let rec: ObservedRecordRef | null = null
+    if (typeof item?.observationId === 'string' && observedRecords) {
+      if (Object.hasOwn(observedRecords, item.observationId)) {
+        rec = observedRecords[item.observationId] ?? null
+      } else {
+        // `observedRecords` is namespaced (`store:id`) so the same id in two
+        // stores is not last-writer-wins. Resolve the unique matching row; more
+        // than one match is ambiguous and deliberately yields no record.
+        const matches = Object.entries(observedRecords)
+          .filter(([key, value]) => value && key.endsWith(`:${item.observationId}`))
+          .map(([, value]) => value!)
+        rec = matches.length === 1 ? matches[0] : null
+      }
+    }
     const session = typeof item?.session === 'string' && item.session.trim() !== ''
       ? item.session.trim()
       : typeof rec?.session === 'string' && rec.session.trim() !== ''

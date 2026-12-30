@@ -105,12 +105,29 @@ export function verifyRelease(outDir: string, expected?: string): VerifiedReleas
       }
     }
   }
-  const data = snapshot(manifest as unknown as TeamManifest)
-  const actual = releaseDigest(data)
+  const manifestTyped = manifest as unknown as TeamManifest
+  let data = snapshot(manifestTyped)
+  let actual = releaseDigest(data)
+  if (actual !== manifest.digest && typeof manifest.digest === 'string') {
+    // Backward compatibility: older manifests hashed metadata without
+    // publishedAt; accept that digest while new manifests bind publishedAt.
+    const legacy = snapshot(manifestTyped, { legacy: true })
+    const legacyDigest = releaseDigest(legacy)
+    if (legacyDigest === manifest.digest) {
+      data = legacy
+      actual = legacyDigest
+    }
+  }
   if (actual !== manifest.digest || (expected !== undefined && actual !== expected)) {
     throw new RegistryError('release digest mismatch')
   }
-  return { ...data, digest: actual, governance: skillEntries }
+  return {
+    ...data,
+    digest: actual,
+    governance: skillEntries,
+    ...(typeof manifestTyped.publishedAt === 'string' || manifestTyped.publishedAt === null ? { publishedAt: manifestTyped.publishedAt } : {}),
+    ...(Array.isArray(manifestTyped.revokedVersions) ? { revokedVersions: manifestTyped.revokedVersions } : {}),
+  }
 }
 
 export function receipt({ governance: _governance, ...data }: VerifiedRelease, consumer: string) {

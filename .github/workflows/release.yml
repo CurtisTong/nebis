@@ -5,12 +5,16 @@ name: release
 #   Organization or user  CurtisTong
 #   Repository            nebis
 #   Workflow filename     release.yml
-#   Environment           留空
+#   Environment           release
 # npm 将工作流的 OIDC 身份换为短期凭据。ENEEDAUTH 或发布时的 404 请先检查上述配置。
 #
 # Tag 约定（RFC-0002 V1 独立 SemVer）：
-#   v<ver>              全量检查/核心里程碑发布（校验 cli/nebis 等于 tag，跳过历史已发布独立版本外围包）
+#   v<ver>              全量检查/核心里程碑发布（校验 cli/nebis 等于 tag；发布所有尚未发布的外围包，
+#                       同版本同内容的历史已发布独立版本跳过，同版本内容变化必须升版）
 #   @nebis/<dir>@<ver>  指定单包独立发布（cli 或 nebis 会自动联动核心绑定组）
+#
+# 外部操作（维护者）：GitHub tag ruleset 禁止移动/删除 v*；main branch protection 禁止 force push/删除；
+# `environment: release` 的审批规则需在仓库设置中配置。代码不会自动修改仓库保护设置。
 
 on:
   push:
@@ -20,17 +24,28 @@ on:
   workflow_dispatch:
     inputs:
       dry_run:
-        description: 'Pack and verify without publishing'
+        description: 'Pack and verify without publishing (default true)'
         type: boolean
         default: true
       packages:
-        description: 'Optional comma-separated package dirs (e.g. cli,nebis or dsh); empty = all'
+        description: 'Comma-separated package dirs (e.g. cli,nebis or dsh); required on branch dispatches'
         type: string
         default: ''
+      allow_untagged_publish:
+        description: 'Allow workflow_dispatch from a non-tag ref to publish (requires dry_run=false)'
+        type: boolean
+        default: false
+      allow_bootstrap_token:
+        description: 'Allow one-shot NPM_TOKEN fallback for a never-published package (OIDC is default)'
+        type: boolean
+        default: false
 
 permissions:
   contents: read
-  id-token: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
   verify:
@@ -38,13 +53,21 @@ jobs:
     # legs, the real Docker isolation job, packaging and the registry round trip.
     # A tag cannot publish unless every one of them is green.
     uses: ./.github/workflows/test.yml
-    secrets: inherit
+    secrets:
+      DISCLOSURE_DENY: ${{ secrets.DISCLOSURE_DENY }}
 
   publish:
     needs: verify
     runs-on: ubuntu-latest
+    environment: release
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      id-token: write
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
 
       - uses: actions/setup-node@v5
         with:
@@ -88,39 +111,32 @@ jobs:
 
       - name: resolve release target and check package versions
         id: target
-        run: |
-          set -eu
-          if [[ "${GITHUB_REF}" == refs/tags/@nebis/*@* ]]; then
-            pkg_name="${GITHUB_REF_NAME%@*}"
-            dir="${pkg_name#@nebis/}"
-            ver="${GITHUB_REF_NAME##*@}"
-            actual=$(node -p "require('./packages/$dir/package.json').version")
-            if [ "$actual" != "$ver" ]; then
-              echo "packages/$dir is $actual but the tag is $ver" >&2
-              exit 1
-            fi
-            echo "packages=$dir" >> "$GITHUB_OUTPUT"
-          elif [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
-            tag="${GITHUB_REF_NAME#v}"
-            for core in cli nebis; do
-              actual=$(node -p "require('./packages/$core/package.json').version")
-              if [ "$actual" != "$tag" ]; then
-                echo "packages/$core is $actual but the tag is $tag" >&2
-                exit 1
-              fi
-            done
-            echo "packages=" >> "$GITHUB_OUTPUT"
-          else
-            echo "packages=${{ inputs.packages }}" >> "$GITHUB_OUTPUT"
-          fi
+        env:
+          RELEASE_REF: ${{ github.ref }}
+          RELEASE_REF_NAME: ${{ github.ref_name }}
+          REQUESTED_PACKAGES: ${{ inputs.packages }}
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_DRY_RUN: ${{ inputs.dry_run }}
+          INPUT_ALLOW_UNTAGGED_PUBLISH: ${{ inputs.allow_untagged_publish }}
+        run: node .github/scripts/release.mjs target
+
+      - name: fetch main for tag ancestry check
+        if: startsWith(github.ref, 'refs/tags/') || steps.target.outputs.dry_run != 'true'
+        run: git fetch --no-tags origin +refs/heads/main:refs/remotes/origin/main
+
+      - name: verify tag or commit consistency
+        env:
+          DRY_RUN: ${{ steps.target.outputs.dry_run }}
+          ALLOW_UNTAGGED_PUBLISH: ${{ inputs.allow_untagged_publish }}
+        run: node .github/scripts/release.mjs check-ref
 
       - name: publish
         env:
-          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run || false }}
+          DRY_RUN: ${{ steps.target.outputs.dry_run }}
           RELEASE_PACKAGES: ${{ steps.target.outputs.packages }}
-          # 新包首次发布前无法配置 Trusted Publisher，OIDC 会 ENEEDAUTH；
-          # release.mjs 仅在该失败时用这份 token 兜底，其余仍走 OIDC。
-          NPM_PUBLISH_TOKEN: ${{ secrets.NPM_TOKEN }}
+          # OIDC 为主；仅显式 allow_bootstrap_token=true 时允许为从未发布的新包传入一次性 token。
+          ALLOW_BOOTSTRAP_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_bootstrap_token || false }}
+          NPM_PUBLISH_TOKEN: ${{ github.event_name == 'workflow_dispatch' && inputs.allow_bootstrap_token && secrets.NPM_TOKEN || '' }}
         run: |
           set -eu
           if [ "$DRY_RUN" = true ]; then
@@ -137,7 +153,16 @@ jobs:
           node .github/scripts/release.mjs publish
 
       - name: verify registry contents and install the entry package
-        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        if: steps.target.outputs.dry_run != 'true'
         env:
           RELEASE_PACKAGES: ${{ steps.target.outputs.packages }}
+          RELEASE_MANIFEST_PATH: release-manifest.json
         run: node .github/scripts/release.mjs verify
+
+      - name: upload release manifest
+        if: steps.target.outputs.dry_run != 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-manifest
+          path: release-manifest.json
+          if-no-files-found: error

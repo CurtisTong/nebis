@@ -16,6 +16,8 @@
  */
 
 import { isBaselineUnscored } from './risk-evidence.js'
+import { evaluatorSummaryOf, replayRunDigest } from './replay-contract.js'
+import { recomputeReplayVerdict } from './replay-stats.js'
 
 export const VERIFICATION_LEVELS = Object.freeze({
   L1: Object.freeze({
@@ -159,7 +161,19 @@ export function replayVerificationOf(run: unknown) {
     taskHash?: unknown
     runs?: unknown
     score?: unknown
+    runDigest?: unknown
+    warnings?: unknown
     evidence?: { level?: unknown }
+    test?: { significant?: unknown }
+    stateContaminated?: unknown
+    delta?: unknown
+    minEffect?: unknown
+    se?: unknown
+    sigma?: unknown
+    runsRequested?: unknown
+    runsOverridden?: unknown
+    scoreSpec?: { mode?: unknown } | null
+    sigmaMultiplier?: unknown
   }
   const verdict = typeof r.verdict === 'string' ? r.verdict : null
   const evidence = {
@@ -175,7 +189,64 @@ export function replayVerificationOf(run: unknown) {
     // not a verification level; keep the name explicit here.
     isolation: typeof r.evidence?.level === 'string' ? r.evidence.level : null,
   }
-  const improved = verdict === 'improved' && !isBaselineUnscored(run ?? {})
+  // A run without `runDigest` predates the integrity binding: readable, but not
+  // L2 evidence. This is the same rule the proposal gate applies.
+  const digestOk = typeof r.runDigest === 'string' && r.runDigest === replayRunDigest(run)
+  const inputChanged = Array.isArray(r.warnings) &&
+    r.warnings.some((warning) => String(warning).startsWith('replay-input-changed-during-run'))
+  // SPEC-23: L2 also requires a valid Evaluator Contract/receipt and a
+  // statistically credible improvement, unless legacy evaluators were
+  // explicitly allowed (the same rule `passesGate` applies).
+  const evaluator = evaluatorSummaryOf(run)
+  const legacyAllowed = evaluator.legacyAllowed === true
+  const evaluatorOk = evaluator.ok === true || (evaluator.legacy && legacyAllowed)
+  const recompute = recomputeReplayVerdict(run)
+  const score = typeof r.score === 'string' ? r.score : null
+  const isBinaryCard =
+    score === 'exit' || (score === 'semantic' && (r.scoreSpec?.mode ?? 'binary') === 'binary')
+  const delta = Number(r.delta ?? 0)
+  const se = Number(r.se)
+  const sigma = Number(r.sigma ?? 0)
+  const spread = Number.isFinite(se) && se > 0 ? se : sigma
+  // Legacy mode keeps the old 2-SE rule; the overlay must apply that rule too,
+  // or `replay show` would call a run L2 that the gate refuses as
+  // `below-noise-floor`. The default multiplier is what a hydrated proposal
+  // (which has no config) is judged with.
+  const legacyMultiplier =
+    Number.isFinite(Number(r.sigmaMultiplier)) && Number(r.sigmaMultiplier) > 0 ? Number(r.sigmaMultiplier) : 2.0
+  const legacyNoiseOk = isBinaryCard || (spread > 0 && delta > legacyMultiplier * spread)
+  let significant = true
+  if (!legacyAllowed) {
+    if (recompute.ok && recompute.test) significant = recompute.test.significant === true
+    else if (r.test && typeof r.test.significant === 'boolean') significant = r.test.significant
+    else significant = false
+  } else {
+    significant = legacyNoiseOk
+  }
+  const stateContaminated = r.stateContaminated === true
+  // The gate also refuses a run whose gain is below the card's declared
+  // minimum effect; the overlay must not call that run L2.
+  const minEffect = Number(r.minEffect)
+  const belowMinEffect =
+    !isBinaryCard &&
+    Number.isFinite(minEffect) &&
+    minEffect > 0 &&
+    !(delta >= minEffect)
+  const runs = Number(r.runs ?? 0)
+  const requested = Number(r.runsRequested ?? 0)
+  const weakened =
+    r.runsOverridden === true && (!Number.isFinite(requested) || requested <= 0 || runs < requested)
+  const improved =
+    verdict === 'improved' &&
+    !isBaselineUnscored(run ?? {}) &&
+    digestOk &&
+    !inputChanged &&
+    evaluatorOk &&
+    significant &&
+    runs >= 3 &&
+    !weakened &&
+    !stateContaminated &&
+    !belowMinEffect
   if (!improved) {
     return {
       level: 'unverified',

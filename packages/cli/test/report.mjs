@@ -104,7 +104,13 @@ run(['init', '--json'], { cwd: proj })
 // This fixture keeps more than the default MAX_PROPOSALS_PER_BATCH pending at
 // once, and wants to file more later in the file: the limit is a ceiling on a
 // reflection window, not a property of the report being tested.
-fs.writeFileSync(path.join(proj, '.nebis', 'config.json'), JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 50 }, null, 2) + '\n')
+// SPEC-23: the hand-written replay fixtures in this report suite predate the
+// Evaluator Contract; explicit legacy mode keeps their historical refusal codes
+// (`below-noise-floor`, `replay-run-legacy`, ...) under test.
+fs.writeFileSync(
+  path.join(proj, '.nebis', 'config.json'),
+  JSON.stringify({ MAX_PROPOSALS_PER_BATCH: 50, REPLAY_ALLOW_LEGACY_EVALUATOR: true }, null, 2) + '\n',
+)
 
 const store = path.join(proj, '.nebis')
 const writeJson = (file, value) => {
@@ -272,6 +278,10 @@ writeJson(path.join(store, 'proposals', 'pending', 'p-20261201-022.json'), {
     candidateVerified: true,
     taskChanged: false,
     executorType: 'local',
+    // The stored metadata records the legacy opt-in so the risk table does not
+    // escalate the missing Evaluator Contract before the gate can report the
+    // target mismatch this fixture is about.
+    legacyEvaluatorAllowed: true,
   },
 })
 
@@ -551,6 +561,10 @@ check('a proposal `accept` would settle is previewed with the code it stores', (
   const dir = path.join(sandbox, 'settled')
   fs.mkdirSync(dir, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(
+    path.join(dir, '.nebis', 'config.json'),
+    JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }),
+  )
   // These proposals cite `s-live`; the gate only vouches for a session the queue
   // holds, so the store has to hold one observation of it.
   run(['record', '--json', '--source', 'plugin'], {
@@ -629,6 +643,8 @@ check('a proposal `accept` would settle is previewed with the code it stores', (
     targetHash: null,
     candidateHash: sha256(body).slice(0, 12),
     executor: { type: 'local' },
+    // SPEC-23: the hand-written legacy run records the opt-in it was created with.
+    legacyEvaluatorAllowed: true,
     baseline: { passes: 0, runs: 3 },
     candidate: { passes: 3, runs: 3 },
   })
@@ -653,7 +669,16 @@ check('a proposal `accept` would settle is previewed with the code it stores', (
   assert(rows[preset]?.veto?.type === 'rule' && rows[preset].veto.code === 'preset-changes-are-never-applied', JSON.stringify(rows[preset]))
   assert(rows[both]?.veto?.type === 'rule' && rows[both].veto.code === 'second-control-layer', JSON.stringify(rows[both]))
   assert(rows[risky]?.veto?.type === 'risk' && rows[risky].veto.code === 'replay-run-missing', JSON.stringify(rows[risky]))
-  assert(rows[gated]?.veto?.type === 'gate', JSON.stringify(rows[gated]))
+  // A hand-written run without `runDigest` is legacy; SPEC-22 classifies it as
+  // a high-risk `replay-run-legacy` refusal (a human can still force it), so the
+  // veto can arrive through the risk table or the gate.
+  assert(
+    ['risk', 'gate'].includes(rows[gated]?.veto?.type) &&
+      /^(replay-run-legacy|replay-baseline-unmeasured|replay-evaluator-contract-missing)/.test(
+        String(rows[gated]?.veto?.code),
+      ),
+    JSON.stringify(rows[gated]),
+  )
   assert(report.gate.pending.wouldPass === 0, `wouldPass=${report.gate.pending.wouldPass}`)
 
   // `explain` says what accept would do, in words, from the same answer.
@@ -791,6 +816,7 @@ check('a pending skill with a cited run is judged on the run, not on its absence
     targetHash: null,
     candidateHash: after,
     executor: { type: 'local' },
+    legacyEvaluatorAllowed: true,
     baseline: { passes: 0, runs: 3 },
     candidate: { passes: 3, runs: 3 },
   })
@@ -814,7 +840,13 @@ check('a pending skill with a cited run is judged on the run, not on its absence
   // The run is read: the refusal is about its measurement strength, not about a
   // missing file.
   assert(row.veto.code !== 'replay-run-missing', JSON.stringify(row.veto))
-  assert(row.veto.type === 'gate', JSON.stringify(row.veto))
+  assert(
+    ['risk', 'gate'].includes(row.veto.type) &&
+      /^(replay-run-legacy|replay-baseline-unmeasured|replay-evaluator-contract-missing|replay-not-improved)/.test(
+        String(row.veto.code),
+      ),
+    JSON.stringify(row.veto),
+  )
   const explained = json(['explain', 'p-20261210-802', '--json'], { cwd: proj })
   assert(explained.code === row.veto.code, `${explained.code} vs ${row.veto.code}`)
 })

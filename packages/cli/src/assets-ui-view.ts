@@ -12,8 +12,9 @@ import { effectivenessPenalties, healthSummary } from './health.js'
 import { buildAuditReport } from './inspect-audit.js'
 import { buildKnowledgeReview } from './knowledge-review.js'
 import { activeMemory } from './lifecycle.js'
-import { projectCapturedState, projectMemoryState, projectProposalState, projectSkillState, projectVerification } from './knowledge-state.js'
-import { verificationStatusOf } from './proposal-validate.js'
+import { projectCapturedState, projectKnowledgeState, projectMemoryState, projectProposalState, projectSkillState, projectVerification } from './knowledge-state.js'
+import { hydrateReplay, judgeProposal, proposalUsage, verificationStatusOf } from './proposal-validate.js'
+import { evidenceStatusOf } from './evidence-chain.js'
 import { evaluateMandatoryBudget } from './recall.js'
 import { isLearnable } from './record.js'
 import {
@@ -33,6 +34,7 @@ import {
   txJournalPath,
 } from './store.js'
 import { loadTeam } from './team.js'
+import { mergedLiveState, observedSessions } from './views.js'
 import { oneLine } from './text.js'
 import { exists } from './util.js'
 import type { AssetEvidence, AssetVersion, BeforeAfter } from './assets-ui-diff.js'
@@ -93,6 +95,10 @@ export interface AssetView extends AssetBounds {
   copyPrompt?: string
   versions?: AssetVersion[]
   knowledgeState?: KnowledgeStateView
+  verificationStatus?: ReturnType<typeof verificationStatusOf> | null
+  evidenceStatus?: string
+  superseded?: boolean
+  runMissing?: boolean
   audit: AssetAuditView
 }
 
@@ -113,6 +119,10 @@ export interface PendingAssetView extends AssetBounds {
   batchId: string | null
   commandHint: string
   knowledgeState?: KnowledgeStateView
+  verificationStatus?: ReturnType<typeof verificationStatusOf> | null
+  evidenceStatus?: string
+  wouldRefuse?: boolean
+  runMissing?: boolean
   draftProposal: StoredProposal
 }
 
@@ -504,6 +514,47 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
   const usageRows = storeExists ? readUsage(scope, { ...opts, onError }) : []
   const pendingProposals = storeExists ? listProposals(scope, 'pending', { ...opts, onError }) : []
   const mergedProposals = storeExists ? listProposals(scope, 'merged', { ...opts, onError }) : []
+  const observedQueue = storeExists ? observedSessions(scope, cwd) : null
+  const config = loadConfig(cwd, home, env)
+  const memoryById = new Map(rawMemory.filter((entry) => entry && typeof entry.id === 'string').map((entry) => [entry.id, entry]))
+  const projectionFor = (proposal: StoredProposal | null | undefined, bucket: 'pending' | 'merged') => {
+    if (!proposal) return null
+    const view = structuredClone(proposal) as StoredProposal
+    const replayRun = hydrateReplay(scope, view, { cwd, config, merged: bucket === 'merged' })
+    const liveState = bucket === 'merged' ? mergedLiveState(scope, proposal, { cwd, memory: memoryById }) : undefined
+    const verification = verificationStatusOf(view, {
+      replayRun,
+      observed: observedQueue,
+      cwd,
+      bucket,
+      storeScope: scope,
+      ...(liveState ? { liveState } : {}),
+    })
+    const evidenceState = evidenceStatusOf(view, observedQueue, { proposalScope: scope, cwd })
+    let wouldRefuse: boolean | undefined
+    if (bucket === 'pending') {
+      try {
+        const usage = proposalUsage(scope, view as unknown as Record<string, unknown>, cwd, config, observedQueue)
+        const decision = judgeProposal(scope, structuredClone(view), { cwd, config, usage, memory: rawMemory })
+        wouldRefuse = !decision.merge
+      } catch {
+        wouldRefuse = true
+      }
+    }
+    return {
+      verification,
+      evidenceStatus: evidenceState.status,
+      evidenceIncomplete: evidenceState.incomplete,
+      evidenceLegacy: evidenceState.legacy,
+      liveState,
+      superseded: bucket === 'merged' ? liveState !== undefined && liveState !== 'live' : false,
+      runMissing: verification.runMissing === true ||
+        Boolean(view.replay && (view.replay as { runMissing?: unknown }).runMissing === true),
+      ...(wouldRefuse !== undefined ? { wouldRefuse } : {}),
+    }
+  }
+  const verificationFor = (proposal: StoredProposal | null | undefined, bucket: 'pending' | 'merged') =>
+    projectionFor(proposal, bucket)?.verification ?? null
 
   let openBatch: BatchRecord | null = null
   if (storeExists && exists(paths.batch)) {
@@ -543,6 +594,7 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
 
   for (const entry of memories) {
     const proposal = entry.proposal ? mergedById.get(entry.proposal) : null
+    const projection = proposal ? projectionFor(proposal, 'merged') : null
     const { tier, tierDetail } = tierForMemory(entry, proposal, locale)
     const stat: UsageStat = usage.memories.get(entry.id) ?? { total: 0, recent: 0, lastUsedAt: null }
     const claim = String(entry.claim ?? '').trim()
@@ -581,8 +633,11 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
           today,
           policyAction: policyMap.get(`memory:${entry.id}@${memoryHash(entry)}`)?.action ?? null,
         }),
-        verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
+        verification: projectVerification(projection?.verification ?? null),
+        ...(projection ? { evidenceStatus: projection.evidenceStatus, evidenceIncomplete: projection.evidenceIncomplete } : {}),
       },
+      verificationStatus: projection?.verification ?? null,
+      ...(projection ? { evidenceStatus: projection.evidenceStatus, superseded: projection.superseded, runMissing: projection.runMissing } : {}),
       audit: {
         storageKind: 'memory',
         rawKind: entry.kind ?? 'memory',
@@ -606,6 +661,7 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
     const skillHash = skill.hash.slice(0, 12)
     const { meta, body } = parseFrontmatter(skill.text)
     const proposal = latestMergedBySkill.get(name) ?? null
+    const projection = proposal ? projectionFor(proposal, 'merged') : null
     const { tier, tierDetail } = tierForSkill(proposal, locale)
     const stat: UsageStat = usage.skills.get(name) ?? { total: 0, recent: 0, lastUsedAt: null }
     const title = meta.title || (meta.description ? `${name} · ${firstSentence(meta.description, 40)}` : name)
@@ -640,8 +696,11 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
         ...projectSkillState({ status: 'active' }, {
           policyAction: policyMap.get(`skill:${name}@${skillHash}`)?.action ?? null,
         }),
-        verification: projectVerification(proposal ? verificationStatusOf(proposal) : null),
+        verification: projectVerification(projection?.verification ?? null),
+        ...(projection ? { evidenceStatus: projection.evidenceStatus, evidenceIncomplete: projection.evidenceIncomplete } : {}),
       },
+      verificationStatus: projection?.verification ?? null,
+      ...(projection ? { evidenceStatus: projection.evidenceStatus, superseded: projection.superseded, runMissing: projection.runMissing } : {}),
       audit: {
         storageKind: 'skill',
         rawKind: meta.tier ?? 'skill',
@@ -671,6 +730,8 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
     const sessions = new Set(ev.map((e) => e.session).filter(Boolean)).size
     const tier: AssetTier = isSkill ? (p.replay ? 'T3' : p.beforeAfter ? 'T2' : 'T0') : (sessions > 0 ? 'T1' : 'T0')
     const bounds = isSkill ? {} : memoryBounds(p)
+    const pendingProjection = projectionFor(p, 'pending')
+    const pendingVerification = pendingProjection?.verification ?? null
     pending.push({
       id: p.id,
       sourceType: 'proposal',
@@ -691,9 +752,22 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
       batchId: (p.batch ?? null) as string | null,
       commandHint: `nebis proposal show ${p.id} && nebis proposal accept ${p.id}`,
       knowledgeState: {
-        ...projectProposalState(p, { bucket: 'pending' }),
-        verification: projectVerification(verificationStatusOf(p)),
+        ...projectKnowledgeState('proposal', p, {
+          bucket: 'pending',
+          verification: pendingVerification,
+          ...(pendingProjection ? {
+            evidenceStatus: pendingProjection.evidenceStatus,
+            evidenceIncomplete: pendingProjection.evidenceIncomplete,
+            evidenceLegacy: pendingProjection.evidenceLegacy,
+          } : {}),
+        }),
       },
+      verificationStatus: pendingVerification,
+      ...(pendingProjection ? {
+        evidenceStatus: pendingProjection.evidenceStatus,
+        ...(pendingProjection.wouldRefuse !== undefined ? { wouldRefuse: pendingProjection.wouldRefuse } : {}),
+        runMissing: pendingProjection.runMissing,
+      } : {}),
       draftProposal: p,
     })
   }
@@ -767,7 +841,6 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
 
   let team: AssetTeamView = { configured: false, usable: false, assets: [] }
   try {
-    const config = loadConfig(cwd)
     const loaded = loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config })
     team = {
       configured: Boolean(loaded.configured),
@@ -851,7 +924,7 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
   let loadedTeam: Partial<LoadedTeam> = { configured: false, usable: false, chain: [], mandatory: [], revoked: [], policy: null, skills: [] }
   let uiConfig: Partial<ResolvedConfig> = {}
   try {
-    uiConfig = loadConfig(cwd, home, env)
+    uiConfig = config
     loadedTeam = ((uiConfig.__teamState as { team?: unknown } | undefined)?.team as LoadedTeam | null | undefined) ?? loadTeam({ cwd, ...(home !== undefined ? { home } : {}), ...(env !== undefined ? { env } : {}), config: uiConfig })
   } catch {
     /* already reported via team block */

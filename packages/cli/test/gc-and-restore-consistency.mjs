@@ -10,6 +10,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { applyGc, planGc } from '../dist/gc.js'
+import { LedgerWriteError } from '../dist/ledger.js'
 import {
   StoreRecoveryError,
   appendProposalMemory,
@@ -22,7 +23,6 @@ import {
   writeProposal,
   writeSkill,
 } from '../dist/store.js'
-import { ValidationError } from '../dist/validate.js'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const BIN = path.resolve(HERE, '..', 'bin', 'nebis.mjs')
@@ -131,7 +131,11 @@ test('GC protection: applyGc refuses pending tx directly, pins rollback targets,
   fs.appendFileSync(paths.ledger, '{"event":"partial"')
   const batchPlan = planGc('project', { config: { BATCH_RETENTION_DAYS: 30 }, cwd: project })
   assert.equal(batchPlan.plans.batches.length, 1)
-  assert.throws(() => applyGc(batchPlan, { write: true }), ValidationError)
+  assert.throws(() => applyGc(batchPlan, { write: true }), (err) => {
+    assert.ok(err instanceof LedgerWriteError, `expected LedgerWriteError, got ${err?.name}`)
+    assert.equal(err.code, 'ERR_LEDGER_TORN')
+    return true
+  })
   assert.ok(fs.existsSync(oldBatchFile), 'batch file must NOT be deleted when ledger append fails')
 
   // 4. A mid-file corrupt ledger also fails closed before deleting old batches.
@@ -186,6 +190,13 @@ test('Backup/Restore: Safe Restore preserves extra files and reports drift; Exac
   assert.ok(safeJson.consistency.proposals.issues.some((i) => i.code === 'merged-memory-missing'))
 
   // 2. Exact Restore (--exact --write): quarantines extra files into .restore-quarantine/ -> post-restore consistency is fully OK!
+  // Simulate a store created by an older kernel whose .gitignore lacks the
+  // newer `.restore-quarantine/` entry; restore must backfill it.
+  const gitignoreFile = path.join(paths.root, '.gitignore')
+  fs.writeFileSync(
+    gitignoreFile,
+    fs.readFileSync(gitignoreFile, 'utf8').split('\n').filter((line) => line.trim() !== '.restore-quarantine/').join('\n'),
+  )
   const exactRes = runCli(['--scope', 'project', 'ops', 'restore', backupDir, '--exact', '--write', '--json'], { cwd: project, env })
   assert.equal(exactRes.status, 0, exactRes.stderr)
   const exactJson = JSON.parse(exactRes.stdout)
@@ -194,4 +205,16 @@ test('Backup/Restore: Safe Restore preserves extra files and reports drift; Exac
   assert.ok(exactJson.quarantinedExtra.includes('proposals/merged/p-20261228-911.json'))
   assert.ok(fs.existsSync(path.join(exactJson.quarantineDir, 'proposals', 'merged', 'p-20261228-911.json')), 'quarantined file is preserved for recovery')
   assert.equal(exactJson.consistency.ok, true, `expected full consistency after exact restore: ${JSON.stringify(exactJson.consistency)}`)
+  // LEDGER-010: exact-restore quarantine is machine-local and ignored by git.
+  const gitignore = fs.readFileSync(gitignoreFile, 'utf8')
+  assert.match(gitignore, /^\.restore-quarantine\/$/m, 'store .gitignore must ignore .restore-quarantine/')
+  // Restore rolls the ledger back to the backup point; the output names the
+  // external-checkpoint link instead of implying local history is unchanged.
+  assert.match(exactJson.ledgerCheckpointNote, /checkpoint/)
+  assert.match(exactJson.ledgerCheckpointNote, /ledger\.jsonl/)
+  const textResPlain = runCli(['--scope', 'project', 'ops', 'restore', backupDir, '--exact'], { cwd: project, env })
+  assert.equal(textResPlain.status, 0, textResPlain.stderr)
+  assert.match(textResPlain.stdout, /ledger history: restore replaces ledger\.jsonl/)
+  assert.match(textResPlain.stdout, /nebis ops ledger checkpoint verify/)
+  assert.match(textResPlain.stdout, /\.restore-quarantine\//)
 })

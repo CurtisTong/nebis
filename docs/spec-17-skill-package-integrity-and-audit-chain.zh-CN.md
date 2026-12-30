@@ -33,6 +33,7 @@
 
 - `nebis-team.json` 的 `skills.<name>.packageDigest` 可选，格式 `sha256:<64hex>`；写入清单后自动进入 `canonicalReleaseDigest` 与 Ed25519 签名覆盖范围，修改摘要不重签会被 `signature-invalid` 拒绝。
 - `policy.skills.requirePackageDigest` 可选布尔值；为 `true` 时缺少 `packageDigest` 拒绝为 `skill-package-digest-missing`。
+- **SPEC-25 更新**：合并后的 `requirePackageDigest` 同样作用于继承父级技能；`diagnoseTeamSkills` 按有效策略重校父级技能摘要/整包/allow-deny/static。`skill:admission` ledger 追加 `contentDigests`（技能名 → 已准入 `SKILL.md` SHA-256）；导出/打包写链接或 zip 前复核同一摘要，准入后内容变化以 `team-content-changed` 拒绝，避免“准入内容 A、写入内容 B”的内容版本 TOCTOU。该检查不覆盖运行时宿主副本或运行中 Agent。
 - 未声明 `packageDigest` 的旧清单保持可用，但信任报告标记 `packageCoverage: "skill-md-only"`；声明后为 `"package"`。
 - 新原因码：`skill-package-invalid`、`skill-package-digest-mismatch`、`skill-package-digest-missing`，均属硬拒绝。
 - `skills.<name>.packageDigest` 校验结果、`skillSha256`、`packageCoverage`、`packageFiles` 写入逐技能信任报告。

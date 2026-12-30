@@ -14,11 +14,13 @@ import { findRelatedAssets } from './recall.js'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.js'
 import { discoverProjectRoot, findProjectRoot } from './scope.js'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.js'
-import { StoreRecoveryError, acquireStoreLock, amendMemory, appendProposalMemory, appliedMemory, assertNoPendingStoreTx, beginStoreTx, commitStoreTx, finishStoreTx, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, rollbackSkillTx, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.js'
+import { StoreRecoveryError, acquireStoreLock, amendMemory, appendLedger, appendProposalMemory, appliedMemory, assertLedgerWritable, assertNoPendingStoreTx, beginStoreTx, commitStoreTx, finishStoreTx, layout, memoryWrites, listProposals, listReplayRuns, memoryFence, moveProposal, memoryHash, readMemory, readSkill, recoverStoreTx, removeSkill, rollbackSkillTx, settleProposalIdempotent, showVersion, readReplayRun, readReplayTask, retireMemory, writeProposal, writeSkill } from './store.js'
+import { LedgerWriteError } from './ledger.js'
+import { createProposalRecoveryHandlers, rejectProposalTx } from './tx-recovery.js'
 import { refusalOf } from './refusal.js'
-import { exists, oneLine, sha256, today } from './util.js'
-import { die, out, resolveContext } from './cli-core.js'
-import { observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.js'
+import { exists, oneLine, readJsonl, sha256, today } from './util.js'
+import { die, finish, out, resolveContext } from './cli-core.js'
+import { mergedLiveState, observedSessions, pendingInOtherScopes, proposalElsewhere, rollbackMergedProposal, skillDescriptionUsage } from './views.js'
 import { MEMORY_SKILL, generateMemorySkill } from './export.js'
 import { acceptAllInteractively, refreshMemorySkill, rejectPendingProposal, rollbackProposal, undoSkillWrite } from './proposal-apply.js'
 import {
@@ -40,6 +42,7 @@ import {
 } from './proposal-validate.js'
 import { classifyEvidenceTier, summarizeEvidenceTrust } from './evidence-trust.js'
 import { projectKnowledgeState, summarizeKnowledgeStates } from './knowledge-state.js'
+import { evidenceDigestOf, evidenceStatusOf, proposalDigestOf, resolveEvidence, snapshotEvidence } from './evidence-chain.js'
 import type { RelatedAsset } from './recall.js'
 import type { CliFlags } from './types.js'
 import type { TeamStateLike } from './cli-core.js'
@@ -49,6 +52,14 @@ import type { MemoryProposalInput } from './store.js'
 export { verificationStatusOf, claimWords, applyMemoryHistory, applyRejectionHistory, checkProposalLimit, noProposalHere, skillFence, judgeProposal, settledCopy, PATCH_PREVIEW_LINES, PATCH_PREVIEW_CHARS, previewPatch, replayRunHistory, hydrateReplay, measuredCommands, inheritedSkill } from './proposal-validate.js'
 export { acceptAllInteractively } from './proposal-apply.js'
 export { cmdPropose } from './proposal-propose.js'
+
+function readLedgerRowsSafe(file: string): Record<string, unknown>[] {
+  try {
+    return readJsonl<Record<string, unknown>>(file)
+  } catch {
+    return []
+  }
+}
 
 export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promise<void> | void {
   const { scope, config } = resolveContext({ flags, cwd })
@@ -70,13 +81,89 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     const merged = read('merged')
     const rejected = read('rejected')
     const rolledBack = read('rolled_back')
-    const withKnowledgeState = (items: StoredProposal[], bucket: string) => items.map((proposal) => ({
-      ...proposal,
-      knowledgeState: projectKnowledgeState('proposal', proposal, {
+    // One observation snapshot for the whole listing. Re-hydrating each cited
+    // run and re-judging each pending proposal is what keeps the index honest:
+    // a run that was edited or deleted, or evidence that was modified after
+    // filing, changes `riskNow`/`vetoes`/`evidenceStatus` here before `accept`
+    // refuses it.
+    const observed = observedSessions(scope, cwd)
+    const memoryRows = readMemory(scope, { cwd, onError: () => {} })
+    const memoryById = new Map(memoryRows.map((entry) => [entry.id, entry]))
+    const riskNowOf = (proposal: Record<string, unknown>): string => {
+      try {
+        // The same usage `accept` computes, including the skill description
+        // budget; classifying without it showed low risk for a proposal the
+        // gate would refuse as over budget.
+        const usage = proposalUsage(scope, proposal, cwd, config, observed)
+        return classify(proposal as never, config, usage, { cwd, storeScope: scope }).risk
+      } catch {
+        return 'critical'
+      }
+    }
+    const reviewView = (proposal: StoredProposal, bucket: string) => {
+      const view = structuredClone(proposal) as StoredProposal
+      const replayRun = hydrateReplay(scope, view, { cwd, config, merged: bucket === 'merged' })
+      const liveState = bucket === 'merged'
+        ? mergedLiveState(scope, proposal, { cwd, memory: memoryById })
+        : undefined
+      const liveHash = bucket === 'merged' && proposal.scope === 'skill'
+        ? (readSkill(scope, proposal.target, { cwd })?.hash.slice(0, 12) ?? null)
+        : null
+      const evidenceState = evidenceStatusOf(view, observed, { proposalScope: scope, cwd })
+      const verificationStatus = verificationStatusOf(view, {
+        replayRun,
+        observed,
+        cwd,
         bucket,
-        verification: verificationStatusOf(proposal),
-      }),
-    }))
+        storeScope: scope,
+        ...(liveState ? { liveState } : {}),
+      })
+      let riskNow = riskNowOf(view)
+      const vetoes: Array<{ type: string; code: string; category: string; reason: string }> = []
+      let wouldMerge: boolean | undefined
+      if (bucket === 'pending') {
+        try {
+          const decision = judgeProposal(scope, structuredClone(view), {
+            cwd,
+            config,
+            usage: observed,
+            memory: memoryRows,
+          })
+          wouldMerge = decision.merge
+          if (decision.merge) riskNow = decision.risk.risk
+          else vetoes.push({ type: decision.type, code: decision.code, category: decision.category, reason: decision.reason })
+        } catch {
+          /* a preview that cannot judge stays unverified; show reports the error */
+          wouldMerge = false
+        }
+      }
+      return {
+        ...proposal,
+        replay: view.replay ?? proposal.replay,
+        riskAtPropose: proposal.risk ?? null,
+        riskNow,
+        vetoes,
+        wouldRefuse: bucket === 'pending' && vetoes.length > 0,
+        runMissing: Boolean(verificationStatus.runMissing === true ||
+          (view.replay && (view.replay as { runMissing?: unknown }).runMissing === true)),
+        ...(wouldMerge !== undefined ? { wouldMerge } : {}),
+        evidenceStatus: evidenceState.status,
+        evidenceIncomplete: evidenceState.incomplete,
+        evidenceLegacy: evidenceState.legacy,
+        ...(liveState ? { liveState, liveHash, superseded: liveState !== 'live' } : {}),
+        ...(view.replay && (view.replay as { runMissing?: unknown }).runMissing === true ? { replayRunMissing: true } : {}),
+        verificationStatus,
+        knowledgeState: projectKnowledgeState('proposal', proposal, {
+          bucket,
+          verification: verificationStatus,
+          evidenceStatus: evidenceState.status,
+          evidenceIncomplete: evidenceState.incomplete,
+          evidenceLegacy: evidenceState.legacy,
+        }),
+      }
+    }
+    const withKnowledgeState = (items: StoredProposal[], bucket: string) =>
+      items.map((proposal) => reviewView(proposal, bucket))
     const pendingOut = withKnowledgeState(pending, 'pending')
     const mergedOut = withKnowledgeState(merged, 'merged')
     const rejectedOut = withKnowledgeState(rejected, 'rejected')
@@ -131,7 +218,7 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       flags.json,
       [
         heading('pending', pending.length),
-        ...pending.map((p) => {
+        ...pendingOut.map((p) => {
           // `high` alone sends the reviewer into every file to find out whether
           // this is routine (`replay-missing`) or serious (evidence citing a
           // session nobody saw). The reason is one short field; put it here.
@@ -143,9 +230,12 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           // and `accept` re-hydrates before deciding.
           const replayMeta = p.replay as { selection?: { cards?: unknown } } | null | undefined
           const measured = Number(replayMeta?.selection?.cards ?? 0)
-          const vStatus = p.scope === 'skill' ? verificationStatusOf(p) : null
+          const vStatus = p.scope === 'skill' ? p.verificationStatus : null
           const tags: unknown[] = [
             ...(Array.isArray(p.escalate) ? p.escalate : []),
+            ...(p.riskNow && p.riskNow !== p.risk ? [`risk-now:${p.riskNow}`] : []),
+            ...(p.evidenceIncomplete ? [`evidence:${p.evidenceStatus}`] : []),
+            ...(p.replayRunMissing ? ['replay-run-missing'] : []),
             ...(measured > 1 ? [`measured-by-${measured}-cards`] : []),
           ]
           const replayTag = tags.some((tag) => /^(?:measured-by-|replay-|run-selected|run-history|card-copy)/.test(String(tag)))
@@ -157,7 +247,16 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
         }),
         '',
         heading('merged', merged.length),
-        ...merged.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}`),
+        ...mergedOut.map((p) => {
+          const tags = [
+            ...(p.superseded ? [`superseded:${p.liveState}`] : []),
+            ...(p.evidenceIncomplete ? [`evidence:${p.evidenceStatus}`] : []),
+            ...(p.replayRunMissing ? ['replay-run-missing'] : []),
+            ...(p.verificationStatus && !p.verificationStatus.verified ? ['unverified'] : []),
+          ]
+          const why = tags.length > 0 ? `  [${tags.join(' ')}]` : ''
+          return `  ${p.id}  ${p.scope}/${p.action}  ${p.target}${why}`
+        }),
         '',
         heading('rejected', rejected.length),
         ...rejected.map((p) => `  ${p.id}  ${p.scope}/${p.action}  ${p.target}  ${p.reason ?? ''}`),
@@ -188,6 +287,54 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     throw err
   }
 
+  if (action === 'verify') {
+    const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
+    const found = buckets
+      .flatMap((bucket) => listProposals(scope, bucket, { cwd }).map((proposal): StoredProposal & { bucket: string } => ({ ...proposal, bucket })))
+      .find((proposal) => proposal.id === id)
+    if (!found) die(noProposalHere(id, scope, cwd), 2)
+    const ledger = readLedgerRowsSafe(layout(scope, { cwd }).ledger)
+    const events = ledger.filter(
+      (row) => row && row.id === id && typeof row.event === 'string' &&
+        row.event.startsWith('proposal') && typeof row.proposalDigest === 'string',
+    )
+    const last = events.length > 0 ? events[events.length - 1] : null
+    // `bucket` is added for this lookup and is not part of the proposal file;
+    // the digest must be computed over the stored record only.
+    const { bucket: foundBucket, ...storedProposal } = found as unknown as Record<string, unknown>
+    const computed = proposalDigestOf(storedProposal)
+    const ledgerDigest = typeof last?.proposalDigest === 'string' ? last.proposalDigest : null
+    const status = ledgerDigest === null ? 'legacy' : ledgerDigest === computed ? 'ok' : 'mismatch'
+    const snapshot = Array.isArray(found.evidenceSnapshot) ? evidenceDigestOf(found.evidenceSnapshot as never) : null
+    const evidenceStatus = snapshot === null
+      ? 'legacy'
+      : typeof found.evidenceDigest === 'string' && found.evidenceDigest === snapshot
+        ? 'ok'
+        : 'mismatch'
+    finish(
+      {
+        id,
+        bucket: foundBucket,
+        status,
+        proposalDigest: computed,
+        ledgerDigest,
+        evidenceDigest: snapshot,
+        evidenceDigestStatus: evidenceStatus,
+      },
+      flags.json,
+      [
+        `${id}  ${found.bucket}  proposal digest: ${status}`,
+        `computed: ${computed}`,
+        `ledger:   ${ledgerDigest ?? '(legacy: no digest recorded)'}`,
+        `evidence digest: ${evidenceStatus}`,
+      ].join('\n'),
+      status === 'mismatch'
+        ? { code: 3, error: `${id} proposal digest mismatch: the file changed after the ledger recorded it` }
+        : {},
+    )
+    return
+  }
+
   if (action === 'show') {
     const buckets = ['pending', 'merged', 'rejected', 'rolled_back']
     const found = buckets
@@ -205,27 +352,36 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     // observation is weaker evidence is a judgement, and the gate does not make
     // judgements about content.
     const observed = observedSessions(scope, cwd)
-    const evidenceProvenance = (Array.isArray(found.evidence) ? found.evidence : []).map((entry) => {
-      const exactId = typeof entry?.observationId === 'string' && entry.observationId !== '' ? entry.observationId : null
-      const exactRecord = exactId && observed.observedRecords && Object.hasOwn(observed.observedRecords, exactId)
-        ? observed.observedRecords[exactId]
-        : null
-      const counts: Record<string, number> = exactRecord
-        ? { [exactRecord.source ?? 'unknown']: 1 }
-        : exactId
-          ? {}
-          : (observed.observedLayerCounts?.[entry?.session as string]?.[entry?.signal as string] ?? {})
-      const observedTotal: number = Object.values(counts).reduce((sum, n) => sum + (Number(n) || 0), 0)
-      return {
-        ...(exactId ? { observationId: exactId } : {}),
-        session: entry?.session ?? null,
-        step: entry?.step ?? null,
-        signal: entry?.signal ?? null,
-        observed: observedTotal,
-        layers: counts,
-        tier: classifyEvidenceTier({ layers: counts, observed: observedTotal }),
-      }
-    })
+    // Re-read the cited run and re-judge the proposal on a copy: the stored
+    // `replay`/`risk` fields are what was true when the proposal was filed, and
+    // the review surface must show what is true now (stale body, changed card,
+    // missing run, edited evidence).
+    const view = structuredClone(found) as StoredProposal & { bucket: string }
+    const replayRun = hydrateReplay(scope, view, { cwd, config, merged: found.bucket === 'merged' })
+    const memoryRows = found.bucket === 'merged' ? readMemory(scope, { cwd, onError: () => {} }) : []
+    const memoryById = new Map(memoryRows.map((entry) => [entry.id, entry]))
+    const liveState = found.bucket === 'merged'
+      ? mergedLiveState(scope, found, { cwd, memory: memoryById })
+      : undefined
+    const liveHash = found.bucket === 'merged' && found.scope === 'skill'
+      ? (readSkill(scope, found.target, { cwd })?.hash.slice(0, 12) ?? null)
+      : null
+    const evidenceState = evidenceStatusOf(view, observed, { proposalScope: scope, cwd })
+    const evidenceProvenance = resolveEvidence(view, observed, { proposalScope: scope, cwd }).map((resolution) => ({
+      ...(resolution.observationId ? { observationId: resolution.observationId } : {}),
+      session: resolution.session,
+      step: resolution.step,
+      signal: resolution.signal,
+      observed: resolution.resolved ? resolution.observed : 0,
+      layers: resolution.resolved ? resolution.layers : {},
+      tier: resolution.resolved ? resolution.tier : 'unseen',
+      resolved: resolution.resolved,
+      ...(resolution.reason ? { reason: resolution.reason } : {}),
+      ...(resolution.project ? { project: resolution.project } : {}),
+      ...(resolution.storeScope ? { storeScope: resolution.storeScope } : {}),
+      ...(resolution.crossProject ? { crossProject: true } : {}),
+      ...(resolution.ambiguous ? { ambiguous: true } : {}),
+    }))
     const notes: string[] = []
     // One thing the kernel *can* tell apart from a real measurement: a card whose
     // two commands are the same string. It measures nothing about the change, and
@@ -263,13 +419,45 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       notes.push(`auto-merge quarantined (${quarantine.reason ?? 'unknown'} at ${quarantine.at ?? 'unknown'}); review before accepting`)
     }
     const verificationRequired = found.scope === 'skill' ? resolveSkillVerification(found, config) : null
-    const verificationStatus = verificationStatusOf(found)
+    const verificationStatus = verificationStatusOf(view, {
+      replayRun,
+      observed,
+      cwd,
+      bucket: found.bucket,
+      storeScope: scope,
+      ...(liveState ? { liveState } : {}),
+    })
+    let decision: ReturnType<typeof judgeProposal> | null = null
+    if (found.bucket === 'pending') {
+      try {
+        decision = judgeProposal(scope, structuredClone(view), { cwd, config, usage: observed, memory: memoryRows })
+      } catch {
+        decision = null
+      }
+    }
+    const vetoes = decision && !decision.merge
+      ? [{ type: decision.type, code: decision.code, category: decision.category, reason: decision.reason }]
+      : []
+    let riskNow: string
+    if (decision?.merge) riskNow = decision.risk.risk
+    else {
+      try {
+        const usage = proposalUsage(scope, view as unknown as Record<string, unknown>, cwd, config, observed)
+        riskNow = classify(view as unknown as Record<string, unknown>, config, usage, { cwd, storeScope: scope }).risk
+      } catch {
+        riskNow = 'critical'
+      }
+    }
+    const superseded = liveState !== undefined && liveState !== 'live'
     const evidenceTrust = summarizeEvidenceTrust(evidenceProvenance, {
       replayVerified: verificationStatus.status === 'verified-replay',
     })
-    const knowledgeState = projectKnowledgeState('proposal', found, {
+    const knowledgeState = projectKnowledgeState('proposal', view, {
       bucket: found.bucket,
       verification: verificationStatus,
+      evidenceStatus: evidenceState.status,
+      evidenceIncomplete: evidenceState.incomplete,
+      evidenceLegacy: evidenceState.legacy,
     })
     const verificationLabel = `${knowledgeState.verification.level}${knowledgeState.verification.verified ? ' (verified)' : ''}`
     const verificationLine = verificationRequired
@@ -300,13 +488,25 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       {
         bucket: found.bucket,
         storeScope: scope,
-        proposal: found,
+        proposal: view,
         ...(measured ? { measured } : {}),
         ...(evidenceProvenance.length > 0 ? { evidenceProvenance } : {}),
         evidenceTrust,
         ...(notes.length > 0 ? { notes } : {}),
         ...(verificationRequired ? { verificationRequired } : {}),
         verificationStatus,
+        evidenceStatus: evidenceState.status,
+        evidenceIncomplete: evidenceState.incomplete,
+        evidenceLegacy: evidenceState.legacy,
+        riskAtPropose: found.risk ?? null,
+        riskNow,
+        vetoes,
+        wouldRefuse: found.bucket === 'pending' && vetoes.length > 0,
+        runMissing: Boolean(verificationStatus.runMissing === true ||
+          (view.replay && (view.replay as { runMissing?: unknown }).runMissing === true)),
+        ...(decision ? { wouldMerge: decision.merge } : {}),
+        ...(liveState ? { liveState, liveHash, superseded } : {}),
+        ...(view.replay && (view.replay as { runMissing?: unknown }).runMissing === true ? { replayRunMissing: true } : {}),
         knowledgeState,
         ...(related.length > 0 ? { related } : {}),
       },
@@ -327,6 +527,11 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           : null,
         `claim: ${oneLine(found.claim)}`,
         `risk: ${found.risk ?? '?'}${found.escalate?.length ? ` (${found.escalate.join(', ')})` : ''}`,
+        `risk now: ${riskNow}${found.risk && found.risk !== riskNow ? ` (at propose: ${found.risk})` : ''}`,
+        ...(vetoes.length > 0 ? [`vetoes: ${vetoes.map((veto) => veto.code || veto.reason).join(', ')}`] : []),
+        `would refuse: ${found.bucket === 'pending' && vetoes.length > 0 ? 'yes' : 'no'}`,
+        `evidence status: ${evidenceState.status}${evidenceState.incomplete ? ' (incomplete)' : ''}`,
+        ...(liveState ? [`live: ${liveState}${liveHash ? ` (liveHash ${liveHash})` : ''}${superseded ? ' — superseded' : ''}`] : []),
         verificationLine,
         verificationStatusLine,
         `knowledge state: ${knowledgeState.state} (verification ${verificationLabel})`,
@@ -341,7 +546,22 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           ? [
               `provenance: ${evidenceProvenance
                 .map((entry) => {
-                  if (entry.observed === 0) return `${oneLine(entry.signal)} never observed [${entry.tier}]`
+                  if (entry.observed === 0) {
+                    const why = entry.reason === 'missing'
+                      ? `observation ${oneLine(entry.observationId ?? 'unknown')} not in the retained queue`
+                      : entry.reason === 'project-mismatch'
+                        ? 'observed in another project'
+                        : entry.reason === 'ambiguous'
+                          ? 'ambiguous observation id'
+                          : entry.reason === 'session-mismatch'
+                            ? 'observation belongs to another session'
+                            : entry.reason === 'signal-mismatch'
+                              ? 'observation did not produce this signal'
+                              : entry.reason === 'source-mismatch'
+                                ? 'observation source does not match'
+                                : 'never observed'
+                    return `${oneLine(entry.signal)} ${why} [${entry.tier}]`
+                  }
                   const split = Object.entries(entry.layers)
                     .map(([layer, n]) => `${layer} ${n}`)
                     .join(', ')
@@ -354,7 +574,7 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           .filter(([, count]) => count > 0)
           .map(([tier, count]) => `${tier}=${count}`)
           .join(', ') || 'no evidence entries'})`,
-        `replay: ${found.replay ? JSON.stringify(found.replay) : 'none'}`,
+        `replay: ${view.replay ? JSON.stringify(view.replay) : 'none'}`,
         measured
           ? `measured: baseline \`${oneLine(measured.baseline ?? '(none)', 200)}\`  candidate \`${oneLine(measured.candidate ?? '(none)', 200)}\`` +
             `${measured.task ? `  (card ${oneLine(measured.task)}, ${measured.score ?? '?'}, ${measured.runs ?? '?'} runs)` : ''}`
@@ -376,49 +596,15 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
   try {
     // Auto-recover any incomplete multi-file accept left by a prior crash
     // before mutating proposals (accept, reject, or rollback).
+    let recovery: ReturnType<typeof recoverStoreTx> | null = null
     if (['accept', 'reject', 'rollback'].includes(action)) {
-      recoverStoreTx(scope, {
+      recovery = recoverStoreTx(scope, {
         cwd,
-        handlers: {
-          rollback(tx: StoreTxRecord) {
-            if (tx?.op === 'proposal.accept' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
-              rollbackSkillTx(
-                scope,
-                tx.target,
-                tx.previousSkillText as string | null,
-                { reason: 'tx:crash-rollback', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
-                { cwd },
-              )
-            } else if (tx?.op === 'proposal.rollback' && tx.proposalScope === 'skill' && typeof tx.target === 'string') {
-              rollbackSkillTx(
-                scope,
-                tx.target,
-                (tx.mergedBody ?? null) as string | null,
-                { reason: 'tx:rollback-undo', txId: tx.txId, eventId: `${tx.txId}:tx.rollback` },
-                { cwd },
-              )
-            }
-          },
-          rollForward(tx: StoreTxRecord) {
-            if (tx?.op === 'proposal.accept' && typeof tx.proposalId === 'string') {
-              const settleMeta = tx.settleMeta as Record<string, unknown> | null | undefined
-              const meta = {
-                ...(settleMeta ?? { reason: 'accepted' }),
-                txId: tx.txId,
-                eventId: `${tx.txId}:proposal.merged`,
-              }
-              settleProposalIdempotent(scope, tx.proposalId, 'pending', 'merged', meta, { cwd })
-            } else if (tx?.op === 'proposal.rollback' && typeof tx.proposalId === 'string') {
-              const settleMeta = tx.settleMeta as Record<string, unknown> | null | undefined
-              const meta = {
-                ...(settleMeta ?? { reason: 'manual' }),
-                txId: tx.txId,
-                eventId: `${tx.txId}:proposal.rolled_back`,
-              }
-              settleProposalIdempotent(scope, tx.proposalId, 'merged', 'rolled_back', meta, { cwd })
-            }
-          },
-        },
+        // A retried accept completes an already-written memory change (its
+        // idempotent retry semantics); reject/rollback undo an uncommitted one.
+        handlers: createProposalRecoveryHandlers(scope, { cwd }, {
+          memoryPrepared: action === 'accept' ? 'roll-forward' : 'roll-back',
+        }),
       })
     }
     if (action === 'accept') {
@@ -451,10 +637,14 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     if (!decision.merge) {
       // A refusal that settles frees the pending slot with the kernel's own
       // sentence; one that does not leaves the proposal waiting for a human.
-      if (decision.settle) moveProposal(scope, id, 'pending', 'rejected', { reason: decision.reason }, { cwd })
+      if (decision.settle) rejectProposalTx(scope, id, { reason: decision.reason }, { cwd })
       die(decision.message, decision.exit)
     }
     const { risk, overrode: overrideReason } = decision
+    // Preflight the ledger before any artifact or journal is created: a torn
+    // tail, invalid JSON line, or damaged chain fails here with the proposal
+    // still pending and no half-applied store state.
+    assertLedgerWritable(scope, { cwd })
 
     let beforeHash: string | null = null
     let afterHash: string | null = null
@@ -472,7 +662,7 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       // of the previous body that does not depend on the version snapshot landing,
       // and it is what an interrupted apply has to put back.
       previousSkill = readSkill(scope, proposal.target as string, { cwd })
-      beginStoreTx(
+      const skillTx = beginStoreTx(
         scope,
         {
           op: 'proposal.accept',
@@ -493,30 +683,81 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           // a rollback restores that instead of rewriting what it means to undo.
           afterHash = previousSkill.hash.slice(0, 12)
           beforeHash = proposal.action === 'amend' ? (proposal.baseHash ?? null) : null
+          // The body is already on disk, but the interrupted apply may have
+          // died before recording skill:write. Backfill it idempotently so a
+          // retry never settles a live skill with no audit row.
+          const recorded = readLedgerRowsSafe(layout(scope, { cwd }).ledger).some(
+            (row) => row && row.event === 'skill:write' && row.skill === proposal.target && row.reason === `proposal:${id}`,
+          )
+          if (!recorded) {
+            appendLedger(scope, {
+              ts: new Date().toISOString(),
+              scope,
+              event: 'skill:write',
+              skill: proposal.target,
+              reason: `proposal:${id}`,
+              before: beforeHash,
+              after: afterHash,
+              txId: skillTx.txId,
+              eventId: `${skillTx.txId}:skill.write`,
+            }, { cwd })
+          }
         } else {
-          const written = writeSkill(scope, proposal.target as string, text, { reason: `proposal:${id}` }, { cwd })
+          const written = writeSkill(
+            scope,
+            proposal.target as string,
+            text,
+            { reason: `proposal:${id}`, txId: skillTx.txId, eventId: `${skillTx.txId}:skill.write` },
+            { cwd },
+          )
           beforeHash = written.before
           afterHash = written.after
           wroteSkill = true
         }
       } catch (err) {
-        finishStoreTx(scope, { cwd })
-        if (err instanceof ValidationError) {
+        if (err instanceof ValidationError && !(err instanceof LedgerWriteError)) {
           // Defence in depth: the judge already refuses an unusable body, so
           // nothing reaches here today. It stays because `writeSkill` guards
           // every writer, and a body that can never be applied must not keep a
           // pending slot — the same reason a refusal the judge settles moves the
           // proposal to `rejected/` before it dies.
-          moveProposal(scope, id, 'pending', 'rejected', { reason: err.message }, { cwd })
+          finishStoreTx(scope, { cwd })
+          rejectProposalTx(scope, id, { reason: err.message }, { cwd })
           die(`${id} rejected: ${err.message}`, 3)
         }
-        // A read-only or full store is a normal failure, not a bug: print the
-        // cause instead of a stack trace, and say where the proposal stands.
-        const failure = err as NodeJS.ErrnoException
+        // A ledger/IO failure is never "the body is invalid". Put the skill
+        // back (idempotent: writeSkill already restores on its own ledger
+        // failure), and keep the prepared journal only while compensation has
+        // not succeeded, so a retry recovers from a clean state.
+        let compensationError: unknown = null
+        try {
+          rollbackSkillTx(
+            scope,
+            proposal.target as string,
+            previousSkill ? previousSkill.text : null,
+            { reason: 'tx:ledger-failure', txId: skillTx.txId, eventId: `${skillTx.txId}:tx.rollback` },
+            { cwd },
+          )
+        } catch (compErr) {
+          compensationError = compErr
+        }
+        if (!compensationError) finishStoreTx(scope, { cwd })
+        const failure = err as NodeJS.ErrnoException & { code?: string }
+        const isLedger = err instanceof LedgerWriteError || /^ERR_LEDGER_/.test(String(failure.code ?? ''))
+        const errorCode = err instanceof LedgerWriteError ? err.code : null
+        const cause = isLedger
+          ? `ledger write failed (${errorCode ?? failure.code ?? 'ERR_LEDGER_IO'}): ${failure.message}`
+          : `could not write skill ${proposal.target} (${failure.code ?? failure.message})`
         die(
-          `${id} not applied: could not write skill ${proposal.target} (${failure.code ?? failure.message}). ` +
-            `The proposal is still pending; fix the store and re-run.`,
-          2,
+          `${id} not applied: ${cause}. ` +
+            (compensationError
+              ? `The skill could not be put back either (${(compensationError as Error).message}); ` +
+                `the transaction journal was kept — fix ledger.jsonl and re-run \`nebis proposal accept ${id}\` ` +
+                '(or `nebis doctor --recover-tx --write`).'
+              : `Skill ${proposal.target} was put back and the proposal is still pending; ` +
+                'fix the store or ledger and re-run.'),
+          isLedger ? 3 : 2,
+          errorCode,
         )
       }
     } else if (decision.appliedId) {
@@ -553,7 +794,7 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           const amended = amendMemory(scope, proposal as MemoryProposalInput, { cwd, txId: memTx.txId, opSeq: 1 })
           if (amended.error) {
             finishStoreTx(scope, { cwd })
-            moveProposal(scope, id, 'pending', 'rejected', { reason: amended.error }, { cwd })
+            rejectProposalTx(scope, id, { reason: amended.error }, { cwd })
             die(`${id} rejected: ${amended.error}`, 3)
           }
           memoryId = amended.id
@@ -561,7 +802,7 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           const retired = retireMemory(scope, proposal as MemoryProposalInput, { cwd, txId: memTx.txId, opSeq: 1 })
           if (retired.error) {
             finishStoreTx(scope, { cwd })
-            moveProposal(scope, id, 'pending', 'rejected', { reason: retired.error }, { cwd })
+            rejectProposalTx(scope, id, { reason: retired.error }, { cwd })
             die(`${id} rejected: ${retired.error}`, 3)
           }
           memoryId = retired.id
@@ -570,6 +811,20 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
           die(`${id}: unknown memory action: ${proposal.action}`, 3)
         }
       } catch (err) {
+        if (err instanceof LedgerWriteError) {
+          // The memory row is written (pending/retired) but the ledger event is
+          // missing. Keep the prepared journal: the next accept/reject recovery
+          // publishes the row and appends the event exactly once, then the
+          // retry settles (or reject explains why it cannot).
+          const errorCode = err.code
+          die(
+            `${id} not applied: ledger write failed (${errorCode}): ${err.message}. ` +
+              `The memory change was kept uncommitted and the transaction journal retained; ` +
+              `fix ledger.jsonl and re-run \`nebis proposal accept ${id}\` (or \`nebis doctor --recover-tx --write\`).`,
+            3,
+            errorCode,
+          )
+        }
         finishStoreTx(scope, { cwd })
         throw err
       }
@@ -577,6 +832,13 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
 
     const acceptTeamState = config.__teamState as TeamStateLike | undefined
     const policyHash = typeof acceptTeamState?.policyHash === 'string' ? acceptTeamState.policyHash : null
+    // What the evidence resolves to at the moment of acceptance. This is
+    // recorded beside — never over — the proposal's original snapshot, so a
+    // change between propose and accept is visible in the decision record.
+    const acceptObserved = observedSessions(scope, cwd)
+    const acceptedEvidenceSnapshot = snapshotEvidence(proposal, acceptObserved, { proposalScope: scope, cwd })
+    const acceptedEvidenceDigest = evidenceDigestOf(acceptedEvidenceSnapshot)
+    const acceptedEvidenceStatus = evidenceStatusOf(proposal, acceptObserved, { proposalScope: scope, cwd }).status
     const settleMeta = {
       reason: 'accepted',
       risk: risk.risk,
@@ -591,6 +853,9 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       // one that cleared the gate on its own evidence.
       forced: Boolean(flags.force),
       overrode: overrideReason,
+      acceptedEvidenceSnapshot,
+      acceptedEvidenceDigest,
+      acceptedEvidenceStatus,
     }
     const committedTx = commitStoreTx(
       scope,
@@ -615,8 +880,14 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
       // 目标文件已落盘后，删除源文件或追加账本仍可能失败。此时不得撤销已合并的正文，
       // 且保留 committed journal，供下一次 recoverStoreTx 幂等完成清理与账本写入。
       const failure = err as NodeJS.ErrnoException
+      const errorCode = err instanceof LedgerWriteError ? err.code : null
       if (settledCopy(scope, id, cwd)?.bucket === 'merged') {
-        die(`${id} merged, but cleanup or ledger write failed (${failure.code ?? failure.message}). Run recovery or retry accept to finish settling.`, 2)
+        die(
+          `${id} merged, but cleanup or ledger write failed (${failure.code ?? failure.message}). ` +
+            'The committed transaction journal was kept; run recovery or retry accept to finish settling.',
+          errorCode ? 3 : 2,
+          errorCode,
+        )
       }
       finishStoreTx(scope, { cwd })
       // The change is already in the store and the proposal is not settled. Left
@@ -643,7 +914,8 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
                 ? `Skill ${proposal.target} was put back; the proposal is still pending. Fix the store and re-run.`
                 : `Skill ${proposal.target} could not be put back either (${left}) — it now carries this patch ` +
                   `while the proposal is still pending. Inspect it before re-running.`),
-        2,
+        errorCode ? 3 : 2,
+        errorCode,
       )
     }
     // Accepting over a body that cannot be restored creates a merge that can
@@ -715,10 +987,26 @@ export function cmdProposal(flags: CliFlags, args: string[], cwd: string): Promi
     )
     return
     }
-    if (action === 'reject') return rejectPendingProposal(scope, id, flags, cwd)
+    if (action === 'reject') {
+      // If this invocation's recovery just rolled forward a committed reject
+      // for this id, the operation the caller asked for is complete.
+      if (
+        recovery?.recovered &&
+        (recovery.action === 'rolled_forward' || recovery.action === 'rolled_back') &&
+        recovery.op === 'proposal.reject' &&
+        recovery.proposalId === id &&
+        settledCopy(scope, id, cwd)?.bucket === 'rejected'
+      ) {
+        const reason = flags.reason ?? 'manual'
+        out({ id, rejected: true, recovered: true, reason }, flags.json, `${id} rejected (${reason})`)
+        return
+      }
+      return rejectPendingProposal(scope, id, flags, cwd)
+    }
     if (action === 'rollback') return rollbackProposal(scope, id, flags, cwd)
     die(`unknown proposal action: ${action}`, 2)
   } catch (error) {
+    if (error instanceof LedgerWriteError) die(error.message, 3, error.code)
     if (error instanceof ValidationError || error instanceof StoreRecoveryError) die(error.message, 3)
     throw error
   } finally {

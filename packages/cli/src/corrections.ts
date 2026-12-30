@@ -8,6 +8,7 @@ import { correctionItemId, ignoredCorrectionItemId } from './feedback-ids.js'
 import { assertNoPendingStoreTx, protectStats, withStoreLock, writeProposal } from './store.js'
 import { sha256, writeJsonAtomic } from './util.js'
 import { die, out, resolvedScope } from './cli-core.js'
+import { observedSessions } from './views.js'
 import type { CorrectionCandidateView } from './correction-candidates.js'
 import type { CorrectionHistoryEntry } from './correction-history.js'
 import type { CorrectionProposal } from './correction-proposal.js'
@@ -209,7 +210,7 @@ export async function reviewCorrection(scope: string, cwd: string, input: unknow
       const updated = [...history, entry]
       writeJsonAtomic(file, { history: updated, hash: digest([scope, project, updated]) })
       if (proposal) {
-        try { writeProposal(scope, proposal, { cwd }) }
+        try { writeProposal(scope, proposal, { cwd, observed: observedSessions(scope, cwd) }) }
         catch (err) {
           // 若提案已落盘而台账失败，保留关联，防止重试生成第二份提案。
           if (!fs.existsSync(path.join(paths.pending, `${proposal.id}.json`))) {

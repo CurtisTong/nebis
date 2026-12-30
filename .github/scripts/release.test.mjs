@@ -19,6 +19,18 @@ function makePackages(overrides = {}) {
   })
 }
 
+function makeLockpackages(packages, cliVersion) {
+  const lockPackages = { '': { version: cliVersion } }
+  for (const pkg of packages) {
+    lockPackages[`packages/${pkg.dir}`] = {
+      version: pkg.version,
+      ...(pkg.dir === 'nebis' ? { dependencies: { '@nebis/cli': cliVersion } } : {}),
+    }
+    lockPackages[`node_modules/${pkg.name}`] = { resolved: `packages/${pkg.dir}` }
+  }
+  return { name: 'nebis', version: cliVersion, lockfileVersion: 3, packages: lockPackages }
+}
+
 const error = (code) => Object.assign(new Error(code), { stderr: `npm error code ${code}` })
 const absent = () => new Response(null, { status: 404 })
 
@@ -27,14 +39,42 @@ function fixture({ versions = {}, filter = null } = {}) {
   const packages = makePackages(versions)
   const cliVersion = packages.find((p) => p.dir === 'cli').version
   let time = 0
-  const calls = [], logs = [], installs = [], writes = []
+  const calls = [], logs = [], installs = [], writes = [], attestations = []
+  const syntheticManifest = (dir) => ({
+    name: `@nebis/${dir}`,
+    version: packages.find((pkg) => pkg.dir === dir).version,
+    files: [],
+    ...(dir === 'nebis' ? { dependencies: { '@nebis/cli': cliVersion } } : {}),
+  })
+  const readJson = (file) => {
+    const normalized = String(file).replaceAll('\\', '/')
+    if (normalized.endsWith('package-lock.json')) return makeLockpackages(packages, cliVersion)
+    const nested = /packages\/([a-z-]+)\/package\.json$/.exec(normalized)
+    if (nested) return syntheticManifest(nested[1])
+    if (normalized.endsWith('package.json')) return { name: 'nebis', version: cliVersion, files: [] }
+    throw new Error(`unexpected readJson ${file}`)
+  }
   const io = {
     filter,
+    readJson,
     readManifest: () => ({ dependencies: { '@nebis/cli': cliVersion } }),
+    tag: 'v1.2.3',
+    ref: 'refs/tags/v1.2.3',
+    generatedAt: '2026-01-01T00:00:00.000Z',
     now: () => time,
     wait: async (ms) => { time += ms },
     log: (message) => logs.push(message),
     async get(url, opts) {
+      if (url.startsWith(`${registry}/-/npm/v1/attestations/`)) {
+        const raw = decodeURIComponent(url.slice(`${registry}/-/npm/v1/attestations/`.length))
+        const at = raw.lastIndexOf('@')
+        const name = raw.slice(0, at)
+        const ver = raw.slice(at + 1)
+        const pkg = packages.find((item) => item.name === name && item.version === ver)
+        if (!pkg) throw new Error(`意料外的 provenance 查询 ${url}`)
+        attestations.push({ name, version: ver, signal: opts.signal })
+        return io.provenance?.(pkg, url) ?? Response.json({ attestations: [{ predicateType: 'https://slsa.dev/provenance/v1' }] })
+      }
       const pkg = packages.find(({ name, version: v }) =>
         url === `${registry}/${encodeURIComponent(name)}` ||
         url === `${registry}/${encodeURIComponent(name)}/${v}` ||
@@ -51,11 +91,11 @@ function fixture({ versions = {}, filter = null } = {}) {
     async run(file, args, opts = {}) {
       if (file === 'git') return sha
       if (file === 'npm' && args[0] === 'pack') {
-        assert.ok(args.includes('--offline') && args.includes('--dry-run'))
+        assert.ok(args.includes('--offline') && args.includes('--dry-run') && args.includes('--ignore-scripts'))
         return JSON.stringify([...packages].reverse())
       }
       if (file === 'npm' && args[0] === 'publish') {
-        assert.ok(args.includes('--provenance'))
+        assert.ok(args.includes('--provenance') && args.includes('--ignore-scripts'))
         writes.push(opts.cwd)
         io.onPublishArgs?.(opts.cwd, args)
         return io.onPublish?.(opts.cwd, opts)
@@ -94,7 +134,7 @@ function fixture({ versions = {}, filter = null } = {}) {
       return '{"created":true}'
     },
   }
-  return { io, calls, logs, writes, installs }
+  return { io, calls, logs, writes, installs, attestations }
 }
 
 test('工作区收敛为 7 包（移除 ledger），支持核心绑定与外围独立 SemVer', () => {
@@ -111,7 +151,7 @@ test('发布把完整测试工作流（含 Node 矩阵与 Docker）作为硬门�
 
 test('工作流将核验放在发布成功之后，手工试运行只打包', async () => {
   const yaml = readFileSync(new URL('../workflows/release.yml', import.meta.url), 'utf8').replace(/\r\n/g, '\n')
-  assert.match(yaml, /release\.mjs dry-run\s+exit 0[\s\S]*release\.mjs publish[\s\S]*- name: verify[\s\S]*!inputs.dry_run[\s\S]*run: node .github\/scripts\/release\.mjs verify/)
+  assert.match(yaml, /release\.mjs dry-run\s+exit 0[\s\S]*release\.mjs publish[\s\S]*- name: verify[\s\S]*steps\.target\.outputs\.dry_run[\s\S]*run: node \.github\/scripts\/release\.mjs verify/)
   const { io, calls, writes, installs } = fixture()
   await release('dry-run', io)
   assert.deepEqual([calls, writes, installs], [[], [], []])
@@ -142,10 +182,11 @@ test('过滤 cli 或 nebis 任一时自动联动整个核心绑定组', async ()
 test('未指定过滤时跳过历史已发布独立版本外围包，同时发布异版本未发布外围包', async () => {
   const oldSha = 'b'.repeat(40)
   const { io, writes, installs, logs } = fixture({ versions: { dsh: '0.7.0', skill: '1.3.0' } })
+  const dshIntegrity = `sha512-${createHash('sha512').update('@nebis/dsh@0.7.0').digest('base64')}`
   io.reply = (name, stage, doc) => {
     if (name === '@nebis/dsh') {
       doc.gitHead = oldSha
-      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
+      doc.dist.integrity = dshIntegrity
       return Response.json(doc)
     }
     return absent()
@@ -160,7 +201,7 @@ test('未指定过滤时跳过历史已发布独立版本外围包，同时发�
   verified.io.reply = (name, stage, doc) => {
     if (name === '@nebis/dsh' && stage === 'doc') {
       doc.gitHead = oldSha
-      doc.dist.integrity = `sha512-${createHash('sha512').update('old-dsh-tarball').digest('base64')}`
+      doc.dist.integrity = dshIntegrity
       return Response.json(doc)
     }
   }
@@ -221,7 +262,9 @@ test('明确拒绝立即失败，不当作已发布或传播延迟', async () =>
 
 test('新包 OIDC 无权限时用一次性 NPM_PUBLISH_TOKEN 兜底并清除临时配置', async () => {
   const previous = process.env.NPM_PUBLISH_TOKEN
+  const previousAllow = process.env.ALLOW_BOOTSTRAP_TOKEN
   process.env.NPM_PUBLISH_TOKEN = 'npm_fixture_token'
+  process.env.ALLOW_BOOTSTRAP_TOKEN = 'true'
   try {
     const { io, writes, logs } = fixture()
     io.reply = absent
@@ -241,6 +284,8 @@ test('新包 OIDC 无权限时用一次性 NPM_PUBLISH_TOKEN 兜底并清除临�
   } finally {
     if (previous === undefined) delete process.env.NPM_PUBLISH_TOKEN
     else process.env.NPM_PUBLISH_TOKEN = previous
+    if (previousAllow === undefined) delete process.env.ALLOW_BOOTSTRAP_TOKEN
+    else process.env.ALLOW_BOOTSTRAP_TOKEN = previousAllow
   }
 })
 

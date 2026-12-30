@@ -48,6 +48,23 @@ function makeFixture(t) {
 }
 
 test('verificationStatusOf: distinguishes verified scripted replay from unverified before-after', () => {
+  const validEvaluator = {
+    contractPresent: true,
+    assertions: [{ id: 'candidate-behavior', description: 'candidate behavior', required: true }],
+    assertionCount: 1,
+    minAssertions: 1,
+    rejectEmptyAssertions: true,
+    receiptRequired: true,
+    legacy: false,
+    legacyAllowed: false,
+    ok: true,
+    reason: null,
+    reasons: [],
+    requiredAssertions: ['candidate-behavior'],
+    failedRequired: [],
+    receipts: { baseline: 3, candidate: 3, valid: 6, expected: 6 },
+  }
+  const validTest = { kind: 'fisher', alpha: 0.05, pValue: 0.05, significant: true }
   const verifiedReplay = {
     runId: 'r-ok',
     target: 'demo',
@@ -68,13 +85,17 @@ test('verificationStatusOf: distinguishes verified scripted replay from unverifi
     warnings: [],
     parseErrors: 0,
     baselineUnscored: false,
+    evaluator: validEvaluator,
+    test: validTest,
   }
-  const verifiedSkill = verificationStatusOf({
+  const verifiedProposal = {
     scope: 'skill',
     action: 'add',
     target: 'demo',
     replay: verifiedReplay,
-  })
+  }
+  // SPEC-24: L2 requires the full run; the stored replay snapshot alone is not proof.
+  const verifiedSkill = verificationStatusOf(verifiedProposal, { replayRun: verifiedReplay })
   assert.equal(verifiedSkill.status, 'verified-replay')
   assert.equal(verifiedSkill.verified, true)
   assert.equal(verifiedSkill.verificationLevel, 'L2')
@@ -90,9 +111,9 @@ test('verificationStatusOf: distinguishes verified scripted replay from unverifi
     { ...verifiedReplay, selection: { attempt: 1, total: 1, copies: ['other-card'] } },
     { ...verifiedReplay, runs: 1 },
     { ...verifiedReplay, warnings: ['command-failed(candidate)'] },
-    { ...verifiedReplay, score: 'number', sigma: 0 },
+    { ...verifiedReplay, score: 'number', sigma: 0, test: { ...validTest, significant: false } },
   ]) {
-    const status = verificationStatusOf({ scope: 'skill', action: 'add', target: 'demo', replay })
+    const status = verificationStatusOf({ scope: 'skill', action: 'add', target: 'demo', replay }, { replayRun: replay })
     assert.equal(status.verified, false, `expected unverified for ${JSON.stringify(replay)}`)
   }
 

@@ -2,6 +2,7 @@
  * Replay workspace snapshot specification and safe copy.
  */
 import { spawnSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import fs from 'node:fs'
 import path from 'node:path'
 
@@ -198,4 +199,121 @@ export function copySnapshot(src: string, dest: string, spec: SnapshotSpec = { i
     fs.copyFileSync(from, to)
     try { fs.chmodSync(to, fs.statSync(from).mode) } catch { /* best-effort mode copy */ }
   }
+}
+
+const SAMPLE_COPY_SKIP = new Set(['.git', 'node_modules'])
+const SAMPLE_COPY_SKIP_PREFIXES = [
+  path.join('.nebis', 'replay', 'runs'),
+  path.join('.nebis', 'replay', 'ledger'),
+]
+
+function sampleCopySkipped(relative: string): boolean {
+  if (!relative) return false
+  if (path.basename(relative).startsWith('.nebis-evaluator-receipt-')) return true
+  const parts = relative.split(path.sep)
+  if (parts.some((part) => SAMPLE_COPY_SKIP.has(part))) return true
+  return SAMPLE_COPY_SKIP_PREFIXES.some(
+    (prefix) => relative === prefix || relative.startsWith(`${prefix}${path.sep}`),
+  )
+}
+
+/**
+ * Copy a local workspace for one isolated sample.
+ *
+ * `copySnapshot` is deliberately conservative (Git-tracked files only, secrets
+ * skipped) because it feeds a container. Local sample isolation has to copy the
+ * files the task's own commands read — including untracked task scripts and
+ * fixtures — so it copies the tree minus `.git`, `node_modules` and the kernel's
+ * own replay run/ledger directories. The copy is removed after the sample.
+ */
+export function copyWorkspaceForSample(src: string, dest: string): void {
+  fs.cpSync(src, dest, {
+    recursive: true,
+    dereference: false,
+    filter: (source) => {
+      const relative = path.relative(src, source)
+      return !sampleCopySkipped(relative)
+    },
+  })
+}
+
+const WORKDIR_SKIP = new Set(['.git', 'node_modules'])
+const WORKDIR_SKIP_PREFIXES = [
+  path.join('.nebis', 'replay', 'runs'),
+  path.join('.nebis', 'replay', 'ledger'),
+]
+const WORKDIR_MAX_FILES = 4000
+const WORKDIR_MAX_BYTES = 64 * 1024 * 1024
+const WORKDIR_HASH_LIMIT = 2 * 1024 * 1024
+
+function workdirSkipped(relative: string): boolean {
+  if (!relative) return false
+  if (path.basename(relative).startsWith('.nebis-evaluator-receipt-')) return true
+  const parts = relative.split(path.sep)
+  if (parts.some((part) => WORKDIR_SKIP.has(part))) return true
+  return WORKDIR_SKIP_PREFIXES.some(
+    (prefix) => relative === prefix || relative.startsWith(`${prefix}${path.sep}`),
+  )
+}
+
+export interface WorkdirDigestResult {
+  digest: string
+  files: number
+  truncated: boolean
+}
+
+/**
+ * A bounded digest of the workspace a sample can see, used to detect a baseline
+ * that writes state (cache, marker, database) the candidate later reads.
+ *
+ * Content is hashed for small files; larger files contribute size + mtime so
+ * the walk stays bounded. The kernel's own `replay/runs` and `replay/ledger`
+ * directories are excluded because the runner writes them, not the task.
+ */
+export function workspaceDigest(root: string): WorkdirDigestResult {
+  const hash = createHash('sha256')
+  const entries: string[] = []
+  let files = 0
+  let bytes = 0
+  let truncated = false
+  const walk = (dir: string): void => {
+    let children: fs.Dirent[]
+    try {
+      children = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    children.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of children) {
+      const full = path.join(dir, entry.name)
+      const relative = path.relative(root, full)
+      if (workdirSkipped(relative)) continue
+      if (entry.isDirectory()) {
+        walk(full)
+        continue
+      }
+      if (!entry.isFile()) continue
+      if (files >= WORKDIR_MAX_FILES || bytes >= WORKDIR_MAX_BYTES) {
+        truncated = true
+        continue
+      }
+      files += 1
+      try {
+        const stat = fs.statSync(full)
+        bytes += stat.size
+        if (stat.size <= WORKDIR_HASH_LIMIT) {
+          const content = createHash('sha256').update(fs.readFileSync(full)).digest('hex')
+          entries.push(`f\0${relative}\0${stat.size}\0${content}`)
+        } else {
+          entries.push(`m\0${relative}\0${stat.size}\0${Math.trunc(stat.mtimeMs)}`)
+        }
+      } catch {
+        entries.push(`e\0${relative}`)
+      }
+    }
+  }
+  walk(root)
+  entries.sort()
+  hash.update(entries.join('\n'))
+  return { digest: hash.digest('hex'), files, truncated }
 }

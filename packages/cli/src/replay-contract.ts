@@ -46,6 +46,86 @@ export interface ReplayContractSpec {
   fixturePaths?: unknown
   evaluatorPath?: unknown
   evaluatorVersion?: unknown
+  evaluatorDigest?: unknown
+  inputDigest?: unknown
+  assertions?: unknown
+  minAssertions?: unknown
+  rejectEmptyAssertions?: unknown
+  receipt?: unknown
+  [key: string]: unknown
+}
+
+export const RECEIPT_SCHEMA = 'nebis-evaluator-receipt/v1'
+export const MAX_CONTRACT_ASSERTIONS = 64
+
+export interface ReplayAssertion {
+  id: string
+  description: string
+  required?: boolean
+}
+
+export interface ReplayReceiptSpec {
+  format: string
+  required?: boolean
+}
+
+/** Normalised evaluator-contract flags derived from a validated `contract` block. */
+export interface NormalizedReplayContract {
+  assertions: ReplayAssertion[]
+  explicitAssertions: boolean
+  minAssertions: number
+  rejectEmptyAssertions: boolean
+  receiptRequired: boolean
+  /** No assertions (or no receipt) means the card only runs in legacy mode. */
+  legacyEvaluator: boolean
+  evaluatorDigestPin: string | null
+  inputDigestPin: string | null
+}
+
+export interface ReplayEvaluatorReceipt {
+  schema: string
+  evaluatorDigest?: string
+  inputDigest?: string
+  total: number
+  failed: number
+  assertions: Array<{ id: string; passed: boolean }>
+}
+
+export interface ReceiptExpectation {
+  evaluatorDigest: string | null
+  inputDigest: string | null
+  minAssertions: number
+  rejectEmptyAssertions: boolean
+  requiredAssertions: string[]
+  hasEvaluatorPath: boolean
+  /** Baseline is expected to fail required assertions; candidate must pass them. */
+  side?: 'baseline' | 'candidate'
+}
+
+export interface ReceiptCheck {
+  ok: boolean
+  reason: string | null
+  receipt: ReplayEvaluatorReceipt | null
+  failedRequired: string[]
+}
+
+export interface ReplayEvaluatorSummary {
+  contractPresent: boolean
+  assertions: ReplayAssertion[]
+  assertionCount: number
+  minAssertions: number
+  rejectEmptyAssertions: boolean
+  receiptRequired: boolean
+  legacy: boolean
+  legacyAllowed: boolean
+  ok: boolean
+  reason: string | null
+  reasons: string[]
+  evaluatorDigest: string | null
+  inputDigest: string | null
+  requiredAssertions: string[]
+  failedRequired: string[]
+  receipts: { baseline: number; candidate: number; valid: number; expected: number }
   [key: string]: unknown
 }
 
@@ -57,6 +137,9 @@ export interface ReplayTask {
   runs?: number
   score?: ReplayScoreSpec
   min_effect?: number
+  min_pass_delta?: number
+  minPassDelta?: number
+  order_seed?: string | number
   timeout_ms?: number
   cwd?: string
   env?: Record<string, unknown>
@@ -81,7 +164,20 @@ export interface ReplayContractHashes {
   evaluatorPath?: unknown
   fixtureHash: string | null
   evaluatorHash: string | null
+  /** Full 64-hex digests; the 16-hex fields above stay for old readers. */
+  fixtureDigest?: string | null
+  evaluatorDigest?: string | null
   effectivePolicyHash?: string
+  assertions?: ReplayAssertion[]
+  explicitAssertions?: boolean
+  minAssertions?: number
+  rejectEmptyAssertions?: boolean
+  receipt?: ReplayReceiptSpec
+  legacyEvaluator?: boolean
+  requiredAssertions?: string[]
+  evaluatorDigestPin?: string
+  inputDigestPin?: string
+  contractDigest?: string
 }
 
 export interface ReplayRecordedSample {
@@ -95,6 +191,12 @@ export interface ReplayRecordedSample {
   parseError?: boolean
   runError?: string | null
   error?: string | null
+  receipt?: { total: number; failed: number; assertions?: Array<{ id: string; passed: boolean }> }
+  evaluatorReason?: string | null
+  workdirBefore?: string | null
+  workdirAfter?: string | null
+  stateChanged?: boolean
+  isolated?: boolean
   [key: string]: unknown
 }
 
@@ -161,7 +263,10 @@ export interface EnvironmentFingerprint {
   pathHash: string
   lockfile?: string
   lockfileHash?: string
+  manifestHash?: string
   envKeysHash?: string
+  /** Hash of the allowlisted/explicit environment values, never the values. */
+  envValuesHash?: string
 }
 
 export interface ReplayRunRecord {
@@ -205,6 +310,26 @@ export interface ReplayRunRecord {
   se?: number
   ci?: { low: number; high: number }
   runOrder?: string[]
+  orderSeed?: string
+  minPassDelta?: number | null
+  sigmaMultiplier?: number
+  evaluator?: ReplayEvaluatorSummary
+  test?: {
+    kind: string
+    alpha: number
+    pValue: number | null
+    statistic?: number
+    df?: number
+    significant: boolean
+    passRateDelta?: number
+    minPassDelta?: number | null
+  }
+  robust?: unknown
+  outliers?: { baseline: number[]; candidate: number[] }
+  stateChanged?: boolean
+  stateContaminated?: boolean
+  sampleIsolation?: boolean
+  workdirDigest?: unknown
   warnings?: unknown[]
   parseErrors?: number
   delta?: number
@@ -243,10 +368,347 @@ export function evaluatorScoreSpec(score: unknown): ReplayScoreSpec {
   }
 }
 
+function isHex64(value: unknown): value is string {
+  return typeof value === 'string' && /^[a-f0-9]{64}$/.test(value)
+}
+
+/**
+ * Validate and normalise the evaluator-contract fields of a task card.
+ *
+ * The assertions are the evaluator's declared checks; a contract without any
+ * assertions (or without a receipt) is a legacy card that can still run, but it
+ * cannot be L2 evidence. Unknown keys are refused so a typo cannot silently
+ * turn a contract into a legacy one.
+ */
+export function parseContractSpec(contract: unknown): NormalizedReplayContract {
+  if (!contract || typeof contract !== 'object' || Array.isArray(contract)) {
+    throw new ReplayError('task.contract must be an object')
+  }
+  const spec = contract as ReplayContractSpec
+  let assertions: ReplayAssertion[] = []
+  let explicitAssertions = false
+  if (spec.assertions !== undefined) {
+    if (!Array.isArray(spec.assertions)) {
+      throw new ReplayError('task.contract.assertions must be an array')
+    }
+    explicitAssertions = true
+    if (spec.assertions.length > MAX_CONTRACT_ASSERTIONS) {
+      throw new ReplayError(`task.contract.assertions supports at most ${MAX_CONTRACT_ASSERTIONS} entries`)
+    }
+    const seen = new Set<string>()
+    assertions = spec.assertions.map((raw, index) => {
+      if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+        throw new ReplayError(`task.contract.assertions[${index}] must be an object`)
+      }
+      const entry = raw as Record<string, unknown>
+      for (const key of Object.keys(entry)) {
+        if (!['id', 'description', 'required'].includes(key)) {
+          throw new ReplayError(`task.contract.assertions[${index}] has unknown key ${JSON.stringify(key)}`)
+        }
+      }
+      if (typeof entry.id !== 'string' || !entry.id.trim() || entry.id.length > 64) {
+        throw new ReplayError(`task.contract.assertions[${index}].id must be a non-empty string (<= 64 chars)`)
+      }
+      if (seen.has(entry.id)) {
+        throw new ReplayError(`task.contract.assertions has duplicate id ${JSON.stringify(entry.id)}`)
+      }
+      seen.add(entry.id)
+      if (typeof entry.description !== 'string' || !entry.description.trim() || entry.description.length > 256) {
+        throw new ReplayError(`task.contract.assertions[${index}].description must be a non-empty string (<= 256 chars)`)
+      }
+      if (entry.required !== undefined && typeof entry.required !== 'boolean') {
+        throw new ReplayError(`task.contract.assertions[${index}].required must be true or false`)
+      }
+      return {
+        id: entry.id,
+        description: entry.description,
+        ...(entry.required === true ? { required: true } : {}),
+      }
+    })
+  }
+  let minAssertions = assertions.length > 0 ? 1 : 0
+  if (spec.minAssertions !== undefined) {
+    if (
+      typeof spec.minAssertions !== 'number' ||
+      !Number.isInteger(spec.minAssertions) ||
+      spec.minAssertions < 0
+    ) {
+      throw new ReplayError('task.contract.minAssertions must be a non-negative integer')
+    }
+    minAssertions = spec.minAssertions
+  }
+  if (minAssertions > assertions.length) {
+    throw new ReplayError(
+      `task.contract.minAssertions (${minAssertions}) must not exceed the declared assertions (${assertions.length})`,
+    )
+  }
+  let rejectEmptyAssertions = true
+  if (spec.rejectEmptyAssertions !== undefined) {
+    if (typeof spec.rejectEmptyAssertions !== 'boolean') {
+      throw new ReplayError('task.contract.rejectEmptyAssertions must be true or false')
+    }
+    rejectEmptyAssertions = spec.rejectEmptyAssertions
+  }
+  let receiptRequired = true
+  if (spec.receipt !== undefined) {
+    if (!spec.receipt || typeof spec.receipt !== 'object' || Array.isArray(spec.receipt)) {
+      throw new ReplayError('task.contract.receipt must be an object')
+    }
+    const receipt = spec.receipt as Record<string, unknown>
+    for (const key of Object.keys(receipt)) {
+      if (!['format', 'required'].includes(key)) {
+        throw new ReplayError(`task.contract.receipt has unknown key ${JSON.stringify(key)}`)
+      }
+    }
+    if (receipt.format !== RECEIPT_SCHEMA) {
+      throw new ReplayError(`task.contract.receipt.format must be ${JSON.stringify(RECEIPT_SCHEMA)}`)
+    }
+    if (receipt.required !== undefined && typeof receipt.required !== 'boolean') {
+      throw new ReplayError('task.contract.receipt.required must be true or false')
+    }
+    receiptRequired = receipt.required !== false
+  }
+  if (spec.evaluatorDigest !== undefined && !isHex64(spec.evaluatorDigest)) {
+    throw new ReplayError('task.contract.evaluatorDigest must be a 64-character lowercase hex digest')
+  }
+  if (spec.inputDigest !== undefined && !isHex64(spec.inputDigest)) {
+    throw new ReplayError('task.contract.inputDigest must be a 64-character lowercase hex digest')
+  }
+  const legacyEvaluator =
+    receiptRequired === false ||
+    (assertions.length === 0 && !(explicitAssertions && rejectEmptyAssertions))
+  return {
+    assertions,
+    explicitAssertions,
+    minAssertions,
+    rejectEmptyAssertions,
+    receiptRequired,
+    legacyEvaluator,
+    evaluatorDigestPin: spec.evaluatorDigest ?? null,
+    inputDigestPin: spec.inputDigest ?? null,
+  }
+}
+
+function tryReceiptObject(value: unknown): ReplayEvaluatorReceipt | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  const record = value as Record<string, unknown>
+  if (
+    typeof record.schema !== 'string' &&
+    !Object.prototype.hasOwnProperty.call(record, 'total') &&
+    !Object.prototype.hasOwnProperty.call(record, 'assertions')
+  ) {
+    return null
+  }
+  return record as unknown as ReplayEvaluatorReceipt
+}
+
+/**
+ * Find an evaluator receipt in the `NEBIS_EVALUATOR_RECEIPT` file or in the
+ * last JSON line printed on stdout.
+ */
+export function parseEvaluatorReceipt(
+  stdout: unknown,
+  fileText: unknown,
+): { found: boolean; receipt?: ReplayEvaluatorReceipt; error?: string } {
+  const parseText = (text: string): ReplayEvaluatorReceipt | null => {
+    const trimmed = text.trim()
+    if (!trimmed) return null
+    try {
+      const parsed = tryReceiptObject(JSON.parse(trimmed))
+      if (parsed) return parsed
+    } catch {
+      /* not a single JSON document */
+    }
+    const lines = trimmed.split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+    for (let index = lines.length - 1; index >= 0; index -= 1) {
+      if (!lines[index].startsWith('{')) continue
+      try {
+        const parsed = tryReceiptObject(JSON.parse(lines[index]))
+        if (parsed) return parsed
+      } catch {
+        /* keep scanning earlier lines */
+      }
+    }
+    return null
+  }
+  if (typeof fileText === 'string' && fileText.trim()) {
+    const fromFile = parseText(fileText)
+    if (fromFile) return { found: true, receipt: fromFile }
+  }
+  if (typeof stdout === 'string' && stdout.trim()) {
+    const fromStdout = parseText(stdout)
+    if (fromStdout) return { found: true, receipt: fromStdout }
+  }
+  return { found: false }
+}
+
+/**
+ * Check a parsed receipt against the contract and the run's recorded digests.
+ * The order of reasons is deliberate: a receipt that does not bind the
+ * evaluator/input is not evidence about this run, whatever its counts say.
+ */
+export function checkEvaluatorReceipt(
+  parsed: { found: boolean; receipt?: ReplayEvaluatorReceipt },
+  expected: ReceiptExpectation,
+): ReceiptCheck {
+  const invalid = (): ReceiptCheck => ({ ok: false, reason: 'replay-evaluator-invalid', receipt: null, failedRequired: [] })
+  if (!parsed.found || !parsed.receipt) {
+    return {
+      ok: false,
+      reason: expected.hasEvaluatorPath ? 'replay-evaluator-unbound' : 'replay-evaluator-invalid',
+      receipt: null,
+      failedRequired: [],
+    }
+  }
+  const raw = parsed.receipt as unknown as Record<string, unknown>
+  if (raw.schema !== RECEIPT_SCHEMA) return invalid()
+  if (typeof raw.total !== 'number' || !Number.isInteger(raw.total) || raw.total < 0) return invalid()
+  if (typeof raw.failed !== 'number' || !Number.isInteger(raw.failed) || raw.failed < 0 || raw.failed > raw.total) {
+    return invalid()
+  }
+  // The assertions array is the evidence behind `total`/`failed`: a receipt
+  // that says `total: 1` while reporting no assertions (or reports a different
+  // number of results than it claims to have run) is internally inconsistent,
+  // not a valid evaluator receipt.
+  if (!Array.isArray(raw.assertions)) return invalid()
+  const assertions: Array<{ id: string; passed: boolean }> = []
+  for (const entry of raw.assertions) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return invalid()
+    const item = entry as Record<string, unknown>
+    if (typeof item.id !== 'string' || !item.id.trim() || typeof item.passed !== 'boolean') return invalid()
+    assertions.push({ id: item.id, passed: item.passed })
+  }
+  if (assertions.length !== raw.total) return invalid()
+  if (assertions.filter((entry) => entry.passed !== true).length !== raw.failed) return invalid()
+  const receipt: ReplayEvaluatorReceipt = {
+    schema: raw.schema,
+    ...(typeof raw.evaluatorDigest === 'string' ? { evaluatorDigest: raw.evaluatorDigest } : {}),
+    ...(typeof raw.inputDigest === 'string' ? { inputDigest: raw.inputDigest } : {}),
+    total: raw.total,
+    failed: raw.failed,
+    assertions,
+  }
+  if (expected.evaluatorDigest && receipt.evaluatorDigest !== expected.evaluatorDigest) {
+    return { ok: false, reason: 'replay-evaluator-unbound', receipt, failedRequired: [] }
+  }
+  if (expected.inputDigest && receipt.inputDigest !== expected.inputDigest) {
+    return { ok: false, reason: 'replay-input-changed', receipt, failedRequired: [] }
+  }
+  if (receipt.total === 0 && expected.rejectEmptyAssertions) {
+    return { ok: false, reason: 'replay-empty-assertions', receipt, failedRequired: [] }
+  }
+  if (receipt.total < expected.minAssertions) {
+    return { ok: false, reason: 'replay-min-assertions', receipt, failedRequired: [] }
+  }
+  const failedRequired: string[] = []
+  for (const id of expected.requiredAssertions) {
+    const found = receipt.assertions.find((entry) => entry.id === id)
+    // A required assertion must be reported on every sample. A reported
+    // `passed: false` is a normal failing sample for a pass/fail card (the
+    // candidate is allowed to fail some runs); the runner separately treats
+    // "claimed pass while a required assertion failed" as an inconsistent
+    // evaluator, and for a measured number/ratio a candidate sample whose
+    // required assertion failed does not count as a measurement.
+    if (!found) failedRequired.push(id)
+  }
+  if (failedRequired.length > 0) {
+    return { ok: false, reason: 'replay-required-assertion-failed', receipt, failedRequired }
+  }
+  return { ok: true, reason: null, receipt, failedRequired: [] }
+}
+
+/**
+ * The evaluator evidence a run carries, or the reason it has none.
+ *
+ * New runs record `run.evaluator`; older runs (and synthetic runs in tests) are
+ * derived from `run.contract`, so `passesGate`, `hydrateReplay` and
+ * `replayVerificationOf` all reach the same conclusion about the same file.
+ */
+export function evaluatorSummaryOf(run: unknown): ReplayEvaluatorSummary {
+  const record = (run ?? {}) as ReplayRunRecord
+  const recorded = record.evaluator
+  if (recorded && typeof recorded === 'object' && !Array.isArray(recorded)) {
+    const summary = recorded as ReplayEvaluatorSummary
+    const assertions = Array.isArray(summary.assertions) ? summary.assertions : []
+    const legacyAllowed = summary.legacyAllowed === true || record.legacyEvaluatorAllowed === true
+    const reasons = Array.isArray(summary.reasons) ? summary.reasons.filter((entry): entry is string => typeof entry === 'string') : []
+    const reason = typeof summary.reason === 'string' ? summary.reason : (reasons[0] ?? null)
+    return {
+      ...summary,
+      contractPresent: summary.contractPresent !== false,
+      assertions,
+      assertionCount: typeof summary.assertionCount === 'number' ? summary.assertionCount : assertions.length,
+      minAssertions: typeof summary.minAssertions === 'number' ? summary.minAssertions : 0,
+      rejectEmptyAssertions: summary.rejectEmptyAssertions !== false,
+      receiptRequired: summary.receiptRequired !== false,
+      legacy: summary.legacy === true,
+      legacyAllowed,
+      ok: summary.ok === true,
+      reason: summary.ok === true ? null : reason,
+      reasons: summary.ok === true ? [] : (reasons.length > 0 ? reasons : reason ? [reason] : []),
+      evaluatorDigest: typeof summary.evaluatorDigest === 'string' ? summary.evaluatorDigest : null,
+      inputDigest: typeof summary.inputDigest === 'string' ? summary.inputDigest : null,
+      requiredAssertions: Array.isArray(summary.requiredAssertions)
+        ? summary.requiredAssertions.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+      failedRequired: Array.isArray(summary.failedRequired)
+        ? summary.failedRequired.filter((entry): entry is string => typeof entry === 'string')
+        : [],
+      receipts: summary.receipts && typeof summary.receipts === 'object'
+        ? summary.receipts
+        : { baseline: 0, candidate: 0, valid: 0, expected: 0 },
+    }
+  }
+  const contract = record.contract as ReplayContractHashes | null | undefined
+  const assertions = Array.isArray(contract?.assertions) ? (contract.assertions as ReplayAssertion[]) : []
+  const explicitAssertions = contract?.explicitAssertions === true
+  const rejectEmptyAssertions = contract?.rejectEmptyAssertions !== false
+  const receiptRequired = contract?.receipt?.required !== false
+  const legacy =
+    !contract ||
+    receiptRequired === false ||
+    (assertions.length === 0 && !(explicitAssertions && rejectEmptyAssertions))
+  let reason: string
+  if (!contract) reason = 'replay-evaluator-contract-missing'
+  else if (assertions.length === 0 && explicitAssertions && rejectEmptyAssertions) reason = 'replay-empty-assertions'
+  else if (legacy) reason = 'replay-evaluator-contract-missing'
+  else reason = 'replay-evaluator-invalid'
+  const legacyAllowed = record.legacyEvaluatorAllowed === true
+  return {
+    contractPresent: Boolean(contract),
+    assertions,
+    assertionCount: assertions.length,
+    minAssertions: typeof contract?.minAssertions === 'number' ? contract.minAssertions : 0,
+    rejectEmptyAssertions,
+    receiptRequired,
+    legacy,
+    legacyAllowed,
+    ok: false,
+    reason,
+    reasons: [reason],
+    evaluatorDigest: typeof contract?.evaluatorDigest === 'string' ? contract.evaluatorDigest : null,
+    inputDigest: null,
+    requiredAssertions: Array.isArray(contract?.requiredAssertions)
+      ? contract.requiredAssertions.filter((entry): entry is string => typeof entry === 'string')
+      : assertions.filter((entry) => entry.required === true).map((entry) => entry.id),
+    failedRequired: [],
+    receipts: { baseline: 0, candidate: 0, valid: 0, expected: 0 },
+  }
+}
+
+/** The contract view that feeds `inputDigest` (a self-referential pin is excluded). */
+export function contractForInput(contract: ReplayContractHashes | null): ReplayContractHashes | null {
+  if (!contract) return null
+  const { inputDigestPin: _pin, ...rest } = contract
+  return rest
+}
+
 export function computeContractHashes(contract: unknown, taskCwd: string, task: ReplayTask = {}): ReplayContractHashes | null {
   if (!contract || typeof contract !== 'object') return null
   const spec = contract as ReplayContractSpec
+  const normalized = parseContractSpec(spec)
   let fixtureHash: string | null = null
+  let fixtureDigest: string | null = null
   const fixturePaths: unknown[] = Array.isArray(spec.fixturePaths) ? [...new Set(spec.fixturePaths)].sort() : []
   if (fixturePaths.length > 0) {
     const chunks: Buffer[] = []
@@ -254,17 +716,20 @@ export function computeContractHashes(contract: unknown, taskCwd: string, task: 
       const bytes = hashSafeRelativeFile(taskCwd, rel, 'task.contract.fixturePaths')
       chunks.push(Buffer.from(`${rel}\0`, 'utf8'), bytes, Buffer.from('\n', 'utf8'))
     }
-    fixtureHash = sha256Bytes(Buffer.concat(chunks)).slice(0, 16)
+    fixtureDigest = sha256Bytes(Buffer.concat(chunks))
+    fixtureHash = fixtureDigest.slice(0, 16)
   }
   let evaluatorHash: string | null = null
+  let evaluatorDigest: string | null = null
   if (typeof spec.evaluatorPath === 'string' && spec.evaluatorPath.trim()) {
     const bytes = hashSafeRelativeFile(taskCwd, spec.evaluatorPath, 'task.contract.evaluatorPath')
     const scorePart = task.score?.type === 'semantic'
       ? Buffer.from(`\0${canonicalJson(evaluatorScoreSpec(task.score))}`, 'utf8')
       : Buffer.alloc(0)
-    evaluatorHash = sha256Bytes(Buffer.concat([bytes, scorePart])).slice(0, 16)
+    evaluatorDigest = sha256Bytes(Buffer.concat([bytes, scorePart]))
+    evaluatorHash = evaluatorDigest.slice(0, 16)
   } else {
-    evaluatorHash = sha256Bytes(
+    evaluatorDigest = sha256Bytes(
       Buffer.from(
         canonicalJson({
           baseline: task.baseline?.cmd ?? null,
@@ -274,14 +739,49 @@ export function computeContractHashes(contract: unknown, taskCwd: string, task: 
         }),
         'utf8',
       ),
-    ).slice(0, 16)
+    )
+    evaluatorHash = evaluatorDigest.slice(0, 16)
   }
+  if (normalized.evaluatorDigestPin && normalized.evaluatorDigestPin !== evaluatorDigest) {
+    throw new ReplayError(
+      'task.contract.evaluatorDigest does not match the evaluatorPath/command digest the kernel computed',
+    )
+  }
+  const requiredAssertions = normalized.assertions.filter((entry) => entry.required === true).map((entry) => entry.id)
+  const contractDigest = sha256Bytes(
+    Buffer.from(
+      canonicalJson({
+        evaluatorPath: spec.evaluatorPath ?? null,
+        evaluatorVersion: spec.evaluatorVersion ?? null,
+        evaluatorDigest,
+        fixturePaths,
+        fixtureDigest,
+        assertions: normalized.assertions,
+        minAssertions: normalized.minAssertions,
+        rejectEmptyAssertions: normalized.rejectEmptyAssertions,
+        receipt: { format: RECEIPT_SCHEMA, required: normalized.receiptRequired },
+      }),
+      'utf8',
+    ),
+  )
   return {
     ...(spec.evaluatorVersion ? { evaluatorVersion: spec.evaluatorVersion } : {}),
     ...(fixturePaths.length > 0 ? { fixturePaths } : {}),
     ...(spec.evaluatorPath ? { evaluatorPath: spec.evaluatorPath } : {}),
     fixtureHash,
     evaluatorHash,
+    ...(fixtureDigest ? { fixtureDigest } : {}),
+    ...(evaluatorDigest ? { evaluatorDigest } : {}),
+    assertions: normalized.assertions,
+    explicitAssertions: normalized.explicitAssertions,
+    minAssertions: normalized.minAssertions,
+    rejectEmptyAssertions: normalized.rejectEmptyAssertions,
+    receipt: { format: RECEIPT_SCHEMA, required: normalized.receiptRequired },
+    legacyEvaluator: normalized.legacyEvaluator,
+    requiredAssertions,
+    ...(normalized.evaluatorDigestPin ? { evaluatorDigestPin: normalized.evaluatorDigestPin } : {}),
+    ...(normalized.inputDigestPin ? { inputDigestPin: normalized.inputDigestPin } : {}),
+    contractDigest,
   }
 }
 
@@ -320,7 +820,16 @@ export function verifyReplayContract(
   const baseCwd = typeof record.cwd === 'string' && record.cwd ? record.cwd : fallbackCwd
   let current: ReplayContractHashes
   try {
-    current = computeContractHashes(contract, baseCwd, task ?? {
+    // The recorded `evaluatorDigest` is the kernel's computed value, not a
+    // user pin; strip it (and the pin bookkeeping) before recomputing, or a
+    // changed evaluator would be reported as an unreadable pin instead of
+    // `replay-evaluator-changed`.
+    const spec: Record<string, unknown> = { ...(contract as unknown as Record<string, unknown>) }
+    delete spec.evaluatorDigest
+    delete spec.evaluatorDigestPin
+    delete spec.inputDigestPin
+    delete spec.contractDigest
+    current = computeContractHashes(spec, baseCwd, task ?? {
       baseline: { cmd: record.baseline?.cmd },
       candidate: { cmd: record.candidate?.cmd },
       score: record.scoreSpec ?? { type: record.score as string | null },
@@ -330,11 +839,20 @@ export function verifyReplayContract(
     const failure = err as Error
     return { ok: false, reason: `replay-contract-unreadable(${failure.message})` }
   }
+  if (contract.fixtureDigest && current.fixtureDigest !== contract.fixtureDigest) {
+    return { ok: false, reason: 'replay-fixture-changed' }
+  }
   if (contract.fixtureHash && current.fixtureHash !== contract.fixtureHash) {
     return { ok: false, reason: 'replay-fixture-changed' }
   }
+  if (contract.evaluatorDigest && current.evaluatorDigest !== contract.evaluatorDigest) {
+    return { ok: false, reason: 'replay-evaluator-changed' }
+  }
   if (contract.evaluatorHash && current.evaluatorHash !== contract.evaluatorHash) {
     return { ok: false, reason: 'replay-evaluator-changed' }
+  }
+  if (contract.contractDigest && current.contractDigest !== contract.contractDigest) {
+    return { ok: false, reason: 'replay-evaluator-contract-changed' }
   }
   return { ok: true, reason: null }
 }
@@ -402,6 +920,42 @@ export function replayTaskHash(normalized: unknown): string {
   return sha256Bytes(Buffer.from(canonicalJson(normalized), 'utf8')).slice(0, 12)
 }
 
+/** Full SHA-256 of the normalised task card (new binding; `taskHash` is the legacy 12-hex view). */
+export function replayTaskDigest(normalized: unknown): string {
+  return sha256Bytes(Buffer.from(canonicalJson(normalized), 'utf8'))
+}
+
+/**
+ * Full SHA-256 of a replay run record, excluding its own `runDigest` field.
+ * The ledger stores the same value so editing the run file after the kernel
+ * wrote it is detectable at the gate.
+ */
+export function replayRunDigest(run: unknown): string {
+  const record = { ...((run ?? {}) as Record<string, unknown>) }
+  delete record.runDigest
+  return sha256Bytes(Buffer.from(canonicalJson(record), 'utf8'))
+}
+
+/** Full SHA-256 of an input snapshot (pre/post execution input binding). */
+export function replayInputDigest(input: unknown): string {
+  return sha256Bytes(Buffer.from(canonicalJson(input), 'utf8'))
+}
+
+/** Stable definition key used by the selection guard (card copy detection). */
+export function replayDefinitionKey(entry: unknown): string {
+  const run = (entry ?? {}) as ReplayRunRecord
+  return canonicalJson([
+    run.baseline?.cmd ?? null,
+    run.candidate?.cmd ?? null,
+    run.score ?? null,
+    run.runs ?? null,
+    run.executor?.type ?? null,
+    run.executor?.image ?? null,
+    run.baseline?.cwd ?? null,
+    run.candidate?.cwd ?? null,
+  ])
+}
+
 const LOCKFILE_CANDIDATES = ['package-lock.json', 'pnpm-lock.yaml', 'yarn.lock', 'bun.lockb', 'bun.lock']
 
 function detectLockfileDigest(cwd: unknown): { lockfile: string; lockfileHash: string } | null {
@@ -423,10 +977,44 @@ function detectLockfileDigest(cwd: unknown): { lockfile: string; lockfileHash: s
 export function environmentDigest(
   env: NodeJS.ProcessEnv = process.env,
   executor: { type?: unknown; image?: unknown } = { type: 'local' },
-  { cwd = null, passed = null, explicit = null }: { cwd?: unknown; passed?: unknown; explicit?: unknown } = {},
+  {
+    cwd = null,
+    passed = null,
+    explicit = null,
+    envValues = null,
+  }: {
+    cwd?: unknown
+    passed?: unknown
+    explicit?: unknown
+    envValues?: NodeJS.ProcessEnv | Record<string, string> | null
+  } = {},
 ): EnvironmentFingerprint {
   const pathHash = sha256Bytes(Buffer.from(String(env.PATH ?? ''), 'utf8')).slice(0, 12)
   const lock = detectLockfileDigest(cwd)
+  let manifestHash: string | null = null
+  if (typeof cwd === 'string' && cwd) {
+    try {
+      const manifest = path.join(cwd, 'package.json')
+      if (fs.statSync(manifest).isFile()) manifestHash = sha256Bytes(fs.readFileSync(manifest)).slice(0, 16)
+    } catch {
+      /* no package.json: dependency manifest is not part of this workspace */
+    }
+  }
+  const envValuesHash =
+    envValues && typeof envValues === 'object'
+      ? sha256Bytes(
+          Buffer.from(
+            canonicalJson(
+              Object.fromEntries(
+                Object.entries(envValues)
+                  .filter(([, value]) => typeof value === 'string')
+                  .sort(([a], [b]) => a.localeCompare(b)),
+              ),
+            ),
+            'utf8',
+          ),
+        ).slice(0, 16)
+      : null
   const envKeysHash =
     Array.isArray(passed) || Array.isArray(explicit)
       ? sha256Bytes(
@@ -447,7 +1035,9 @@ export function environmentDigest(
     ...(executor.image ? { image: executor.image } : {}),
     pathHash,
     ...(lock ?? {}),
+    ...(manifestHash ? { manifestHash } : {}),
     ...(envKeysHash ? { envKeysHash } : {}),
+    ...(envValuesHash ? { envValuesHash } : {}),
   }
 }
 

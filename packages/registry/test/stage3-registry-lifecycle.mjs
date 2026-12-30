@@ -105,6 +105,12 @@ test('Stage3-versioning-revoke-rollback: publishes versioned history, revokes cl
   const mRev = JSON.parse(fs.readFileSync(path.join(outDir, 'nebis-team.json'), 'utf8'))
   assert.equal(mRev.skills['deploy-guide'].status, 'revoked')
   assert.equal(mRev.skills['deploy-guide'].reason, 'security regression in v2')
+  assert.match(mRev.skills['deploy-guide'].revokedAt, /^\d{4}-\d{2}-\d{2}T/)
+  assert.match(mRev.skills['deploy-guide'].since, /^\d{4}-\d{2}-\d{2}T/)
+  assert.equal(typeof mRev.skills['deploy-guide'].sha256, 'string')
+  assert.equal(typeof mRev.skills['deploy-guide'].packageDigest, 'string')
+  assert.equal(Array.isArray(mRev.revokedVersions), true)
+  assert.ok(mRev.revokedVersions.some((entry) => entry.name === 'deploy-guide' && entry.sha256 === mRev.skills['deploy-guide'].sha256))
   verifyRelease(outDir)
 
   // 6. Rollback to 1.0.0 -> restores v1 body, bumps to 1.1.1, verify passes
@@ -117,6 +123,12 @@ test('Stage3-versioning-revoke-rollback: publishes versioned history, revokes cl
   assert.equal(rbPayload.restoredVersion, '1.0.0')
   assert.equal(rbPayload.newVersion, '1.1.1')
   assert.equal(fs.readFileSync(path.join(outDir, 'skills', 'deploy-guide', 'SKILL.md'), 'utf8'), v1Body)
+  const mRollback = JSON.parse(fs.readFileSync(path.join(outDir, 'nebis-team.json'), 'utf8'))
+  assert.equal(mRollback.skills['deploy-guide'].status, 'published')
+  assert.ok(
+    mRollback.revokedVersions.some((entry) => entry.name === 'deploy-guide' && entry.version === '1.1.0' && entry.sha256 === skillHash(v2Body)),
+    'rollback must preserve the old revoked version tombstone',
+  )
   verifyRelease(outDir)
 
   // 7. Tampered history snapshot fails closed on rollback

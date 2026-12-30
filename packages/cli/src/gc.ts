@@ -1,9 +1,10 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, assertNoPendingStoreTx, layout, listProposals } from './store.js'
+import { BATCH_FILE, REPLAY_RUN_FILE, VERSION_FILE, appendLedger, assertNoPendingStoreTx, layout, listProposals, readQueueRowEntries } from './store.js'
 import { oneLine } from './text.js'
-import { appendJsonl, nowIso, readJsonl, writeJsonl } from './util.js'
+import { selectTargets, targetRoot } from './export-links.js'
+import { appendJsonl, nowIso, readJsonl, sha256, writeJsonl } from './util.js'
 import { summarizeQueue } from './views.js'
 import type { LedgerRecordInput } from './ledger.js'
 import type { StoreError, StoreLayoutPaths, StoreScopeOptions, StoredProposal, UsageRecord } from './store.js'
@@ -26,6 +27,7 @@ export interface GcPlans {
   batches: string[]
   reports: string[]
   recalls: string[]
+  snapshots: string[]
   [name: string]: string[]
 }
 
@@ -68,6 +70,10 @@ export interface GcPlan {
   scope: string
   paths: StoreLayoutPaths
   plans: GcPlans
+  /** Queue day files kept because a pending proposal still cites their evidence. */
+  pinnedQueueDays: string[]
+  /** The retention windows this plan was computed with, so prune events can name them. */
+  retention: { queue: number; replay: number; versions: number; batches: number; reports: number; usage: number }
   stats: GcPlanStats
   unmanagedReports: string[]
   usage: GcUsage
@@ -167,6 +173,11 @@ function queueDayRow(file: string, warnings: string[]): GcStatRecord | null {
     return null
   }
   const summary = summarizeQueue(rows)
+  const observationDigests = (Array.isArray(rows) ? rows : [])
+    .map((row) => (row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'
+      ? sha256((row as { id: string }).id).slice(0, 12)
+      : null))
+    .filter((value): value is string => value !== null)
   return {
     kind: 'queue-day',
     date: path.basename(file, '.jsonl'),
@@ -174,6 +185,10 @@ function queueDayRow(file: string, warnings: string[]): GcStatRecord | null {
     learnable: summary.learnable,
     ...(summary.malformed > 0 ? { malformed: summary.malformed } : {}),
     signals: { S1: summary.signals.S1, S2: summary.signals.S2 },
+    // Hashes only: retention was asked to remove the identities, so the stats
+    // row keeps enough to correlate an evidence snapshot with a pruned day
+    // without re-publishing the observation ids themselves.
+    ...(observationDigests.length > 0 ? { observationDigests } : {}),
     ...(summary.byTool.length > 0
       ? { byTool: Object.fromEntries(summary.byTool.map((entry): [string, number] => [entry.tool, entry.records])) }
       : {}),
@@ -334,6 +349,63 @@ function pinnedReplayRuns(scope: string, opts: StoreScopeOptions, onError: (err:
   return pinned
 }
 
+/**
+ * Queue days a pending proposal still needs.
+ *
+ * A pending proposal can be accepted only while the observations it cites are
+ * still in the queue, so retention must not delete those day files out from
+ * under the gate. Merged proposals are settled: their evidence is frozen in
+ * `evidenceSnapshot`, and `gc:queue-pruned` lets the views explain why the
+ * retained queue no longer holds it (`pruned-by-retention`).
+ */
+function pinnedQueueDays(scope: string, opts: StoreScopeOptions, onError: (err: StoreError) => void): Set<string> {
+  const pinned = new Set<string>()
+  const citedIds = new Set<string>()
+  const citedSessions = new Set<string>()
+  // A pending proposal in either store can cite an observation retained in the
+  // queue being pruned (a user proposal can cite a project row, and vice versa),
+  // so collect citations from both stores' pending proposals and match them
+  // against this store's queue rows. Snapshot queue days are local to the store
+  // that owns the proposal, so only they contribute direct day pins.
+  const pendingScopes = scope === 'user' ? ['user', 'project'] : ['project', 'user']
+  for (const pendingScope of pendingScopes) {
+    for (const proposal of listProposals(pendingScope, 'pending', { ...opts, onError })) {
+      const evidence = Array.isArray(proposal?.evidence) ? proposal.evidence : []
+      for (const entry of evidence) {
+        if (entry && typeof entry === 'object') {
+          const id = (entry as { observationId?: unknown }).observationId
+          const session = (entry as { session?: unknown }).session
+          if (typeof id === 'string' && id !== '') citedIds.add(id)
+          if (typeof session === 'string' && session !== '') citedSessions.add(session)
+        }
+      }
+      if (pendingScope !== scope) continue
+      const snapshot = Array.isArray(proposal?.evidenceSnapshot) ? proposal.evidenceSnapshot : []
+      for (const entry of snapshot) {
+        if (!entry || typeof entry !== 'object') continue
+        const id = (entry as { observationId?: unknown }).observationId
+        const day = (entry as { queueDay?: unknown }).queueDay
+        if (typeof id === 'string' && id !== '') citedIds.add(id)
+        if (typeof day === 'string' && day !== '') pinned.add(day.slice(0, 10))
+      }
+    }
+  }
+  if (citedIds.size === 0 && citedSessions.size === 0) return pinned
+  try {
+    for (const entry of readQueueRowEntries(scope, opts)) {
+      const record = entry.record as { id?: unknown; session?: unknown }
+      const id = typeof record?.id === 'string' ? record.id : null
+      const session = typeof record?.session === 'string' ? record.session : null
+      if ((id !== null && citedIds.has(id)) || (session !== null && citedSessions.has(session))) {
+        pinned.add(entry.day)
+      }
+    }
+  } catch {
+    /* an unreadable queue cannot tell us which days are cited */
+  }
+  return pinned
+}
+
 export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, now = Date.now() }: PlanGcOptions = {}): GcPlan {
   const paths = layout(scope, { cwd, home })
   const queueDays = days(config.QUEUE_RETENTION_DAYS, 90)
@@ -363,11 +435,13 @@ export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, 
       Date.parse(entry.name.slice(0, 10)) + DAY_MS <= now - usageDays * DAY_MS)
     .map((entry) => path.join(recallDir, entry.name))
   const queue: string[] = []
+  const pinnedDays = pinnedQueueDays(scope, { cwd, home }, onProposalError)
   try {
     for (const entry of fs.readdirSync(paths.queue, { withFileTypes: true })) {
       if (!entry.isFile()) continue
       const match = QUEUE_FILE.exec(entry.name)
       if (!match) continue
+      if (pinnedDays.has(match[1])) continue
       const date = Date.parse(`${match[1]}T00:00:00Z`)
       if (Number.isFinite(date) && date < now - queueDays * DAY_MS) {
         queue.push(path.join(paths.queue, entry.name))
@@ -446,6 +520,101 @@ export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, 
     }
   }
 
+  // Export snapshots that no active host link (or managed host copy) still
+  // references are safe to prune. Referenced snapshots (including tombstoned
+  // ones still linked by a host) are always preserved.
+  const snapshots: string[] = []
+  {
+    const snapshotsRoot = path.join(paths.exports, 'snapshots')
+    if (fs.existsSync(snapshotsRoot)) {
+      const referenced = new Set<string>()
+      const markReference = (candidate: string): void => {
+        try {
+          const resolved = fs.realpathSync(candidate)
+          referenced.add(resolved)
+        } catch {
+          referenced.add(path.resolve(candidate))
+        }
+      }
+      const roots: string[] = []
+      for (const target of selectTargets({ all: true }, { cwd, home }) ?? []) {
+        for (const targetScope of ['project', 'user']) {
+          try {
+            roots.push(targetRoot(target, { scope: targetScope, cwd, home }))
+          } catch {
+            /* target unavailable */
+          }
+        }
+      }
+      for (const rootDir of [...new Set(roots)]) {
+        let entries: fs.Dirent[]
+        try {
+          entries = fs.readdirSync(rootDir, { withFileTypes: true })
+        } catch {
+          continue
+        }
+        for (const entry of entries) {
+          if (!entry.isSymbolicLink()) continue
+          const dest = path.join(rootDir, entry.name)
+          try {
+            const link = fs.readlinkSync(dest)
+            const resolved = path.resolve(fs.realpathSync(path.dirname(dest)), link)
+            markReference(resolved)
+          } catch {
+            try {
+              markReference(path.resolve(fs.realpathSync(dest)))
+            } catch {
+              /* dangling target cannot reference a snapshot */
+            }
+          }
+        }
+      }
+      for (const storeScope of ['project', 'user']) {
+        const storeRoot = layout(storeScope, { cwd, home }).root
+        try {
+          const parsed = JSON.parse(fs.readFileSync(path.join(storeRoot, 'exports', 'host-manifest.json'), 'utf8'))
+          for (const record of Object.values(parsed?.entries ?? {})) {
+            const entry = record as { source?: unknown; dest?: unknown } | null
+            const dest = typeof entry?.dest === 'string' ? entry.dest : null
+            // A host-manifest row whose destination is gone is not an active reference.
+            if (!dest || !fs.existsSync(dest)) continue
+            const source = entry?.source
+            if (typeof source === 'string' && source) markReference(source)
+          }
+        } catch {
+          /* no host manifest in this scope */
+        }
+      }
+      let digestDirs: fs.Dirent[]
+      try {
+        digestDirs = fs.readdirSync(snapshotsRoot, { withFileTypes: true })
+      } catch {
+        digestDirs = []
+      }
+      for (const digestDir of digestDirs) {
+        if (!digestDir.isDirectory() || digestDir.name.startsWith('.')) continue
+        const digestPath = path.join(snapshotsRoot, digestDir.name)
+        let skillDirs: fs.Dirent[]
+        try {
+          skillDirs = fs.readdirSync(digestPath, { withFileTypes: true })
+        } catch {
+          continue
+        }
+        for (const skillDir of skillDirs) {
+          if (!skillDir.isDirectory() || skillDir.name.startsWith('.')) continue
+          const leaf = path.join(digestPath, skillDir.name)
+          let real = leaf
+          try {
+            real = fs.realpathSync(leaf)
+          } catch {
+            /* use lexical path */
+          }
+          if (!referenced.has(real) && !referenced.has(path.resolve(leaf))) snapshots.push(leaf)
+        }
+      }
+    }
+  }
+
   if (unreadable.length > 0) {
     // Refusing to prune is recoverable; deleting a version a broken proposal
     // still needs is not. Keep the historical notes too, so the reason is in
@@ -457,6 +626,7 @@ export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, 
     )
     versions.length = 0
     replayRuns.length = 0
+    queue.length = 0
   }
 
   // What each file about to go held, built before anything is deleted: the dry
@@ -474,7 +644,9 @@ export function planGc(scope: string, { cwd = process.cwd(), home, config = {}, 
   return {
     scope,
     paths,
-    plans: { queue, versions, replayRuns, batches, reports, recalls },
+    plans: { queue, versions, replayRuns, batches, reports, recalls, snapshots },
+    pinnedQueueDays: [...pinnedDays].sort(),
+    retention: { queue: queueDays, replay: replayDays, versions: versionKeep, batches: batchDays, reports: reportDays, usage: usageDays },
     // The counts that survive the files they describe. `report` reads this file
     // to say anything at all about a window older than retention.
     stats: { file: path.join(paths.stats, 'daily.jsonl'), rows: statsRows },
@@ -547,10 +719,50 @@ export function applyGc(plan: GcPlan, { write = false }: { write?: boolean } = {
     }, { cwd: plan.cwd, home: plan.home })
     alreadyRecorded.add(batch.id)
   }
+  // Queue retention is explainable only if the ledger says which day was
+  // pruned and how many rows it held. Write that event before deleting: a
+  // ledger that cannot record the prune fails closed with the file still in
+  // place. `observationDigests` lets a snapshot be matched to its pruned day
+  // without republishing the observation ids.
+  const recordedQueuePrunes = new Set<string>()
+  try {
+    for (const entry of readJsonl<LedgerRecordInput>(paths.ledger)) {
+      if (entry?.event === 'gc:queue-pruned' && typeof entry.date === 'string') recordedQueuePrunes.add(entry.date)
+    }
+  } catch {
+    /* unreadable ledger: the append below fails closed before any queue file is removed */
+  }
+  for (const file of plan.plans.queue ?? []) {
+    const date = path.basename(file, '.jsonl')
+    if (recordedQueuePrunes.has(date)) continue
+    let rows: unknown[] = []
+    try {
+      const parsed = readJsonl(file)
+      rows = Array.isArray(parsed) ? parsed : []
+    } catch {
+      rows = []
+    }
+    const observationDigests = rows
+      .map((row) => (row && typeof row === 'object' && typeof (row as { id?: unknown }).id === 'string'
+        ? sha256((row as { id: string }).id).slice(0, 12)
+        : null))
+      .filter((value): value is string => value !== null)
+    appendLedger(plan.scope, {
+      ts: nowIso(),
+      scope: plan.scope,
+      event: 'gc:queue-pruned',
+      file: path.basename(file),
+      date,
+      count: rows.length,
+      retentionDays: plan.retention?.queue ?? null,
+      ...(observationDigests.length > 0 ? { observationDigests } : {}),
+    }, { cwd: plan.cwd, home: plan.home })
+    recordedQueuePrunes.add(date)
+  }
   for (const files of Object.values(plan.plans)) {
     for (const file of files) {
       try {
-        fs.rmSync(file, { force: true })
+        fs.rmSync(file, { recursive: true, force: true })
         removed.push(file)
       } catch (err) {
         // A file that would not delete is the difference between "pruned" and

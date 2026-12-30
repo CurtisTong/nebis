@@ -494,3 +494,76 @@ test('SPEC-14: governance preview renders the previous policy impact', () => {
   const english = governPreviewLines({ previous: [null] }, { action: 'pause' }, T, 'en')
   assert.ok(english.some((line) => line.includes('Previous policy: none')), JSON.stringify(english))
 })
+
+test('SPEC-28: asset view projections expose runMissing/wouldRefuse/evidenceStatus and superseded state consistently', () => {
+  const { root, home, project, env } = makeTempEnv()
+  try {
+    const init = runCli(['init', '--scope', 'project'], { cwd: project, env })
+    assert.equal(init.status, 0, init.stderr)
+    const store = path.join(project, '.nebis')
+    fs.mkdirSync(path.join(store, 'skills', 'pending-skill'), { recursive: true })
+    fs.writeFileSync(
+      path.join(store, 'skills', 'pending-skill', 'SKILL.md'),
+      '---\nname: pending-skill\ndescription: pending projected skill\n---\nbody\n',
+    )
+    const nowIso = new Date().toISOString()
+    fs.mkdirSync(path.join(store, 'proposals', 'pending'), { recursive: true })
+    fs.writeFileSync(
+      path.join(store, 'proposals', 'pending', 'p-20261230-901.json'),
+      JSON.stringify({
+        id: 'p-20261230-901',
+        ts: nowIso,
+        scope: 'skill',
+        status: 'pending',
+        action: 'add',
+        target: 'pending-skill',
+        claim: 'adopt pending projected skill',
+        confidence: 'high',
+        risk: 'high',
+        evidence: [{ session: 'missing-session', step: 1, signal: 'S1' }],
+        patch: { before: null, after: '---\nname: pending-skill\ndescription: pending projected skill\n---\nbody\n' },
+        verification: 'before-after',
+        beforeAfter: { before: 'old', after: 'new' },
+        replay: { runId: 'rt-20261230-999', verdict: 'improved', runMissing: true },
+      }),
+    )
+    fs.mkdirSync(path.join(store, 'skills', 'merged-skill'), { recursive: true })
+    fs.writeFileSync(
+      path.join(store, 'skills', 'merged-skill', 'SKILL.md'),
+      '---\nname: merged-skill\ndescription: merged projected skill\n---\nnew live body\n',
+    )
+    fs.mkdirSync(path.join(store, 'proposals', 'merged'), { recursive: true })
+    fs.writeFileSync(
+      path.join(store, 'proposals', 'merged', 'p-20261230-902.json'),
+      JSON.stringify({
+        id: 'p-20261230-902',
+        ts: nowIso,
+        scope: 'skill',
+        status: 'merged',
+        action: 'add',
+        target: 'merged-skill',
+        claim: 'merged projected skill',
+        evidence: [],
+        patch: { before: null, after: '---\nname: merged-skill\ndescription: merged projected skill\n---\nold body\n' },
+        afterHash: '000000000000',
+        appliedAt: nowIso,
+      }),
+    )
+
+    const view = buildAssetView('project', project, { home, env, locale: 'en', now: Date.parse(nowIso) })
+    const pending = view.pending.find((item) => item.id === 'p-20261230-901')
+    assert.ok(pending, JSON.stringify(view.pending.map((item) => item.id)))
+    assert.equal(pending.runMissing, true)
+    assert.equal(pending.wouldRefuse, true)
+    assert.equal(typeof pending.evidenceStatus, 'string')
+    assert.equal(pending.verificationStatus?.verificationLevel, 'unverified')
+    assert.equal(pending.knowledgeState?.evidenceStatus, pending.evidenceStatus)
+    const merged = view.assets.find((item) => item.id === 'skill:merged-skill')
+    assert.ok(merged)
+    assert.equal(merged.superseded, true)
+    assert.equal(typeof merged.evidenceStatus, 'string')
+    assert.equal(merged.knowledgeState?.evidenceStatus, merged.evidenceStatus)
+  } finally {
+    fs.rmSync(root, { recursive: true, force: true })
+  }
+})

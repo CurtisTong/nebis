@@ -61,6 +61,7 @@ export interface ResolvedConfig extends Record<string, unknown> {
   QUEUE_RETENTION_DAYS?: number
   VERSION_RETENTION?: number
   REPLAY_RETENTION_DAYS?: number
+  REPLAY_MAX_RUN_AGE_DAYS?: number
   BATCH_RETENTION_DAYS?: number
   REPORT_RETENTION_DAYS?: number
   USAGE_RETENTION_DAYS?: number
@@ -69,6 +70,11 @@ export interface ResolvedConfig extends Record<string, unknown> {
   REPLAY_PROJECT_MOUNT?: string | null
   REPLAY_REQUIRE_ISOLATION?: boolean
   REPLAY_REQUIRE_IMAGE_DIGEST?: boolean
+  REPLAY_ALLOW_LEGACY_EVALUATOR?: boolean
+  REPLAY_SAMPLE_ISOLATION?: boolean
+  REPLAY_MIN_PASS_DELTA?: number | null
+  REPLAY_ALPHA?: number
+  REPLAY_ORDER_SEED?: string | null
   SKILL_VERIFICATION?: string
   SKILL_VERIFICATION_RULES?: unknown[]
   PUBLISH_ENABLED?: boolean

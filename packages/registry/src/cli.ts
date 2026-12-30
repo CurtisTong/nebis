@@ -2,7 +2,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 
 import { checkReview, feedback, notices, receipt, skillConsumers, verifyRelease } from './governance.js'
-import { buildManifest, loadResolution, OWNER_PATTERN, planPublish, previousGovernance } from './plan.js'
+import { buildManifest, loadResolution, OWNER_PATTERN, planPublish, previousGovernance, releaseDigest, snapshot } from './plan.js'
 import { applyPlan, revokeSkill, rollbackSkill } from './publish.js'
 import { generateSigningKeyPair, signRelease, verifyReleaseSignature } from './sign.js'
 import { RegistryError, readStore, storeRoot } from './store.js'
@@ -353,9 +353,15 @@ function execute(command: string, options: Options) {
       : undefined
     const write = command === 'publish' && options.write && !blocked
     const dry = applyPlan(plan, withPreviousStamp, { outDir, write: false })
-    const manifest = dry.changed.length === 0
-      ? withPreviousStamp
-      : { ...withPreviousStamp, publishedAt: new Date().toISOString() }
+    // An approved review binds the exact plan digest. Keep the plan's
+    // publishedAt unless this is an actual unreviewed publish that changes the
+    // tree; stamping it at plan/preview time would make every review stale.
+    let manifest = command === 'publish' && options.write && options.review === undefined && dry.changed.length > 0
+      ? { ...withPreviousStamp, publishedAt: new Date().toISOString() }
+      : withPreviousStamp
+    // publishedAt is part of the release digest/signature (REVOCATION-006), so
+    // it must be stamped before the digest is recomputed.
+    manifest = { ...manifest, digest: releaseDigest(snapshot(manifest)) }
     const applied = applyPlan(plan, manifest, { outDir, write })
     report({ command, options, plan, manifest, applied, outDir, review })
     if (plan.conflicts.length > 0 || resolutionBlocked || (command === 'publish' && plan.problems.length > 0)) process.exitCode = 5

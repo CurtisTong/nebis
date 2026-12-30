@@ -32,6 +32,12 @@ const cmd = 'node check.mjs'
 const task = {
   id: 'rt-probe', target: 'probe', input: 'artifact-stdin', score: { type: 'exit' },
   baseline: { cmd, artifact: 'before file.md' }, candidate: { cmd, artifact: 'after.md' },
+  contract: {
+    evaluatorPath: 'check.mjs',
+    assertions: [{ id: 'candidate-behavior', description: 'candidate passes the check', required: true }],
+    minAssertions: 1,
+    receipt: { format: 'nebis-evaluator-receipt/v1', required: true },
+  },
 }
 const validate = (changes = {}) => validateReplayTask({ ...task, ...changes }, task.id)
 const run = (changes = {}) => runReplay(validate(changes), { cwd, parentEnv: env })
@@ -41,11 +47,23 @@ import { createHash } from 'node:crypto'
 const bytes = fs.readFileSync(0)
 process.exitCode = bytes.toString().includes('核对结果。') ? 0 : 1
 console.log(createHash('sha256').update(bytes).digest('hex'))
+fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT, JSON.stringify({
+  schema: 'nebis-evaluator-receipt/v1',
+  evaluatorDigest: process.env.NEBIS_EVALUATOR_DIGEST,
+  inputDigest: process.env.NEBIS_EVALUATOR_INPUT_DIGEST,
+  total: 1,
+  failed: process.exitCode ? 1 : 0,
+  assertions: [{ id: 'candidate-behavior', passed: process.exitCode === 0 }],
+}))
 `
+const legacyCfg = { REPLAY_ALLOW_LEGACY_EVALUATOR: true }
 try {
   fs.mkdirSync(home)
   fs.mkdirSync(cwd)
   invoke(['init'])
+  // SPEC-23: most checks here exercise the pre-contract gate rules with
+  // contract-less cards; the measured card below carries a real contract.
+  put('.nebis/config.json', { REPLAY_ALLOW_LEGACY_EVALUATOR: true })
   put(task.baseline.artifact, before)
   put(task.candidate.artifact, after)
   put('check.mjs', check)
@@ -53,27 +71,28 @@ try {
   // 旧卡的缺失文件、额外布尔值以及仅声明基线路径都不能解释零分。
   const writeTask = (card) => put(`.nebis/replay/tasks/${card.id}.json`, card)
   writeTask({
-    ...task, id: 'rt-legacy', input: undefined, baselineMeasured: true,
+    ...task, id: 'rt-legacy', input: undefined, contract: undefined, baselineMeasured: true,
     baseline: { artifact: task.baseline.artifact, cmd: `node -e "require('fs').readFileSync('missing.md')"` },
     candidate: { ...task.candidate, cmd: 'node -e "process.exit(0)"' },
   })
   const legacy = invoke(['replay', 'run', 'rt-legacy', '--allow-unsafe-local'])
   assert.equal(legacy.verdict, 'improved')
   assert.equal(legacy.baselineUnscored, true)
-  assert.match(passesGate(proposal, {}, { ...legacy, baselineMeasured: true }).reason, /replay-baseline-unmeasured/)
+  assert.match(passesGate(proposal, legacyCfg, { ...legacy, baselineMeasured: true }).reason, /replay-baseline-unmeasured/)
   assert.throws(() => validate({ input: undefined }), /same command/)
 
   // ee43df6 的回放保存了逐次结果和通过数，但没有未评分标记。
   const historical = { ...legacy }
   delete historical.baselineUnscored
+  delete historical.verification
   put(`.nebis/replay/runs/${historical.id}.json`, historical)
   for (const old of [historical, { ...historical, passes: undefined }, { ...historical, baseline: undefined }]) {
-    assert.equal(passesGate(proposal, {}, old).reason, 'replay-baseline-unmeasured(0/3 passes)')
+    assert.equal(passesGate(proposal, legacyCfg, old).reason, 'replay-baseline-unmeasured(0/3 passes)')
   }
   const numeric = { ...historical, score: 'number', passes: undefined, sigma: 0.1 }
-  assert.equal(passesGate(proposal, {}, numeric).reason, 'replay-baseline-unmeasured(no non-zero score)')
+  assert.equal(passesGate(proposal, legacyCfg, numeric).reason, 'replay-baseline-unmeasured(no non-zero score)')
   const balanced = { mean: 0, results: [{ score: -1 }, { score: 0 }, { score: 1 }] }
-  assert.equal(passesGate(proposal, {}, { ...numeric, baseline: balanced }).pass, true)
+  assert.equal(passesGate(proposal, legacyCfg, { ...numeric, baseline: balanced }).pass, true)
 
   // 真实 0/3 → 3/3 可以通过。运行文件和正式合并都应绑定同一份候选正文。
   writeTask(task)
@@ -90,7 +109,19 @@ try {
   assert.equal(measured.baselineHash, hash(before))
   assert.equal(measured.candidateHash, hash(after))
   assert.equal(measured.targetHash, null)
-  assert.deepEqual(invoke(['replay', 'show', measured.id]), measured)
+  const shownMeasured = invoke(['replay', 'show', measured.id])
+  const {
+    integrity: _integrity, integrityReason: _integrityReason, legacy: _legacy,
+    verdictInconsistent: _verdictInconsistent, foreign: _foreign, taskChanged: _taskChanged,
+    runMissing: _runMissing, ledgerFound: _ledgerFound, verification: _shownVerification,
+    ...shownBase
+  } = shownMeasured
+  const { verification: _measuredVerification, ...measuredBase } = measured
+  assert.deepEqual(shownBase, measuredBase)
+  assert.equal(shownMeasured.integrity, 'verified')
+  assert.equal(shownMeasured.legacy, false)
+  assert.equal(shownMeasured.verdictInconsistent, false)
+  assert.equal(shownMeasured.runMissing, false)
   assert.equal(passesGate(proposal, {}, measured).pass, true)
   assert.equal([historical, broken, measured].filter((item) => passesGate(proposal, {}, item).pass).length, 1)
   const amend = { ...proposal, action: 'amend' }
@@ -154,7 +185,10 @@ try {
   propose(oldId, historical.id)
   assert.match(invoke(['proposal', 'accept', oldId], { status: 3 }), /replay-baseline-unmeasured\(0\/3 passes\)/)
   assert.ok(!fs.existsSync(file('.nebis/skills/probe/SKILL.md')))
-  assert.deepEqual(invoke(['replay', 'show', historical.id]), historical)
+  const shownHistorical = invoke(['replay', 'show', historical.id])
+  assert.equal(shownHistorical.id, historical.id)
+  assert.equal(shownHistorical.verdict, historical.verdict)
+  assert.equal(shownHistorical.verification.level, 'unverified')
   const second = invoke(['replay', 'run', task.id, '--allow-unsafe-local'])
   const repeated = propose('p-20261201-001', second.id)
   assert.ok(repeated.escalate.includes('run-selected(2/2)'))

@@ -440,8 +440,12 @@ test('SPEC-15 revoked, deprecated, invalid frontmatter and structural failures m
   assert.equal(retired.admission, 'excluded')
   assert.equal(retired.checks.policy, 'denied')
   assert.ok(retired.reasons.some((reason) => reason.code === 'skill-revoked'))
+  // REVOCATION-009: an excluded/revoked skill is not an unconditional admit.
+  assert.equal(report.admissionResult.decision, 'deny')
   const validate = validateTeamRepo({ dir: fx.team })
   assert.equal(validate.ok, true, JSON.stringify(validate.payload.errors))
+  assert.equal(validate.payload.revocationUpdatedAt, null)
+  assert.ok(validate.payload.warnings.some((warning) => warning.code === 'revocation-time-unknown'), JSON.stringify(validate.payload.warnings))
 
   const broken = buildTeam(t, {
     skills: {

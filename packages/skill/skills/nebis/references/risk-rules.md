@@ -60,10 +60,54 @@ escalation from a serious one without opening the file.
 - `replay-candidate-mismatch`: the run hashed a candidate body, and `patch.after`
   is not that body. The numbers are about a different change.
 - `replay-task-changed`: the task card was edited after the run.
+- `replay-task-missing` / `replay-task-unreadable` / `replay-task-invalid`: the
+  task card the run cites is missing, unreadable, or not a valid task id; the
+  run cannot be checked against the card on disk.
+- `replay-run-integrity-failed(<reason>)`: the run file's `runDigest` does not match
+  its content, the ledger's `replay:run` row is missing, or the row disagrees with
+  the run's verdict/taskHash/candidateHash/targetHash/policyHash. Re-run the task
+  or repair the ledger; do not edit run files by hand.
+- `replay-verdict-inconsistent`: the recorded verdict/passes/delta/se/sigma/runs do
+  not match a recomputation from the recorded samples.
+- `replay-run-legacy`: the run predates `runDigest`; it remains readable but is not
+  L2 evidence. Re-run the task with the current kernel.
+- `replay-run-stale(<days>d)`: the run is older than `REPLAY_MAX_RUN_AGE_DAYS`
+  (when that limit is configured); re-run it.
+- `replay-run-foreign`: the run's `cwd` is outside the current project store; a
+  run copied from another project cannot vouch for this one.
+- `replay-input-changed-during-run`: the evaluator/fixture/declared input digest
+  changed between the pre-run snapshot and the post-run snapshot; the numbers do
+  not describe the declared inputs.
+- `replay-card-mismatch(...)`: the run's requested sample count or `min_effect`
+  does not match the task card on disk (a run may execute more samples than the
+  card asks, but `runsRequested` and the minimum effect must match the card).
 - `replay-fixture-changed` / `replay-evaluator-changed` / `replay-contract-changed`:
   a fixture file or evaluator script locked by the task's `contract` changed on
   disk after the replay run completed; re-run the replay task against the
   current contract files.
+- `replay-evaluator-contract-missing`: the card has no Evaluator Contract
+  (`contract.assertions` + a receipt); legacy cards still run, but are not L2
+  unless the run recorded `evaluator.legacyAllowed` from
+  `REPLAY_ALLOW_LEGACY_EVALUATOR: true` at run time. Setting the config
+  afterwards does not admit an existing run. `proposal accept --force` may
+  merge it and record `overrode`, but the run file and `replay show` remain
+  `unverified` (force does not fabricate L2 evidence).
+- `replay-empty-assertions` / `replay-min-assertions` /
+  `replay-required-assertion-failed`: the evaluator receipt reports no
+  assertions, fewer than `minAssertions`, or a required assertion is missing
+  (or a sample claims success while a required assertion failed).
+- `replay-evaluator-invalid` / `replay-evaluator-unbound`: no parseable receipt
+  (schema `nebis-evaluator-receipt/v1`), or the receipt's `evaluatorDigest`
+  does not match the recorded evaluator/command digest.
+- `replay-input-changed`: the receipt's `inputDigest` does not match the
+  recorded evaluator input (artifact digest for `artifact-stdin`, run input
+  digest otherwise).
+- `replay-not-significant(...)`: the statistical gate refuses the gain
+  (exit/binary semantic: one-sided Fisher exact test at `REPLAY_ALPHA` unless a
+  `min_pass_delta` is pre-registered; number/ratio semantic: Welch t).
+- `replay-state-contaminated`: a sample changed the shared workspace, so the
+  samples are not independent (enable `REPLAY_SAMPLE_ISOLATION` or use a fresh
+  workspace).
 - `secret-in-proposal(<findings>)`: **critical** — the proposal contains
   secret-shaped credentials; never auto-merged and cannot be bypassed with
   `--force`.
@@ -88,6 +132,9 @@ escalation from a serious one without opening the file.
 - `run-history-unreadable(n)`: n run files could not be read, so the kernel
   cannot show that this was the first attempt. The same rule as an unreadable
   ledger or usage log: unreadable evidence proves nothing, so a human looks.
+- `run-history-unplaced(n)`: n ledger `replay:run` rows predate the grouping
+  fields (taskHash/candidateHash/targetHash), so they cannot be placed in a
+  measurement. The kernel asks for a human rather than assuming attempt 1.
 - `repeat-rejected(n)`: the same subject has been rejected n times inside
   `AUTO_MERGE_ROLLBACK_DAYS` — the skill name for a skill change, the claim text
   for a memory one (every memory proposal targets `memory.jsonl`, so the target
@@ -102,12 +149,20 @@ escalation from a serious one without opening the file.
   `REPLAY_REQUIRE_IMAGE_DIGEST` are both on and the recorded Docker image is not
   pinned by an `@sha256:<64hex>` digest; re-run with a digest-pinned image.
   `REPLAY_REQUIRE_IMAGE_DIGEST` alone has no effect.
-- `evidence-observation-missing(<ids>)`: the cited `observationId` is not in the
+- `evidence-observation-missing(<ids-or-sessions>)`: the cited `observationId` is not in the
   retained queue; cite an id printed by `nebis reflect` or check retention.
 - `evidence-observation-session-mismatch(<ids>)`: the cited `observationId`
   belongs to a different session than the evidence entry declares.
 - `evidence-observation-signal-mismatch(<id:signal>)`: the cited observation
   did not contain the signal the evidence entry claims.
+- `evidence-observation-source-mismatch(<ids-or-session:signal>)`: the cited observation was
+  recorded by a different source layer than the evidence entry declares.
+- `evidence-project-mismatch(<ids-or-sessions>)`: the cited observation belongs
+  to another project (a user-scope row recorded in a different repository).
+  Evidence must describe the project the proposal is filed in.
+- `evidence-observation-ambiguous(<ids>)`: the same `observationId` appears in
+  more than one retained row (for example across stores). The kernel fails
+  closed instead of picking one by traversal order.
 - `evidence-not-independent(<sessions-or-tasks>)`: multiple evidence entries
   share the same session or task id; duplicate citations from one session/task
   do not count as independent evidence and do not inflate derived confidence.
@@ -121,6 +176,9 @@ escalation from a serious one without opening the file.
   `evidence-not-observed` on purpose: that one says the queue saw other traffic
   and not this session; this one says there was nothing to compare against. Both
   need a human, and neither accuses the proposal of inventing the session.
+- `replay-run-missing`: the proposal cites a replay run that is no longer
+  readable. A before-after declaration does not silently take its place: the
+  gate refuses until a human runs `--force`, which records `overrode`.
 - `evidence-signal-unobserved(<session:signal>)`: the session exists but never
   produced that signal
 - `evidence-agent-asserted(<session:signal>)`: the signal exists, but every
@@ -209,7 +267,8 @@ proposal must cite a **kernel-written** replay run: `replay.runId` from
 `nebis replay run <task>`. The kernel ignores `baseline`, `candidate` and `sigma`
 typed into the proposal.
 
-The run must also have measured *this* card and body: `replay.taskHash` matches the
+The run must also have measured *this* card and body: `replay.runDigest` must match
+the run file and the hash-chained ledger row, `replay.taskHash` matches the
 task card on disk (an edited card is a different measurement), `replay.targetHash`
 matches the body
 the proposal amends (or both are absent, for an `add` of a skill that does not
@@ -220,37 +279,46 @@ run cannot carry a skill proposal — there is nothing to compare the patch to.
 
 可选的 `input: "artifact-stdin"` 只用于 `exit` 卡。两侧使用同一命令和工作目录，分别声明 `baseline.artifact` 与 `candidate.artifact`。两份正文须非空且不同。已有技能的基线须匹配目标哈希。内核把预读快照逐轮送入标准输入，检查器只在 stdout 返回输入原始字节的 SHA-256 十六进制摘要。退出 0 表示通过，1 表示未通过。回执不符、其他退出码或执行异常都不能作为有效测量。只有各轮回执有效，才允许此模式的全零通过基线参与采纳。摘要证明收到的字节，检查器的判断逻辑仍需审阅。
 
-A gain means different things by card:
+A gain means different things by card, and the gate also requires an Evaluator
+Contract (`contract.assertions` + a `nebis-evaluator-receipt/v1` receipt bound to
+the run's evaluator/input digests):
 
-- `score.type: "exit"` — a pass/fail card. The verdict is the pass counts: a
-  candidate that passes every run against a baseline that did not is `improved`,
-  the mirror is `regressed`, anything else is a `tie`. There is no variance to
-  measure, so the σ floor does not apply.
-- `score.type: "number"` (the default) — a measured number. A gain must clear the
-  noise floor.
+- `score.type: "exit"` (and binary semantic) — a pass/fail card. The verdict is
+  the pass counts: a candidate that passes every run against a baseline that did
+  not is `improved`, the mirror is `regressed`, anything else is a `tie`. The
+  gate additionally requires a one-sided Fisher exact test at `REPLAY_ALPHA`
+  (default `0.05`): `0/3 -> 3/3` is exactly `p=0.05` and passes, `1/3 -> 3/3` is
+  `p=0.2` and is refused as `replay-not-significant` unless the card (or
+  operator config) pre-registers `min_pass_delta` before the run. The run
+  records the decision in `test`; changing `REPLAY_ALPHA`/`REPLAY_MIN_PASS_DELTA`
+  after the run does not change how that run is judged.
+- `score.type: "number"` (the default; ratio semantic) — a measured number. The
+  gate uses Welch's t test with Welch–Satterthwaite degrees of freedom at the
+  run's recorded alpha, and records robust summaries (median/MAD/trimmed mean),
+  outliers (`outlier(...)` warnings) and p/CI. With zero measured variance a
+  gain is a `tie` unless the card declares `min_effect`.
 
 Accept a `number` run only when it has:
 
-- at least 3 executions per variant, interleaved (baseline, candidate, baseline, …)
-  so a machine that drifts between blocks shows up on both sides;
-- a measured σ > 0 — no variation means no floor to compare against;
-- `candidate.mean - baseline.mean > SIGMA_MULTIPLIER (2.0) × SE`, where
-  `SE = sqrt(σ_b²/n_b + σ_c²/n_c)` is the standard error of the difference, so
-  more runs make the same gain more convincing;
-- a `target` equal to the proposal's target.
+- at least 3 executions per variant, in a balanced seeded order (`runOrder`,
+  `orderSeed`) so a machine that drifts between blocks shows up on both sides;
+- a significant Welch t result (one-sided p ≤ the recorded alpha) or, for
+  deterministic samples, an explicit `min_effect` that the delta clears;
+- `delta >= min_effect` when the card declares one (`below-min-effect` otherwise);
+- `target` equal to the proposal's target.
 
-The run records `se` and the interval `delta ± 2 SE` (`ci`) beside `sigma`. A
-`number` card with fewer than five runs also records `few-samples(n/5)`: three
-runs estimate a variance from two degrees of freedom, which is enough to decide
-and not enough to forget. A run written before `se` existed is judged by the old
-pooled-σ threshold rather than being treated as a fresh measurement.
+The run records `se`, the Welch interval `ci`, `test` (`kind`/`pValue`/`df`/
+`significant`) and `robust`/`outliers`. A `number` card with fewer than five
+runs also records `few-samples(n/5)`: three runs estimate a variance from two
+degrees of freedom, which is enough to decide and not enough to forget. A run
+written before these fields existed is judged by the old rule only in explicit
+legacy mode (`REPLAY_ALLOW_LEGACY_EVALUATOR: true`), not as a fresh measurement.
 
-A gain smaller than the noise floor is not a gain. It is the same run twice. σ is
-pooled from both samples — measuring only the baseline let a wild candidate pass
-on its mean — and a `number` task where both sides are deterministic is a `tie`:
-it cannot measure noise, so it cannot prove an improvement. An `exit` task is
-judged on pass counts for the same reason, from the other side: a clean sweep is
-a real result even though its σ is 0.
+A gain smaller than the declared effect is not a gain. A `number` task where both
+sides are deterministic is a `tie` without `min_effect`: it cannot measure noise,
+so it cannot prove an improvement. An `exit` task is judged on pass counts for
+the same reason, from the other side: a clean sweep is a real result only when
+the Fisher test (or a pre-registered `min_pass_delta`) supports it.
 
 A `number` command that exits non-zero is not scored at all: `echo 99; exit 1`
 used to be a measurement of 99, so a command that never succeeded could clear the
@@ -278,18 +346,44 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-task-changed(<task>)`: the card was edited after the run recorded it
 - `replay-not-isolated(executor=…)`: the store requires a sandboxed run
 - `replay-image-digest-required(<image>)`: the store requires isolation and the image to pin an `@sha256` digest
-- `replay-baseline-unmeasured(0/<runs> passes)`: a legacy baseline scored zero on
-  every run, so the comparison had nothing on one side. The usual cause is a
-  baseline command pointed at a file that did not exist yet (`cannot read …`
-  → exit 1): the delta is then a fact about the file, not about the change
-  (`baselineUnscored` in the run). For older runs the gate checks individual scores or exit pass counts. Measure against the real pre-change state,
-  or `--force` and record that a human accepted a vacuous comparison.
+- `replay-baseline-unmeasured(0/<runs> passes)`: the baseline never produced a
+  measurable score (never ran, timed out, or had no valid evaluator receipt),
+  so the comparison had nothing on one side. A non-stdin `0/3 -> 3/3` exit card
+  whose baseline executed and returned valid receipts is *measured* and passes
+  this check (SPEC-23 / REPLAY-014). Legacy cards without receipts still hit
+  this refusal; measure against the real pre-change state, or `--force` and
+  record that a human accepted a vacuous comparison.
+- `replay-evaluator-contract-missing`: the card has no assertions/receipt
+  contract. `replay run` still executes it, but it is not L2 evidence unless
+  `REPLAY_ALLOW_LEGACY_EVALUATOR: true` is explicitly configured (the run
+  records `evaluator.legacyAllowed`) or `--force` records the override.
+- `replay-empty-assertions` / `replay-min-assertions` /
+  `replay-required-assertion-failed`: the receipt's assertion set is empty,
+  smaller than `minAssertions`, or missing a required assertion.
+- `replay-evaluator-invalid` / `replay-evaluator-unbound`: the evaluator
+  produced no parseable `nebis-evaluator-receipt/v1` receipt, or its
+  `evaluatorDigest` does not bind the declared evaluator/command digest (a
+  missing receipt on a card that declared `evaluatorPath` is `unbound`). The
+  kernel passes the expected digests to the command via environment variables,
+  so a command that echoes them without actually executing `evaluatorPath` is
+  not detected: the receipt binds the declared digest, not the act of running
+  that file.
+- `replay-input-changed`: the receipt's `inputDigest` does not match the
+  recorded input.
+- `replay-state-contaminated`: a sample wrote to the shared workspace; the
+  samples are not independent. Set `REPLAY_SAMPLE_ISOLATION: true` (local
+  per-sample copy) or use a Docker `snapshot`/`ro` mount.
+- `replay-not-significant(p=…, alpha=…)`: the gain does not clear the
+  statistical gate (one-sided Fisher exact for exit/binary semantic; Welch t
+  for number/ratio semantic). `min_pass_delta` on the card or
+  `REPLAY_MIN_PASS_DELTA` in config pre-registers a minimum pass-rate
+  difference; `REPLAY_ALPHA` sets the test level (default `0.05`).
 - `replay-not-improved(<verdict>)`: the verdict is not `improved`
 - `replay-too-few-runs(<n>)`: fewer than 3 executions per variant
 - `run-weakened(<n>/<asked>)`: the run used fewer samples than the card asked for
-- `replay-noise-floor-not-measured(sigma=0)`: a `number` card's baseline never
+- `replay-noise-floor-not-measured(sigma=0)`: a legacy `number` card's baseline never
   varied, so there is no floor to compare against
-- `below-noise-floor(delta=…, 2se=…)`: a `number` card's gain does not clear `SIGMA_MULTIPLIER` standard errors
+- `below-noise-floor(delta=…, 2se=…)`: a legacy `number` card's gain does not clear `SIGMA_MULTIPLIER` standard errors (new runs use `replay-not-significant` and the Welch t test)
 - `below-min-effect(delta=…, min=…)`: the card also asked for a smallest gain
   worth adopting (`min_effect`) and the measured gain is under it. Significance
   and usefulness are different questions; only a card that declares a threshold
@@ -409,3 +503,34 @@ The first matching rule wins (at most 32 rules); unmatched skills fall back to
 proposal escalates with `replay-required-by-policy`; `nebis proposal show`
 prints the active requirement and rule number, and a human may still override
 with `--force`.
+
+In team mode a local `SKILL_VERIFICATION_RULES` entry may only tighten the
+team's verification to `replay`; a local `before-after` rule is ignored so it
+cannot downgrade a team `verification: "replay"` fallback. Personal mode keeps
+all local rules.
+
+## Team admission refusals
+
+Team admission is decided by the shared `diagnoseTeamSkills` report, not by
+these proposal risk rules. A refused export/auto-export reports one of:
+
+- `team-admission-refused`: the host export preflight blocked the write;
+  `audit --rollback` reports it under `hostExport` with `blockingReasons` and
+  `code: "ERR_SKILL_ADMISSION"` instead of claiming the memory skill is
+  current.
+- `team-content-changed`: an admitted team skill's `SKILL.md` or package
+  changed after the loaded content snapshot was admitted (recorded in
+  `skill:admission.contentDigests`); the link/zip is not written.
+- `skill-not-allowed`, `skill-denylisted`, `static-finding-blocked`,
+  `skill-package-digest-missing`, `skill-digest-mismatch`, `skill-revoked`:
+  the per-skill diagnosis reasons carried in the trust report, ledger
+  `decisions[].reasons`, and the refusal message.
+
+Denied, static-blocked, mandatory-denied and revoked team skills are not
+listed by `nebis skills` or injected by recall/promptContext/MCP; an active
+exemption still admits the skill it waives. `user` scope (`export --scope user`,
+default `export --pack`) runs the same team admission preflight when a team
+source is configured: a same-named local copy of a team-denied or team-revoked
+skill is refused, while non-colliding user skills still export. Revocation
+versioning, tombstones and host-copy cleanup are owned by SPEC-26; admission
+does not stop an already-loaded host copy or a running agent.

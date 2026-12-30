@@ -74,8 +74,9 @@ function sortedObjectHash(value: unknown): string {
  * sha256 over {schema,id,version,metadataHash,skills}, so a manifest edited
  * after signing is rejected even if its `digest` field was left untouched.
  */
-export function canonicalReleaseDigest(raw: TeamManifestRaw): string {
-  const { schema, id, version, digest: _digest, publishedAt: _publishedAt, ...metadata } = raw
+export function canonicalReleaseDigest(raw: TeamManifestRaw, { legacy = false }: { legacy?: boolean } = {}): string {
+  const { schema, id, version, digest: _digest, ...metadata } = raw
+  if (legacy) delete metadata.publishedAt
   const skills = Object.fromEntries(
     Object.entries(metadata.skills ?? {})
       .filter((entry): entry is [string, TeamManifestSkillState & { sha256: string }] => {
@@ -136,7 +137,12 @@ export function verifyManifest(
   const isManifestObject = Boolean(manifest && typeof manifest === 'object' && !Array.isArray(manifest))
   const manifestObj = isManifestObject ? (manifest as TeamManifestRaw) : null
   const actualDigest = manifestObj ? canonicalReleaseDigest(manifestObj) : null
-  if (!manifestObj || typeof manifestObj.digest !== 'string' || manifestObj.digest !== actualDigest) {
+  const legacyDigest = manifestObj ? canonicalReleaseDigest(manifestObj, { legacy: true }) : null
+  const digestMatches =
+    Boolean(manifestObj) &&
+    typeof manifestObj!.digest === 'string' &&
+    (manifestObj!.digest === actualDigest || manifestObj!.digest === legacyDigest)
+  if (!manifestObj || !digestMatches) {
     return signatureFailure(
       'signature-invalid',
       `${manifestFile} digest does not match its recomputed release digest`,
@@ -152,7 +158,7 @@ export function verifyManifest(
     typeof parsed.signature !== 'string' ||
     parsed.id !== manifestObj.id ||
     parsed.version !== manifestObj.version ||
-    parsed.digest !== actualDigest
+    parsed.digest !== manifestObj.digest
   ) {
     return signatureFailure('signature-invalid', `nebis-team.sig envelope does not match ${manifestFile}`)
   }

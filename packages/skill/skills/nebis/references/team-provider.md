@@ -57,11 +57,12 @@ before.
 | `schema` | yes | exactly `1`; a number the kernel does not know makes the source unusable, it does not guess |
 | `id` | yes | stable identifier, one per team source |
 | `name` | yes | what `nebis doctor` and `nebis skills` print |
-| `version` | no | the provider's version string; the kernel does not compare it |
-| `publishedAt` | no | ISO timestamp; informational |
+| `version` | no | the provider's version string; compared only for versioned revocation matching |
+| `publishedAt` | no | ISO timestamp, exposed by `doctor`/`export`/`validate` and bound into the release digest/signature when present (legacy manifests without it still verify) |
 | `provider` | no | where the directory comes from, for a human reading `doctor` |
 | `description` | no | one line, informational |
-| `skills` | no | per-skill governance: `{ "<name>": { "status": "published" \| "deprecated" \| "revoked", "reason": "…", "since": "…" } }` |
+| `skills` | no | per-skill governance: `{ "<name>": { "status": "published" \| "deprecated" \| "revoked", "reason": "…", "since": "…", "revokedAt": "…", "version": "…", "sha256": "…", "packageDigest": "sha256:…" } }` |
+| `revokedVersions` / `tombstones` | no | optional arrays of revoked-version tombstones (`name`, `version`, `sha256`, `packageDigest`, `reason`, `revokedAt`/`since`) preserved across same-name republishes |
 | `policy` | no | team security & publish policy (`replay.requireIsolation`, `replay.requireImageDigest`, `autoMergeMemoryAdd`, `publish.{enabled,allowSkills,denyProjects,slugPrefix}`, optional `skills.{requireDigest,requireMandatoryDigest,requireSignature,trustedPublicKeys,verification,verificationRules}`). When omitted in team mode, strict defaults apply (fail-closed); unknown or invalid keys inside `policy` invalidate the manifest and override/block local `config.json` switches. |
 | `extends` | no | optional array (≤4) of relative parent team paths; parent mandatory/revoked policy propagates downward, parent security policy can only tighten, and when both parent and child pin `trustedPublicKeys` only the intersection remains. |
 | `digest` | no | registry release digest; required when `policy.skills.requireSignature: true`. The kernel recomputes it from the manifest (including skill bodies' hashes) before trusting `nebis-team.sig`; a stale digest left after editing the manifest fails closed. |
@@ -95,10 +96,21 @@ The `skills` map is how a provider changes its mind about a skill it published:
 |---|---|
 | `published` (default) | loads it, exports it |
 | `deprecated` | still loads it; `doctor` names it and the reason, and export keeps the link |
-| `revoked` | does not load it at all; `export --write` removes a link made while it was published, and `doctor` lists it under "withdrawn" |
+| `revoked` | does not load it; `export --write` removes managed links/copies made while it was published, `doctor` reports stale links/copies/packs, and export/pack returns a refusal (exit `3`, ledger `ok:false`, non-admit `admissionResult`) while stale cleanup still runs |
 
-A revoked skill that is still on disk is not loaded, because "the team withdrew
-this rule" has to mean the agent stops seeing it. A skill name in the map that
+A revoked skill that is still on disk is not loaded on the next load/export.
+That boundary is **next load/export or a new session**, not immediate runtime
+withdrawal: a running agent may retain a `SKILL.md` it already loaded, and host
+copies uploaded/copied earlier are not recalled automatically. After cleanup,
+reload the host (or start a new session) so it picks up the change;
+`runtimeConformance` stays `unobserved`.
+
+Revocations are versioned: an entry with `version`/`sha256`/`packageDigest`
+only blocks that exact version/digest (and stays in `revokedVersions` after a
+newer same-name version is published), while a name-level `revoked` entry
+without version/digest blocks the whole name. A parent team's name-level
+revocation blocks a child's explicit `published` override; a parent versioned
+tombstone only blocks the matching version/digest. A skill name in the map that
 does not exist is ignored; a status the kernel does not recognise is a manifest
 problem and makes the source unusable — guessing would either keep a withdrawn
 rule or drop a published one.
@@ -121,10 +133,15 @@ When `policy.skills.requireSignature` is `true`, the team directory may carry a
 The kernel verifies the signature over `nebis-team/v1:<id>:<version>:<digest>`
 using **only** the PEM public keys in `policy.skills.trustedPublicKeys` (a local
 `NEBIS_TEAM_PUBLIC_KEY` environment variable is ignored). It re-computes the
-release digest from the manifest instead of trusting the `digest` field, so any
-manifest/skill/policy edit invalidates the old signature until re-signed. Missing
-signature, no trusted key, digest mismatch and signature failure all fail closed
-(`signature-missing` / `signature-untrusted` / `signature-invalid`).
+release digest from the manifest (including `publishedAt` when present and
+revocation metadata) instead of trusting the `digest` field, so any
+manifest/skill/policy edit invalidates the old signature until re-signed; legacy
+manifests without `publishedAt` still verify. Missing signature, no trusted key,
+digest mismatch and signature failure all fail closed
+(`signature-missing` / `signature-untrusted` / `signature-invalid`). When the
+source or its signature is unavailable, locally cached revocations from the last
+successful load are still used for stale-link scanning and a
+`team-source-unavailable` warning is reported.
 `publisher`/`approver` are optional provenance metadata, not an identity/RBAC
 approval gate.
 
@@ -141,7 +158,11 @@ When the project shadows a team skill, the export plan for the project copy says
 `shadows the team copy`.
 
 The team level is consumed where the project is. `nebis export --scope user`
-is the developer's personal view and does not pull team skills.
+is the developer's personal view and does not pull team skills, but when a team
+source is configured it still runs the same team admission preflight: a local
+user/project skill whose name collides with a team-revoked or team-denied skill
+is refused (`ERR_SKILL_ADMISSION`) instead of silently
+bypassing the team decision, and `nebis recall` does not surface it.
 
 ## Read-only, always
 
@@ -154,6 +175,18 @@ at nothing. `doctor` reports it (`team links that point at a skill the source no
 longer publishes`) and `nebis export --write` prunes it, because the link
 resolves inside the configured source root. The kernel still does not guess about
 links that point anywhere else — those are yours or another tool's.
+
+Revoked artifacts are tracked locally: managed host exports are recorded in the
+store's host manifest, snapshots are content-addressed as `sha256-<hex>` (legacy
+`sha256:<hex>` directories are still read), revoked snapshots get a local
+revocation marker/tombstone so a manifest rollback cannot reactivate them, and
+pack manifests embed the revocation snapshot, timestamps and a self-digest for
+offline reading. Host copies are only removed when recorded as managed and their
+digest still matches; unmanaged copies are reported as `host-copy-unmanaged` and
+never deleted. Offline/copied packs can only say “may be stale” because their
+embedded snapshot is from generation time; verify against the current team
+source when online. `gc` preserves snapshots still referenced by active links or
+managed exports and prunes unreferenced ones.
 
 ## A reference implementation
 

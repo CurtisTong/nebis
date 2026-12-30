@@ -146,7 +146,7 @@ function attachReplay(scope: string, cwd: string, proposal: SkillProposal, confi
   if (latest) {
     check(typeof latest.id === 'string' && REPLAY_RUN_ID.test(latest.id), '无法核对回放编号。')
     proposal.replay = { runId: latest.id } as SkillReplay
-    run = hydrateReplay(scope, proposal, { cwd })
+    run = hydrateReplay(scope, proposal, { cwd, config })
     check(run?.id === latest.id && !proposal.replay?.stale && proposal.replay?.candidateVerified, '回放与技能版本不匹配。')
   }
   return passesGate(proposal, config, run)
@@ -215,14 +215,19 @@ export function governSkill(
     assertProposalShape(proposal)
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))
     const gate = attachReplay(scope, cwd, proposal, config)
-    Object.assign(proposal, classify(proposal, config, { ...usage, ...skillDescriptionUsage(scope, cwd, config, { proposal }) }, { cwd }))
+    Object.assign(proposal, classify(proposal, config, { ...usage, ...skillDescriptionUsage(scope, cwd, config, { proposal }) }, { cwd, storeScope: scope }))
     const issued = write ? Number.parseInt((reviewToken as string).slice(0, 12), 16) : now
     check(issued <= now && now - issued <= 15 * 60 * 1000, '预览已过期，请重新核对。')
-    const binding = [scope, paths.root, projectDigest(cwd), proposal, gate, issued]
+    // `runAgeDays` is derived from the wall clock; including it in the preview
+    // token made a token minted at preview time stale a millisecond later.
+    const bindingProposal = proposal.replay
+      ? { ...proposal, replay: { ...proposal.replay, runAgeDays: undefined } }
+      : proposal
+    const binding = [scope, paths.root, projectDigest(cwd), bindingProposal, gate, issued]
     result.reviewToken = issued.toString(16).padStart(12, '0') + sha256(JSON.stringify(binding)).slice(12)
     if (write) {
       check(reviewToken === result.reviewToken, '预览已过期，请重新核对技能和证据。')
-      writeProposal(scope, { ...proposal, ts: date.toISOString() }, { cwd })
+      writeProposal(scope, { ...proposal, ts: date.toISOString() }, { cwd, observed: usage })
       result.written = true
       result.proposalId = proposal.id
     }

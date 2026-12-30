@@ -29,6 +29,7 @@ import { cmdExport } from './commands-export.js'
 import { cmdRecord, cmdHook, reportHookSkip } from './commands-hook.js'
 import { cmdGc, cmdInit } from './commands-maintenance.js'
 import { cmdBackup, cmdRestore } from './commands-backup.js'
+import { cmdLedger } from './commands-ledger.js'
 import { cmdReplay } from './commands-replay.js'
 import { cmdSchedule } from './commands-schedule.js'
 import { cmdSkills, cmdVersions, cmdPromote } from './commands-skills.js'
@@ -79,7 +80,7 @@ const COMMAND_GROUPS: Record<string, CommandGroup> = {
   ops: {
     status: 'active',
     description: 'Store initialization, adapter wiring, maintenance, audit, diagnostics and low-level hooks.',
-    commands: ['init', 'adapters', 'doctor', 'gc', 'backup', 'restore', 'audit', 'schedule', 'trace', 'explain', 'report', 'usage', 'hook', 'record', 'reflect-submit'],
+    commands: ['init', 'adapters', 'doctor', 'gc', 'backup', 'restore', 'ledger', 'audit', 'schedule', 'trace', 'explain', 'report', 'usage', 'hook', 'record', 'reflect-submit'],
   },
 }
 
@@ -94,6 +95,7 @@ Usage: nebis <command> [options]
   init                    create the store for a scope (default: project)
   ops backup [dir]        preview or create a store backup outside the store (--write)
   ops restore <dir>       preview or restore a store backup (--write, --exact)
+  ops ledger checkpoint create|sign|verify  external Ed25519 checkpoint for the ledger chain
   add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
@@ -158,6 +160,7 @@ Usage: nebis <command> [options]
   proposal accept --all   review eligible proposals, confirm once, apply and export (interactive; no --force)
   proposal reject <id>    reject with a reason
   proposal rollback <id>  roll back an applied proposal
+  proposal verify <id>    recompute the proposal/evidence digest against the ledger
   skills                  list skills across scopes
   skills audit|overlap|optimize  inspect skill costs, shared triggers and review priorities
   versions <skill>        list stored versions of a skill
@@ -185,7 +188,8 @@ Options:
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness, workbuddy)
   --host <id>             with mcp: default source host for capture (default mcp; workbuddy recommended for WorkBuddy)
   --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
-  --out <dir>             with export --pack: output directory (default <store>/exports/<host>)
+  --out <dir>             with export --pack: output directory (default <store>/exports/<host>);
+                          with ops ledger checkpoint create|sign: output file outside the store
   --source <id>           with record: native-hook, plugin or agent (default: agent);
                           with usage: plugin or agent, and only beside --session
   --all                   with export: every known skill target, not just detected ones
@@ -196,6 +200,13 @@ Options:
   --verify                with publish status: ask the team brain whether each page is still there
   --recover-tx            with doctor: preview or quarantine (--write) a stuck/corrupted transaction journal
   --repair-ledger         with doctor: preview or repair (--write) a torn ledger.jsonl final line
+  --abandon               with doctor --recover-tx: discard a VALID journal without recovery (may leave partial store state)
+  --strict                with doctor: exit non-zero when Store↔Ledger reconciliation reports drift
+  --in <path>             with ops ledger checkpoint sign: checkpoint JSON to sign
+  --checkpoint <path>     with ops ledger checkpoint verify: checkpoint JSON to verify
+  --private-key <pem>     with ops ledger checkpoint sign: Ed25519 private key (read only; never written to the store)
+  --public-key <pem>      with ops ledger checkpoint verify: trusted Ed25519 public key
+  --key-id <id>           with ops ledger checkpoint: key identifier
   --exact                 with ops restore: quarantine extra files not in the backup into .restore-quarantine/
   --skills                with doctor: include the per-skill trust report (JSON and text)
   --skill-admissions      with report: include the offline skill admission audit from ledger.jsonl
@@ -264,7 +275,7 @@ function assertNoRepeatedFlags(argv: string[]) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--exact', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--abandon', '--strict', '--exact', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name) && name !== '--changed' && name !== '--id') {
@@ -376,6 +387,13 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         verify: { type: 'boolean', default: false },
         'recover-tx': { type: 'boolean', default: false },
         'repair-ledger': { type: 'boolean', default: false },
+        abandon: { type: 'boolean', default: false },
+        strict: { type: 'boolean', default: false },
+        in: { type: 'string' },
+        checkpoint: { type: 'string' },
+        'private-key': { type: 'string' },
+        'public-key': { type: 'string' },
+        'key-id': { type: 'string' },
         exact: { type: 'boolean', default: false },
         skills: { type: 'boolean', default: false },
         'skill-admissions': { type: 'boolean', default: false },
@@ -447,6 +465,7 @@ async function dispatch(command: string, flags: CliFlags, args: string[], cwd: s
       die(`unknown ${command} subcommand: ${oneLine(sub)} (known: ${group.commands.join(', ')})`, 2)
     }
     if (command === 'remote' && sub === 'team') return (await import('./team-validate.js')).cmdRemoteTeam(flags, rest, cwd)
+    if (command === 'ops' && sub === 'ledger') return cmdLedger(flags, rest, cwd)
     if (command === 'ops' && (sub === 'backup' || sub === 'restore')) {
       const error = commandFlagError(sub, flags, rest)
       if (error) die(error, 2)

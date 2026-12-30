@@ -29,10 +29,12 @@ import { lifecycleOf } from './lifecycle.js'
 import { refusalOfProposal, adviceFor } from './refusal.js'
 import { DEFAULT_LOCALE, resolveLocale } from './locale.js'
 import { findSkillWrite, layout, listProposals, listSkills, readMemory, readQueueRows, readSkill, readUsage, skillVersions } from './store.js'
+import { admittedTeamSkills } from './skill-trust.js'
 import { nowIso, oneLine, readJsonl } from './util.js'
 import { PROPOSAL_ID } from './validate.js'
 import { observedSessions, proposalElsewhere } from './views.js'
 import { observedSessionSet } from './observed.js'
+import { evidenceStatusOf, resolveEvidence } from './evidence-chain.js'
 import { teamForConfig } from './team.js'
 import type { ResolvedConfig } from './scope.js'
 import type { UsageRecord } from './store-memory.js'
@@ -282,6 +284,10 @@ function traceProposal(
       sources,
     }
   })
+  // Same resolver/status as show/list: trace explains a retention gap with the
+  // same vocabulary instead of re-deriving "was this session seen".
+  const evidenceState = evidenceStatusOf(proposal, observed, { proposalScope: storeScope, cwd })
+  const evidenceResolutions = resolveEvidence(proposal, observed, { proposalScope: storeScope, cwd })
 
   const ledger = ledgerFor(storeScope, cwd, (entry) => entry?.id === id)
   if (ledger.unreadable) warnings.push(`${oneLine(ledger.file)} could not be read; the history below is incomplete`)
@@ -365,6 +371,27 @@ function traceProposal(
         'the kernel cannot vouch for it either way',
     )
   }
+  if (evidenceState.status === 'pruned-by-retention') {
+    gaps.push(
+      `the cited evidence was pruned by queue retention (QUEUE_RETENTION_DAYS ${retention.queue}d); ` +
+        'the proposal snapshot records what was observed, but the rows are gone',
+    )
+  }
+  const missingExact = evidenceResolutions
+    .filter((resolution) => resolution.observationId !== null && !resolution.resolved && resolution.reason === 'missing')
+    .map((resolution) => resolution.observationId)
+  if (missingExact.length > 0) {
+    gaps.push(
+      `cited observation ${missingExact.slice(0, 3).join(', ')} is not in the retained queue ` +
+        `(QUEUE_RETENTION_DAYS ${retention.queue}d)`,
+    )
+  }
+  if (evidenceResolutions.some((resolution) => resolution.ambiguous)) {
+    gaps.push('a cited observationId appears in more than one retained row; the kernel cannot choose one')
+  }
+  if (evidenceResolutions.some((resolution) => resolution.reason === 'project-mismatch')) {
+    gaps.push('a cited observation belongs to another project; evidence must describe this project')
+  }
   if (proposal.replay?.runId) {
     const runFile = path.join(layout(storeScope, { cwd }).replayRuns, `${proposal.replay.runId}.json`)
     if (!fs.existsSync(runFile)) {
@@ -440,7 +467,9 @@ function skillInScopes(name: string, _scope: string, cwd: string, config: TraceC
     try {
       if (current === 'team') {
         team ??= teamForConfig(config, { cwd }) as LoadedTeam
-        const entry = team.skills.find((row) => row.name === name)
+        // POLICY-002: trace resolves the live skill through the admitted view,
+        // so a denied team skill is not reported as the body an agent loads.
+        const entry = admittedTeamSkills(config as Record<string, unknown>, { cwd }).admitted.find((row) => row.name === name)
         if (entry) skill = { hash: entry.hash, file: entry.file }
       } else {
         skill = readSkill(current, name, { cwd }) as ReadSkillResult | null
@@ -468,7 +497,7 @@ function traceSkill(name: string, scope: string, cwd: string, { config }: { conf
   if (scopes.length === 0) {
     const known: string[] = [
       ...['project', 'user', 'builtin'].flatMap((current) => listSkills(current, { cwd }) as string[]),
-      ...(teamForConfig(config, { cwd }) as LoadedTeam).skills.map((row) => row.name),
+      ...admittedTeamSkills(config as Record<string, unknown>, { cwd }).admitted.map((row) => row.name),
     ]
     return {
       found: false,
@@ -557,7 +586,7 @@ function traceSkill(name: string, scope: string, cwd: string, { config }: { conf
   // exported as nothing, and `doctor` is the only other place that says so.
   // A team skill has no store to read: its text came from the team source.
   const body: { text: string } | null = fromTeam
-    ? { text: (teamForConfig(config, { cwd }) as LoadedTeam).skills.find((row) => row.name === name)?.text ?? '' }
+    ? { text: admittedTeamSkills(config as Record<string, unknown>, { cwd }).admitted.find((row) => row.name === name)?.text ?? '' }
     : readSkill(live.scope, name, { cwd }) as ReadSkillResult | null
   const frontmatter = /^---\r?\n([\s\S]*?)\r?\n---/.exec(body?.text ?? '')
   const description = /^description:\s*(.*)$/m.exec(frontmatter?.[1] ?? '')?.[1]?.trim() ?? null

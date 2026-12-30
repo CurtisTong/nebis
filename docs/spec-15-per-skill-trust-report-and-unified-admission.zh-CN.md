@@ -331,7 +331,8 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 
 #### 3.6.1 诊断时机与作用域
 
-- 仅当 `scope === 'project'` 且团队模式已配置（`team.configured`）时启用团队技能准入；`user` 作用域单独导出不消费团队，保持现状。
+- 团队模式已配置（`team.configured`）时，`scope === 'project'` 与 `scope === 'user'` 都运行团队准入预检（SPEC-25 POLICY-010 / SPEC-26 `REVOCATION-001`）：同名 local/user 技能命中团队 `deniedSkills` 或 `revoked` 时拒绝（`ERR_SKILL_ADMISSION`），不同名的 user 技能仍按个人视图导出。`export`/`export --pack` 为所有 scope 解析团队源后再调用 `preflightTeamHostExport`。
+- **SPEC-25 更新**：`recall`/`promptContext`/MCP `recall`/`nebis skills`/`trace` 与 `export`/`export --pack`/`doctor`/`remote team validate` 共用 `admittedTeamSkills` 诊断视图；继承父级技能与父级问题进入同一诊断，页面检查使用合并后的有效策略。准入使用加载时的策略与内容快照，ledger 的 `skill:admission` 追加 `contentDigests`（技能名 → 已准入 `SKILL.md` SHA-256）；写链接/zip 前再次校验摘要，内容变化以 `team-content-changed` 拒绝（`ok:false`、`ERR_SKILL_ADMISSION`）。
 - 在生成 `nebis-memory` / `nebis-index` 与写入宿主链接**之前**计算并判定 `diagnoseTeamSkills` 报告，避免“先写后拒”。
 - `export` 与 `export --write`（dry run）都运行诊断并输出相同结论；只有 `--write` 写 ledger。
 - `export --pack` 不在本 SPEC 范围；`export --uninstall` 始终允许移除链接，不受准入拒绝阻塞（仍可清理拒绝项的既有链接）。

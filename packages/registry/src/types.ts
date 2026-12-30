@@ -11,6 +11,17 @@ export interface SkillVersionHistoryEntry {
   rolledBackTo?: string | null
 }
 
+export interface SkillRevocationTombstone {
+  name: string
+  status?: 'revoked' | 'tombstone'
+  version?: string | null
+  sha256?: string | null
+  packageDigest?: string | null
+  reason?: string | null
+  since?: string | null
+  revokedAt?: string | null
+}
+
 export interface SkillGovernanceEntry {
   status?: SkillGovernanceStatus
   mandatory?: boolean
@@ -21,6 +32,7 @@ export interface SkillGovernanceEntry {
   history?: SkillVersionHistoryEntry[]
   reason?: string
   since?: string
+  revokedAt?: string
   owner?: string
   consumers?: SkillConsumerSummary
   [key: string]: unknown
@@ -222,6 +234,8 @@ export interface TeamManifest {
   generatedBy?: string | null
   sources?: string[]
   skills: Record<string, SkillGovernanceEntry>
+  revokedVersions?: SkillRevocationTombstone[]
+  tombstones?: SkillRevocationTombstone[]
   provenance?: Record<string, unknown>
   resolutions?: Record<string, ResolutionDecision>
   digest?: string | null
@@ -231,6 +245,7 @@ export interface ReleaseSnapshot {
   schema: number
   id: string | null | undefined
   version: string | null | undefined
+  publishedAt?: string | null
   metadataHash: string
   skills: Record<string, string>
 }
@@ -238,6 +253,8 @@ export interface ReleaseSnapshot {
 export interface VerifiedRelease extends ReleaseSnapshot {
   digest: string
   governance: Record<string, SkillGovernanceEntry>
+  publishedAt?: string | null
+  revokedVersions?: SkillRevocationTombstone[]
 }
 
 export interface ReleaseNotice {

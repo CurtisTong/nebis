@@ -127,9 +127,10 @@ test('Inherited (extends) parent skill revocation removes host symlink and surfa
   assert.ok(docJson.staleExports.revokedLinks.some((item) => item.skill === 'corp-rule'))
   assert.ok(docJson.staleExports.hostCacheWarning)
 
-  // Next export --write removes the revoked inherited symlink!
+  // Next export --write removes the revoked inherited symlink and refuses (REVOCATION-009).
   const exp2 = runCli(['--scope', 'project', 'export', '--write', '--json'], { cwd: project, env })
-  assert.equal(exp2.status, 0, exp2.stderr)
+  assert.equal(exp2.status, 3, `${exp2.stdout}\n${exp2.stderr}`)
+  assert.equal(JSON.parse(exp2.stdout).errorCode, 'ERR_SKILL_ADMISSION')
   assert.equal(fs.existsSync(linkPath), false, 'revoked inherited parent skill link must be removed')
 })
 
@@ -187,9 +188,9 @@ test('Pack export enforces mandatory team policy precedence, writes pack-manifes
   assert.equal(staleFindings.length, 1)
   assert.equal(staleFindings[0].skill, 'team-helper')
 
-  // Re-running export --pack --write removes stale team-helper.zip and updates manifest!
+  // Re-running export --pack --write removes stale team-helper.zip, updates manifest, and refuses (REVOCATION-009).
   const pack2 = runCli(['--scope', 'project', 'export', '--pack', 'workbuddy', '--write', '--json'], { cwd: project, env })
-  assert.equal(pack2.status, 0, pack2.stderr)
+  assert.equal(pack2.status, 3, `${pack2.stdout}\n${pack2.stderr}`)
   assert.equal(fs.existsSync(path.join(outDir, 'team-helper.zip')), false, 'revoked skill zip must be pruned')
   const pack2Json = JSON.parse(pack2.stdout)
   assert.ok(pack2Json.files.some((f) => f.name === 'team-helper.zip' && f.action === 'remove'))

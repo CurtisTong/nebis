@@ -101,7 +101,8 @@ check('a team source can withdraw and deprecate its own skills', () => {
     old: { status: 'revoked', reason: 'replaced by keep' },
     legacy: { status: 'deprecated', reason: 'use keep' },
   })
-  const pruned = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env }).stdout)
+  // REVOCATION-009: a revoked skill makes export refuse (exit 3) after pruning stale links.
+  const pruned = JSON.parse(run(['export', '--write', '--tool', 'agents', '--json'], { cwd: dir, env, expectExit: 3 }).stdout)
   const removal = pruned.plans.find((plan) => plan.skill === 'old')
   if (!removal || removal.action !== 'remove') throw new Error(`plan=${JSON.stringify(removal)}`)
   if (!/revoked this skill/.test(removal.note ?? '')) throw new Error(`note=${removal.note}`)

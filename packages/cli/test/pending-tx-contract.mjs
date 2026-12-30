@@ -158,6 +158,7 @@ test('P1 contract: every module that mutates durable product state either guards
     'proposal-apply.ts': 'internal accept/reject settlement called under proposal.js lock after recovery',
     'proposal.ts': 'proposal commands recover or guard the tx journal before mutating',
     'views.ts': 'rollback helper called from guarded audit and recovered proposal commands',
+    'tx-recovery.ts': 'shared recovery handlers invoked under the store lock after proposal commands recover the journal (or by doctor --recover-tx after inspecting the VALID journal)',
     'export.ts': 'skill generators called from guarded export/add/reflect paths',
     'commands-hook.ts': 'capture path is best-effort and must not stall the host on a store tx',
     'decisions.ts': 'diagnostic sidecar write is best-effort',

@@ -4,9 +4,28 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
-import { appendJsonl, exists, nowIso, readJson, readJsonl, sha256, writeJson, writeJsonl } from './util.js'
+import { appendJsonl, ensureDir, exists, nowIso, readJson, readJsonl, sha256, writeJson, writeJsonl } from './util.js'
 import { assertProposalId, ValidationError } from './validate.js'
-import { appendLedger, layout, writeMode, type StoreScopeOptions } from './store-lock.js'
+import { appendLedger, assertLedgerWritable, fsyncDir, layout, writeMode, type StoreScopeOptions } from './store-lock.js'
+import { LedgerWriteError, type FileModeOption } from './ledger.js'
+
+/** Append one durable JSONL row: file fsync plus directory fsync for the new entry. */
+function appendJsonlDurable(file: string, value: unknown, mode: FileModeOption = {}): void {
+  ensureDir(path.dirname(file))
+  const fd = fs.openSync(file, 'a', mode.mode ?? 0o666)
+  try {
+    fs.writeSync(fd, JSON.stringify(value) + '\n')
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  if (mode.mode !== undefined) fs.chmodSync(file, mode.mode)
+  fsyncDir(path.dirname(file))
+}
+
+function ledgerErrorCodeOf(err: unknown): 'ERR_LEDGER_TORN' | 'ERR_LEDGER_CORRUPT' | 'ERR_LEDGER_LOCK' | 'ERR_LEDGER_CHAIN' | 'ERR_LEDGER_IO' {
+  return err instanceof LedgerWriteError ? err.code : 'ERR_LEDGER_IO'
+}
 
 export interface MemoryLifecycleFields {
   validFrom?: string | null
@@ -41,6 +60,10 @@ export interface MemoryRecord extends MemoryLifecycleFields {
   retirementHash?: string
   retiredAt?: string | null
   retiredReason?: string
+  pendingRetireBy?: string
+  pendingRetirementHash?: string
+  pendingRetiredAt?: string
+  pendingRetiredReason?: string
   rolledBackAt?: string | null
   governedBy?: string
   promotedFrom?: string[]
@@ -260,10 +283,14 @@ export function appendProposalMemory(
   project: string | null,
   opts: MemoryStoreOptions = {},
 ): MemoryRecord {
+  const txId = typeof opts.txId === 'string' && opts.txId ? opts.txId : null
   return appendMemory(scope, {
-    claim: proposal.claim, evidence: proposal.evidence, status: 'merged', proposal: proposal.id,
+    claim: proposal.claim, evidence: proposal.evidence,
+    // A row written inside a prepared transaction stays pending until the
+    // journal commits; recall/export only consume `merged`.
+    status: txId ? 'pending' : 'merged', proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal), kind: proposal.kind ?? 'fact', project,
-    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
+    ...(txId ? { txId } : {}),
     ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
     ...inheritedLifecycle(proposal, {}),
   }, opts)
@@ -288,7 +315,7 @@ export function appendMemory(
     ...entry,
   }
   assertMemoryComplete(paths.memory)
-  appendJsonl(paths.memory, record, writeMode(scope))
+  appendJsonlDurable(paths.memory, record, writeMode(scope))
   return record
 }
 
@@ -440,12 +467,15 @@ export function amendMemory(
   opts: MemoryStoreOptions = {},
 ): AmendMemoryResult {
   const paths = layout(scope, opts)
+  // Refuse a torn/invalid/damaged ledger before rewriting memory.jsonl.
+  assertLedgerWritable(scope, opts)
   const entries = readMemory(scope, opts)
   const fence = memoryFence(proposal, entries)
   if (fence.error !== null) return { error: fence.error }
   const target = fence.target
 
   const now = nowIso()
+  const txId = typeof opts.txId === 'string' && opts.txId ? opts.txId : null
   // The same generator as `appendMemory`: an amend creates a new claim in the
   // same millisecond as everything else that command writes, and a plain
   // timestamp put them back in the collision the burst fix removed.
@@ -459,10 +489,10 @@ export function amendMemory(
     claim: proposal.claim,
     project: proposal.project ?? target.project ?? null,
     evidence: proposal.evidence ?? [],
-    status: 'merged',
+    status: txId ? 'pending' : 'merged',
     proposal: proposal.id,
     proposalHash: memoryProposalHash(proposal),
-    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
+    ...(txId ? { txId } : {}),
     ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
     supersedes: target.id,
     // A promoted claim's cross-project qualification lives in `promotedFrom`
@@ -473,23 +503,50 @@ export function amendMemory(
     // JDK-8 rule, reworded" must not silently make an expiring claim permanent.
     ...inheritedLifecycle(proposal, target),
   }
+  // Inside a transaction the old row stays active (`merged`) until commit:
+  // recall/export must not lose the claim in a prepared window. The pending
+  // replacement names it via `supersedes`; finalizeMemoryRowsForTx supersedes
+  // the old row when the journal commits.
   const next = entries.map((entry) =>
     entry && entry.id === target.id
-      ? { ...entry, status: 'superseded', supersededBy: newId, supersededAt: now }
+      ? (txId ? entry : { ...entry, status: 'superseded', supersededBy: newId, supersededAt: now })
       : entry,
   )
   next.push(replacement)
   assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next, writeMode(scope))
-  appendLedger(scope, {
-    ts: now,
-    scope,
-    event: 'memory:amend',
-    proposal: proposal.id,
-    superseded: target.id,
-    id: newId,
-    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.amend:${opts.opSeq ?? 1}` } : {}),
-  }, opts)
+  fsyncDir(path.dirname(paths.memory))
+  try {
+    appendLedger(scope, {
+      ts: now,
+      scope,
+      event: 'memory:amend',
+      proposal: proposal.id,
+      superseded: target.id,
+      id: newId,
+      ...(txId ? { txId, eventId: `${txId}:memory.amend:${opts.opSeq ?? 1}` } : {}),
+    }, opts)
+  } catch (err) {
+    if (txId) {
+      // Inside a transaction the prepared journal owns the recovery: the row
+      // stays pending/superseded, and retry recovery publishes it and appends
+      // the missing memory:amend event exactly once.
+      throw err
+    }
+    // A direct (non-transactional) amend has no journal to recover from; put
+    // memory.jsonl back so the store is not changed without an audit row.
+    try {
+      writeJsonl(paths.memory, entries, writeMode(scope))
+      fsyncDir(path.dirname(paths.memory))
+    } catch (compErr) {
+      throw new LedgerWriteError(
+        ledgerErrorCodeOf(err),
+        `${errMsg(err)}; restoring memory.jsonl also failed (${errMsg(compErr)})`,
+        { cause: err },
+      )
+    }
+    throw err
+  }
   return { amended: true, id: newId, superseded: target.id }
 }
 
@@ -499,37 +556,68 @@ export function retireMemory(
   opts: MemoryStoreOptions = {},
 ): RetireMemoryResult {
   const paths = layout(scope, opts)
+  assertLedgerWritable(scope, opts)
   const entries = readMemory(scope, opts)
   const fence = memoryFence(proposal, entries)
   if (fence.error !== null) return { error: fence.error }
   const target = fence.target
   const now = nowIso()
+  const txId = typeof opts.txId === 'string' && opts.txId ? opts.txId : null
   const reason = typeof opts.reason === 'string' && opts.reason.trim() ? opts.reason.trim() : null
-  const next = entries.map((entry) =>
-    entry && entry.id === target.id
-      ? {
-          ...entry,
-          status: 'retired',
-          retiredBy: proposal.id,
-          retirementHash: memoryProposalHash(proposal),
-          retiredAt: now,
-          ...(reason ? { retiredReason: reason } : {}),
-          ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId } : {}),
-          ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
-        }
-      : entry,
-  )
+  const next = entries.map((entry) => {
+    if (!entry || entry.id !== target.id) return entry
+    const withTx = {
+      ...entry,
+      ...(txId ? { txId } : {}),
+      ...(Number.isInteger(opts.opSeq) ? { opSeq: opts.opSeq } : {}),
+    }
+    if (txId) {
+      // Keep the old claim active until commit; finalizeMemoryRowsForTx
+      // publishes the retirement when the journal commits.
+      return {
+        ...withTx,
+        pendingRetireBy: proposal.id,
+        pendingRetirementHash: memoryProposalHash(proposal),
+        pendingRetiredAt: now,
+        ...(reason ? { pendingRetiredReason: reason } : {}),
+      }
+    }
+    return {
+      ...withTx,
+      status: 'retired',
+      retiredBy: proposal.id,
+      retirementHash: memoryProposalHash(proposal),
+      retiredAt: now,
+      ...(reason ? { retiredReason: reason } : {}),
+    }
+  })
   assertMemoryComplete(paths.memory)
   writeJsonl(paths.memory, next, writeMode(scope))
-  appendLedger(scope, {
-    ts: now,
-    scope,
-    event: 'memory:retire',
-    proposal: proposal.id,
-    id: target.id,
-    ...(reason ? { reason } : {}),
-    ...(typeof opts.txId === 'string' && opts.txId ? { txId: opts.txId, eventId: `${opts.txId}:memory.retire:${opts.opSeq ?? 1}` } : {}),
-  }, opts)
+  fsyncDir(path.dirname(paths.memory))
+  try {
+    appendLedger(scope, {
+      ts: now,
+      scope,
+      event: 'memory:retire',
+      proposal: proposal.id,
+      id: target.id,
+      ...(reason ? { reason } : {}),
+      ...(txId ? { txId, eventId: `${txId}:memory.retire:${opts.opSeq ?? 1}` } : {}),
+    }, opts)
+  } catch (err) {
+    if (txId) throw err
+    try {
+      writeJsonl(paths.memory, entries, writeMode(scope))
+      fsyncDir(path.dirname(paths.memory))
+    } catch (compErr) {
+      throw new LedgerWriteError(
+        ledgerErrorCodeOf(err),
+        `${errMsg(err)}; restoring memory.jsonl also failed (${errMsg(compErr)})`,
+        { cause: err },
+      )
+    }
+    throw err
+  }
   return { retired: true, id: target.id }
 }
 
@@ -642,6 +730,9 @@ export function rollbackMemoryProposal(
   const paths = layout(scope, opts)
   const file = path.join(paths.merged, `${id}.json`)
   if (readJson<{ id?: string } | null>(file)?.id !== id) throw new ValidationError('cannot verify merged proposal')
+  // A torn/invalid/damaged ledger fails before the rollback mutates memory or
+  // the merged proposal copy.
+  assertLedgerWritable(scope, opts)
   assertMemoryComplete(paths.memory)
   const entries = readJsonl<MemoryRecord>(paths.memory)
   const matches = memoryWrites(entries, id)
@@ -679,10 +770,30 @@ export function rollbackMemoryProposal(
       : { status: 'rolled_back', rolledBackAt: now })
     if (retiring) delete target.retirementHash
     if (previous) Object.assign(previous, { status: 'merged', supersededBy: null, supersededAt: null })
-    writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } }, writeMode(scope))
+    writeJson(file, { ...merged, memoryRollback: { before: current, after: digest() } }, { ...writeMode(scope), fsync: true })
+    fsyncDir(paths.merged)
     writeJsonl(paths.memory, entries, writeMode(scope))
+    fsyncDir(path.dirname(paths.memory))
     settled = digest()
   }
-  appendLedger(scope, { ts: nowIso(), scope, event: 'memory:rollback', proposal: id, count, memoryRollbackHash: settled }, opts)
+  // A ledger failure leaves memory rolled back and the merged proposal carrying
+  // `memoryRollback`; the caller keeps the prepared journal so recovery can
+  // append the missing memory:rollback event and a retry can finish the move.
+  const txId = typeof opts.txId === 'string' && opts.txId ? opts.txId : null
+  const eventId = typeof opts.eventId === 'string' && opts.eventId
+    ? opts.eventId
+    : txId
+      ? `${txId}:memory.rollback`
+      : null
+  appendLedger(scope, {
+    ts: nowIso(),
+    scope,
+    event: 'memory:rollback',
+    proposal: id,
+    count,
+    memoryRollbackHash: settled,
+    ...(txId ? { txId } : {}),
+    ...(eventId ? { eventId } : {}),
+  }, opts)
   return count
 }

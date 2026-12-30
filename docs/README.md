@@ -29,6 +29,16 @@
 - [SPEC-15：逐技能信任报告与统一准入诊断](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md)：RFC-0003 阶段 1 实现记录，统一 `doctor --skills` / `export` / `remote team validate` 的技能信任诊断与 fail-closed 准入。
 - [SPEC-16：企业内化治理控制面（策略扩展、离线审计导出与宿主导出预检）](./spec-16-enterprise-governance-control-plane.zh-CN.md)：RFC-0003 阶段 2 实现与契约记录（采用门槛仍待试点/反馈清单验证）：技能/签名者白黑名单、审批豁免、`report --skill-admissions` 离线审计、CI 模板与宿主导出预检。
 - [SPEC-17：技能整包完整性、统一准入结果与防篡改审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md)：整包 `packageDigest`、`requirePackageDigest`、统一 `admissionResult`、ledger 哈希链与锚点、证据可信等级、跨宿主一致性 E2E 与三个工作流说明。
+- [SPEC-PLAN-2026-12-29：审计修复拆分与逐 Spec 评审计划](./spec-plan-2026-12-29-audit-remediation.zh-CN.md)：将 2026-12-29 审计发现拆为 SPEC-21…SPEC-28，规定独立新会话实现、两轴 code review、依赖顺序与进度账本；每个 Spec 评审通过后再开启下一个。
+- [SPEC-21：Ledger 事务一致性、写入失败恢复与外部 Checkpoint](./spec-21-ledger-transaction-recovery.zh-CN.md)
+- [SPEC-22：Replay 运行完整性、输入摘要绑定与选择历史](./spec-22-replay-run-integrity-and-input-binding.zh-CN.md)
+- [SPEC-23：Evaluator Contract、断言回执与 Replay 统计模型](./spec-23-evaluator-contract-and-replay-statistics.zh-CN.md)
+- [SPEC-24：Evidence Chain、Proposal 审计与 show/list 一致性](./spec-24-evidence-chain-and-proposal-audit.zh-CN.md)
+- [SPEC-25：统一 Effective Policy、继承与已准入技能视图](./spec-25-unified-effective-policy-and-admitted-view.zh-CN.md)
+- [SPEC-26：Skill 撤销状态机、版本化 Tombstone 与失效传播](./spec-26-revocation-state-machine-and-propagation.zh-CN.md)
+- [SPEC-27：Release Consistency Gate 与 v0.6.9 发布防复发](./spec-27-release-consistency-gate.zh-CN.md)
+- [SPEC-28：预览、文档与产品语义收口](./spec-28-preview-docs-and-product-semantics.zh-CN.md)
+- [审计修复进度账本](./audit-remediation-progress.zh-CN.md)：SPEC-21…SPEC-28 的实现/评审会话、验收结果、产品决策与门禁记录。
 - [阶段 2 后续规划：采用门槛验证与阶段 3 决策（2026-12-26）](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md)：后续轨道 A–D、试点证据要求、状态跟踪与门槛达成后的阶段 3 决策流程。
 - [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md)：确认可用性/有用性/可信性方案调整，P0 修复、P1 增强与 P2 暂缓任务、验收标准及状态跟踪（P0 全部完成，P1-01~P1-08 已完成，P1-09 文档与守卫已完成但真实用户试用反馈待补；含 P1-03 离线基准前后指标与门禁、P1-04 三宿主真实迁移/复用证据、P1-05 L1–L3 验证契约、P1-06 多团队治理演练、P1-07 知识维护与 P1-08 反馈映射）。
 - [社区调研备忘：Agent Skills 安全生态演进与 nebis 后续任务（2026-12-26）](./research-2026-12-26-agent-skills-security-community.zh-CN.md)：社区信号、整包完整性缺口与后续候选优先级（P0 整包摘要、P1 扫描/执行证据接入、P2 C4/AEOP）。

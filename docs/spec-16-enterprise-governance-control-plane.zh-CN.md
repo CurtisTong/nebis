@@ -268,7 +268,8 @@ preflightTeamHostExport({
 })
 ```
 
-- 仅当 `scope === 'project'` 且团队模式已配置（`team.configured`）时 `applicable: true`；`user` 作用域或未配置团队时 `applicable: false`，原行为不变（`skillTrust: null` / 无新增检查）。
+- 团队模式已配置（`team.configured`）时 `applicable: true`，`project` 与 `user` scope 都适用；未配置团队时 `applicable: false`，原行为不变（`skillTrust: null` / 无新增检查）。**SPEC-25 POLICY-010 / SPEC-26 `REVOCATION-001`**：user scope 已纳入团队准入——`export --scope user`、默认 user-scope `export --pack` 与 user-scope 自动导出运行同一预检，同名 local/user 技能命中团队 `deniedSkills`/`revoked` 时拒绝（`ERR_SKILL_ADMISSION`）；不同名的 user 技能仍按个人视图导出，运行中 Agent/宿主副本与撤销数据模型由 SPEC-26 承接。
+- **SPEC-25 更新**：`recall`/`promptContext`/MCP `recall`/`nebis skills`/`trace` 只消费 `admittedTeamSkills` 的 admitted 集合（denied/static-blocked/mandatory-denied/revoked 不列出/不注入，active 豁免仍生效）；继承父级技能与 `node.problems` 进入 doctor/validate/export 同一诊断，`validatePage` 使用合并后的有效策略；`skill:admission` ledger 追加 `contentDigests`，内容在准入后变化以 `team-content-changed` 拒绝；`audit --rollback` 的 `hostExport`/`memorySkillRefreshed` 结构化报告拒绝。
 - 内部必须调用 `diagnoseTeamSkills(...)` 与 `reportBlocking(report)`；复用 `loadConfig` 的 `__teamState` 契约或调用方传入的同一团队快照，保证 `policyHash` 与 `doctor` / `validate` / `export` 一致。
 - 不允许任何调用方绕过预检自行调用 `applyExport` / `generateMemorySkill` / `planExport` 写入宿主可见内容，或自行实现第二套 `ok` 判断。
 - `preflight` 是纯判定 + 构造审计记录；写文件/写锁仍由各命令在确认结论后执行，避免引入常驻服务或跨命令副作用。
@@ -534,7 +535,7 @@ nebis ops report --skill-admissions [--json]
 3. **诊断 JSON 向后兼容**：`TRUST_SCHEMA` 仍为 `1`；`skillTrust` 仅追加 `exemptions` 字段与新原因码，既有字段名、枚举和含义不变；`runtimeConformance` 仍固定 `"unobserved"`。旧消费者忽略 `exemptions` 即可。
 4. **`report` 兼容**：不带 `--skill-admissions` 时 JSON/文本/HTML 不变；带开关时只追加 `skillAdmissions`（`--write` 仍追加 `written`）。`report --json` 旧键不重命名、不删除。
 5. **`remote team validate` 兼容**：默认仍只用既有 `errors` / `warnings` / `skillTrust`；新增原因码只有命中新策略时才出现；旧清单和旧团队仓库仍按 SPEC-15 通过/失败。
-6. **`export --pack` 兼容**：仅在 `scope === "project"` 且团队配置时执行团队准入门禁；user scope 默认 pack 行为不变；新增 `skillTrust` 为可空追加字段，既有字段不变。非法/不适用团队模式的用户不应被新字段破坏脚本（`null`）。
+6. **`export --pack` 兼容**：团队配置时 `project` 与 `user` scope 都执行团队准入门禁（SPEC-25 POLICY-010 / SPEC-26 `REVOCATION-001`）；未配置团队时 user scope 默认 pack 行为不变（`skillTrust: null`）。新增 `skillTrust` 为可空追加字段，既有字段不变；非法/不适用团队模式的用户不应被新字段破坏脚本（`null`）。
 7. **Ledger 兼容**：继续复用 `ledger.jsonl` 与 `appendLedger`，不迁移旧文件、不改写历史；旧 `skill:admission` 事件可被新报告读取；旧版本读取新事件时忽略 `source` 新值与 `exemptions` 字段即可。`report --skill-admissions` 不修改 ledger、不写新事件。
 8. **无新状态迁移 / 无后台迁移**：不新增独立账本、数据库或后台进程；策略字段出现后自动按 manifest 解析。**旧版本回滚注意**：旧版本 `normalizePolicy` 对未知 `policy.skills` 字段 fail-closed，因此新清单一旦写入新字段，旧版本会把清单判为无效。这是既有的 fail-closed 迁移约束：升级团队 CLI/CI 后再在团队仓库引入新字段；发布说明必须写明“包含 SPEC-16 策略字段的清单需要支持该版本的 CLI/CI”，回滚前先从清单移除新字段（受 Git 评审与签名约束）。
 9. **豁免过期**：基于 UTC 日期；跨时区机器按 UTC 日判断一致；不引入网络时间/NTP 依赖。

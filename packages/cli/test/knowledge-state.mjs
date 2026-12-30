@@ -179,6 +179,21 @@ test('SPEC-19: CLI status/recall/knowledge/ui share the same projection and do n
     path.join(store, 'proposals', 'pending', 'p-20261227-001.json'),
     JSON.stringify({ id: 'p-20261227-001', scope: 'memory', action: 'add', target: 'memory.jsonl', claim: 'stateproj pending rule', evidence: [{ session: 's', step: 1, signal: 'S1' }] }),
   )
+  // SPEC-24: an observed evidence entry is L1 only while its observation is
+  // still retained; give the pending proposal a real queue row to resolve.
+  fs.mkdirSync(path.join(store, 'queue'), { recursive: true })
+  fs.writeFileSync(
+    path.join(store, 'queue', '2026-12-20.jsonl'),
+    JSON.stringify({
+      id: 'obs-20261220-aaaaaaaaaaaa',
+      ts,
+      session: 's',
+      source: 'plugin',
+      project: path.basename(project),
+      cwd: project,
+      signals: [{ type: 'S1', name: 'build', count: 1 }],
+    }) + '\n',
+  )
 
   const status = json(['status'])
   const projectRow = status.scopes.find((row) => row.scope === 'project')

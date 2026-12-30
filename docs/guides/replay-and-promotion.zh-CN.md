@@ -35,7 +35,7 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 | 等级 | 名称 | 证明什么 | 证据（可追溯字段） | 不证明什么 |
 | --- | --- | --- | --- | --- |
 | **L1** | 结构（structural） | 验证材料存在：非空且不同的 `beforeAfter` 例子，或已引用的 `evidence[]` | `verificationStatus.evidence.kind = "before-after"`（含 `distinct`）或 `"observed-evidence"`（含 `count`） | 没有执行过检查；不代表行为正确或带来效果 |
-| **L2** | 行为（behavioral） | 在**指定任务卡/脚本**上，候选通过了内核记录的回放 | `evidence.kind = "replay"`，含 `runId`、`taskId`、`verdict`、`candidateHash`、`taskHash` | 不代表通用效果、真实任务收益，也不保证检查器不会空转 |
+| **L2** | 行为（behavioral） | 在**指定任务卡/脚本**上，候选通过了内核记录的回放；Evaluator Contract 提供断言与回执 | `evidence.kind = "replay"`，含 `runId`、`taskId`、`verdict`、`candidateHash`、`taskHash` | 不代表通用效果、真实任务收益；契约证明“有断言、有回执、输入绑定”，不证明断言选得对，也无法发现声明了断言且回执一致的空转 checker |
 | **L3** | 效果（effect） | 在记录的基线/对照评估与任务集上，测到了结果变化 | `evidence.kind = "effect-benchmark"`：外部 driver、`causalValidity: "external-driver"`、`heldOut: true`、任务/运行次数、off/on 结果 | 不代表内容普遍正确、安全或适用于未记录的任务 |
 
 **边界口径**（`boundary` 字段会随验证对象输出）：
@@ -48,16 +48,19 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 
 - 技能提案声明 `verification: "before-after"`，且 `beforeAfter.before` / `beforeAfter.after` 非空（闸门还要求两段不同）时，`verificationStatusOf` 返回 `status: "unverified-before-after"`、`level: "structural"`、`verificationLevel: "L1"`、`verified: false`。
 - 记忆提案带非空 `evidence[]` 时，返回 `status: "unverified-evidence-only"`、`verificationLevel: "L1"`、`verified: false`；**空 `evidence[]` 不再标为 L1**，而是 `unverified` / `evidence.kind: "none"`。
+- 上述 L1 只在引用的观测仍能在保留队列中解析（`evidenceStatus: "complete"`）时成立。`proposal show` / `list` / `knowledge` 会按当前队列重算 `evidenceStatus`（`complete` / `incomplete` / `pruned-by-retention` / `missing` / `unverifiable`）；一旦观测被删除或被保留期清理，验证等级降为 `unverified`，标签为 `unverified (evidence unavailable)`，不再声称 “observed evidence only”。`propose` 固化的 `evidenceSnapshot` / `evidenceDigest` 保留当时观测的来源、项目、队列日与行摘要，`gc` 对 pending 引用所在队列日做 pin，对 merged 清理前写入 `gc:queue-pruned`。
 - `proposal show` 文本仍显示 `verification status: unverified (before-after only; no check script)`；JSON 里 `knowledgeState.verification.level` 为 `L1`。
 - L1 的 `verified` 永远是 `false`：`beforeAfter` 只是提案方写的两段材料，没有被执行过。
 
 ### L2 行为验证
 
 - 技能提案引用 `replay.runId`，并且该运行满足：`verdict === "improved"`、`candidateHash === sha256(patch.after)`、任务卡未变、contract 哈希未变、闸门通过等条件时，`verificationStatusOf` 返回 `status: "verified-replay"`、`level: "behavioral"`、`verificationLevel: "L2"`、`verified: true`。
+- L2 还要求 **Evaluator Contract**：`contract.assertions` 非空、evaluator 产出有效回执（`nebis-evaluator-receipt/v1`），且 `evaluatorDigest`/`inputDigest` 与记录一致；同时通过统计闸门（见下文）。
 - 证据指针：`evidence: { kind: "replay", runId, taskId, verdict, candidateHash, taskHash }`。
 - `proposal show` 文本显示 `verification L2 (verified)`；`knowledgeState.verification.level` 为 `L2`。
 - 任何 replay 失败/过期/被选中/任务卡变更，都会让 `verified` 回到 `false`，等级降为 `unverified`（不会保留 L2）。
-- `replay run` / `replay show` / `replay list --json` 的 `verification` overlay 同样只对 `verdict === "improved"`（且非 `baselineUnscored`）标 `L2`；`tie` / `regressed` 标 `unverified`，`evidence` 仍指向该 run 与 verdict。
+- `proposal show` / `list` 会重新读取完整 replay run 并重算 `stale` / `taskChanged` / `contractChanged` / `candidateVerified` / `verdict`，与 `accept` 使用同一判定；merged 的 `liveState` / `liveHash` 与 `afterHash` 不一致时显示 `superseded` / `verified: false`。run 文件缺失时不会静默退回 before-after，而是 `replay-run-missing`，需要人工 `--force` 并记录 `forced` / `overrode`。`proposal verify <id>` 与 `audit` 会按账本重算 `proposalDigest`，发现决策后的提案文件改写。
+- `replay run` / `replay show` / `replay list --json` 的 `verification` overlay 同样只对 `verdict === "improved"`、Evaluator Contract 有效、统计显著且非 `baselineUnscored` 的 run 标 `L2`；`tie` / `regressed` / 契约缺失 / 统计不显著标 `unverified`，`evidence` 仍指向该 run 与 verdict。
 
 ### L3 效果验证
 
@@ -99,17 +102,62 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 | `baseline.cmd` | **基线/对照组**命令 |
 | `candidate.cmd` / `candidate.artifact` | **候选/处理组**命令；`artifact` 指定被测正文（闸门要求绑定 `sha256(patch.after)`） |
 | `input: "artifact-stdin"` | 把基线/候选正文分别从 stdin 送入同一命令，区分“真通过”和“缺文件” |
-| `contract` | `fixturePaths` / `evaluatorPath` / `evaluatorVersion`，锁定 fixture 与 evaluator 哈希 |
+| `contract` | `fixturePaths` / `evaluatorPath` / `evaluatorVersion` 锁定输入；`assertions` / `minAssertions` / `rejectEmptyAssertions` / `receipt` 构成 Evaluator Contract（L2 必需） |
+| `min_pass_delta` | 可选，预注册最小通过率差（仅 exit / semantic binary）；默认走单侧 Fisher 精确检验 |
 | `executor` / `timeout_ms` / `env` / `env_allow` | 隔离执行器、超时与受限环境 |
 
 ### 运行与记录
 
 `nebis replay run <task> --allow-unsafe-local --json`（本地显式；团队/CI 建议 Docker 隔离）会：
 
-- 以**交替顺序**运行 baseline 与 candidate 各 N 次（记录在 `runOrder`），让机器漂移同时落在两侧；
-- 记录逐次结果（`baseline.results[]` / `candidate.results[]`）、均值/σ、`delta`、`se`、`ci`、`verdict`、`passes`（exit 卡）；
+- 以**平衡随机顺序**运行 baseline 与 candidate 各 N 次：每对样本按记录的 `orderSeed` 随机选 B→C 或 C→B，`runOrder` 记录真实顺序，避免固定顺序/冷启动偏向一侧；
+- 每个样本前后计算工作区摘要（`workdirDigest`），记录 `stateChanged`/`stateContaminated`；本地可设 `REPLAY_SAMPLE_ISOLATION: true` 为每个样本复制独立工作区，Docker 优先 `snapshot`/`ro`；
+- 收集并校验 evaluator 回执：默认要求 `NEBIS_EVALUATOR_RECEIPT` 文件或 stdout 最后一行 JSON（schema `nebis-evaluator-receipt/v1`，含 `evaluatorDigest`/`inputDigest`/`total`/`failed`/`assertions`）；内核通过 `NEBIS_EVALUATOR_DIGEST` / `NEBIS_EVALUATOR_INPUT_DIGEST` 告知预期摘要；
+- 记录逐次结果（`baseline.results[]` / `candidate.results[]`，含 `receipt`）、均值/σ、`delta`、`se`、`ci`、`verdict`、`passes`（exit 卡）、`evaluator`（断言/回执/失败原因）、`test`（Fisher 或 Welch t 的 p 值/显著性）、`robust`（median/MAD/trimmed mean）与 `outliers`；
 - 记录 `taskHash`、`candidateHash`、`contract` 哈希、`environment`、`executor`、`evidence`（隔离等级）、`warnings`；
-- **落盘记录不包含** `verification` 字段；verification overlay 只在 `replay run` / `replay show` / `replay list` 输出时派生。仅 `verdict: "improved"` 且基线已测量（非 `baselineUnscored`）的 run 为 `L2`，`tie` / `regressed` / 基线未测量为 `unverified`。
+- 记录全量绑定字段：`runDigest`（整条 run 的 SHA-256，写入 `replay:run` ledger 行并在闸门交叉核对）、`taskDigest`、`candidateDigest`、`baselineDigest`、`inputDigestBefore`/`inputDigestAfter`（执行前后的 evaluator/fixture/artifact/task/cwd/env 值摘要；不一致记 `replay-input-changed-during-run`）；`taskHash`/`candidateHash`/`environmentHash` 等 12 位旧字段保留兼容；
+- `replay:run` ledger 行同时记录 `runDigest`/`verdict`/`taskHash`/`candidateHash`/`targetHash`/`policyHash`/`definitionHash`；选择历史同时读取 run 文件与 ledger，删除旧 run 文件不会把 `attempt` 重置为 1；旧 run（无 `runDigest`）按 legacy 处理，不再静默作为 L2；
+- 卡片缺失/不可读、run 归属其他项目、策略哈希漂移、run 超过 `REPLAY_MAX_RUN_AGE_DAYS` 或输入摘要变化，都会在 `propose`/`accept` 的闸门路径被标记/拒绝；`proposal show`/`proposal list` 与 `replay show`/`replay list` 已使用同一投影（`runDigest`/ledger/integrity/legacy/verdictInconsistent/runMissing；legacy 与不一致 verdict 不显示为 L2）；
+- **落盘记录不包含** `verification` 字段；verification overlay 只在 `replay run` / `replay show` / `replay list` 输出时派生。仅 `verdict: "improved"`、Evaluator Contract/回执有效、统计显著且基线已测量（非 `baselineUnscored`）的 run 为 `L2`，其余为 `unverified`。
+
+### Evaluator Contract、回执与统计（SPEC-23）
+
+**契约字段**（`task.contract`）：
+
+```json
+{
+  "evaluatorPath": "check.mjs",
+  "assertions": [
+    { "id": "candidate-behavior", "description": "candidate satisfies the declared behavior", "required": true }
+  ],
+  "minAssertions": 1,
+  "rejectEmptyAssertions": true,
+  "receipt": { "format": "nebis-evaluator-receipt/v1", "required": true },
+  "evaluatorDigest": "<optional 64-hex pin>",
+  "inputDigest": "<optional 64-hex pin for the baseline evaluator input>"
+}
+```
+
+**回执协议**：evaluator 写 `$NEBIS_EVALUATOR_RECEIPT` 文件（推荐，尤其 number / semantic / artifact-stdin）或在 exit 卡 stdout 最后一行打印 JSON：
+
+```json
+{"schema":"nebis-evaluator-receipt/v1","evaluatorDigest":"…","inputDigest":"…","total":3,"failed":1,"assertions":[{"id":"candidate-behavior","passed":true},{"id":"second","passed":true},{"id":"third","passed":false}]}
+```
+
+> 本地运行时 `NEBIS_EVALUATOR_RECEIPT` 是宿主临时文件路径；Docker 运行时它是工作区内的相对文件名（运行后由内核读取并删除，不进入 `workdirDigest`）。`ro` 挂载的容器无法写回执文件，exit 卡可把回执放在 stdout 最后一行；number/semantic 容器卡请使用 `snapshot`/`rw` 挂载的文件回执，避免 stdout 最后一行同时承载数字与回执。
+
+- `total === 0` 且 `rejectEmptyAssertions` → `replay-empty-assertions`；`total < minAssertions` → `replay-min-assertions`；
+- required 断言缺失，或样本声称成功但 required 断言失败 → `replay-required-assertion-failed`；
+- 回执 `evaluatorDigest` 不匹配，或声明了 `evaluatorPath` 却没有回执 → `replay-evaluator-unbound`；`inputDigest` 不匹配 → `replay-input-changed`；无回执/无法解析/`assertions` 与 `total`/`failed` 不一致 → `replay-evaluator-invalid`；
+- 卡片没有 `assertions`/回执 → `replay-evaluator-contract-missing`。旧卡仍可 `replay run`/`show`，但默认不是 L2；只有运行前显式配置 `REPLAY_ALLOW_LEGACY_EVALUATOR: true`（run 记录 `evaluator.legacyAllowed`，之后修改配置不放宽已记录的判定）才按旧规则显示为 L2；`proposal accept --force` 可在合并时记录 `overrode` 放行，但 run 文件与 `replay show` 仍按记录显示 `unverified`（不伪造 L2）；
+- 回执现在必须绑定 evaluator/输入摘要（`evaluatorDigest`/`inputDigest`）；**边界**：内核通过环境变量把期望摘要交给命令，无法确认命令真的执行了 `evaluatorPath`——声明了断言并持续回显一致摘要/回执的空转 checker 仍可能通过。契约证明有断言、有回执、输入绑定，不证明断言本身选得对，也无法发现这类 checker（README 的边界保留）。
+
+**统计判定**（`test` 字段记录）：
+
+- exit / binary semantic：单侧 **Fisher 精确检验**（默认 `REPLAY_ALPHA=0.05`）。`0/3 -> 3/3` 的 p 恰为 0.05，可通过；`1/3 -> 3/3` 的 p=0.2，默认拒绝；卡片 `min_pass_delta` 或配置 `REPLAY_MIN_PASS_DELTA` 可预注册最小通过率差放行（如 `0.5`）。零效应同分布 p=0.8/n=3 下，旧“全过”规则约 25% 误报，新闸门约 0.4%；
+- number / ratio semantic：**Welch t**（Welch–Satterthwaite 自由度）替代固定 2×SE；记录 median/MAD/trimmed mean、离群点（`outlier(...)` 警告）与 p 值/CI。n<5 仍记 `few-samples` 警告；确定性 `se=0` 的卡必须声明 `min_effect` 才算 improved，否则为 `tie`；
+- 语义一致性：`verificationStatusOf` / `replayVerificationOf` / `passesGate` 使用同一 `test.significant` 判定（按 run 记录的 `alpha`/`minPassDelta` 从样本重算，之后修改 `REPLAY_ALPHA`/`REPLAY_MIN_PASS_DELTA` 不会把已拒绝的 run 变成 L2；`REPLAY_ALPHA` 只允许 `> 0` 且 `≤ 0.05`）；`replay-not-significant(p=…, alpha=…)` 与 `below-min-effect(delta=…, min=…)` 是统计拒绝的 gate 原因；
+- 顺序/状态：`replay-state-contaminated` 拒绝共享工作区被样本改写的统计卡；`runOrder`/`orderSeed`/`workdirDigest` 可在 run 记录中复现与审计。
 
 `replay run --json` / `replay show --json` / `replay list --json` 的 `verification` 叠加字段：
 
@@ -259,7 +307,7 @@ Registry 侧用 `nebis-registry plan --json` / `nebis-registry publish --json` �
 ## 证据边界与常见误读
 
 - **L1 不是行为或效果证明**：`beforeAfter` 两段文字只证明材料存在；它没有执行过，也不代表检测脚本测对了行为。
-- **L2 不是效果证明**：回放只覆盖指定任务卡与脚本；它无法发现空洞的检查脚本、语义级信息泄漏，也不保证真实任务收益。
+- **L2 不是效果证明**：回放只覆盖指定任务卡与脚本；Evaluator Contract 证明有断言、有回执、输入绑定，但不证明断言选得对，也无法发现语义级信息泄漏或保证真实任务收益。
 - **L3 不是普遍正确**：它只对记录的任务集、driver 与基线/对照成立；mock/模拟器结果永远不是 L3。
 - **T2 ≠ L2，T3 ≠ L3**：T2/T3 是闸门档位；T2 对应 L1，T3 对应 L2。L3 没有闸门档位。
 - **`Verified` ≠ 内容正确**：L2 `verified: true` 只表示回放闸门通过；`Active` 只表示当前生效；Recall 命中只表示检索返回，均不代表应自动采用。

@@ -14,7 +14,7 @@ import { localPathIn } from './publish-gates.js'
 import { hasRuleBypassText, secondControlLayer } from './risk.js'
 import { findSecrets } from './secrets.js'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.js'
-import { loadTeamNode, readManifest, readTeamSkills, teamPolicyHash } from './team.js'
+import { findRevocation, loadTeamNode, manifestRevocations, readManifest, readTeamSkills, revocationTimeOf, revocationUpdatedAt, teamForConfig, teamPolicyHash } from './team.js'
 import { verifyTeamNodeSignature } from './team-signature.js'
 import { conflictMarker, oneLine, sha256 } from './util.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
@@ -178,6 +178,8 @@ export interface SkillTrustSource {
   root: string
   manifestId: string | null
   manifestVersion: string | null
+  publishedAt?: string | null
+  revocationUpdatedAt?: string | null
   policyHash: string | null
   usable: boolean
   signatureKeyId: string | null
@@ -217,6 +219,7 @@ export interface BlockingConclusion {
   ok: boolean
   deniedSkills: string[]
   unknownSkills: string[]
+  revokedSkills?: string[]
   blockingReasons: string[]
   warnings: BlockingWarning[]
 }
@@ -234,10 +237,26 @@ interface ProblemLike {
 }
 
 interface TeamNodeLike {
+  usable?: boolean
   effectivePolicy?: CanonicalTeamPolicy | null
   problems?: TeamProblem[]
   skills?: TeamSkill[]
   revoked?: TeamRevoked[]
+}
+
+/** The one admitted team-skill view consumed by recall, skills, trace and MCP. */
+export interface AdmittedTeamSkillsView {
+  configured: boolean
+  report: SkillTrustReport | null
+  blocking: BlockingConclusion
+  /** Admitted team skills in source order (from the loaded team snapshot). */
+  admitted: TeamSkill[]
+  /** Names of skills the diagnosis denied/excluded/left unknown. */
+  denied: string[]
+  excluded: string[]
+  unknown: string[]
+  /** Admitted content digests keyed by skill name (for post-admission checks). */
+  contentDigests: Record<string, string>
 }
 
 export interface DiagnoseTeamSkillsOptions {
@@ -343,6 +362,19 @@ function skillNameFromProblem(item: ProblemLike, root: string): string | null {
   if (!file) return null
   const rel = path.relative(root, file).split(path.sep).join('/')
   const match = /^skills\/([^/]+)\/SKILL\.md$/.exec(rel)
+  return match ? match[1] : null
+}
+
+/**
+ * Attribute a problem to a skill by name even when the file lives in an
+ * inherited parent root (`../parent/skills/<name>/SKILL.md`). Problems that do
+ * not point at a skill body stay source-level.
+ */
+function problemSkillName(item: ProblemLike, root: string): string | null {
+  const direct = skillNameFromProblem(item, root)
+  if (direct) return direct
+  const file = typeof item?.file === 'string' ? item.file.replace(/\\/g, '/') : ''
+  const match = /(?:^|\/)skills\/([^/]+)\/SKILL\.md$/.exec(file)
   return match ? match[1] : null
 }
 
@@ -557,25 +589,72 @@ export function diagnoseTeamSkills({
     manifest = read.manifest
     manifestProblems = read.problems
   }
-  let sourceProblems: SkillTrustProblem[] = (givenSourceProblems ?? []).map((item) => problemOf(item, absRoot))
+  // A caller may pass inherited problems through `sourceProblems`; those that
+  // point at a skill body are attributed to that skill below, while
+  // manifest/source-level problems stay source-level.
+  const sourceGivenSkillProblems: TeamProblem[] = []
+  let sourceProblems: SkillTrustProblem[] = []
+  for (const item of givenSourceProblems ?? []) {
+    if (problemSkillName(item, absRoot)) sourceGivenSkillProblems.push(item)
+    else sourceProblems.push(problemOf(item, absRoot))
+  }
   let effectivePolicy = givenPolicy as CanonicalTeamPolicy | null | undefined
   let node = givenNode as TeamNode | TeamNodeLike | null | undefined
+  let nodeSkills: TeamSkill[] = []
+  let nodeRevoked: TeamRevoked[] = []
+  let nodeSkillProblems: TeamProblem[] = [...sourceGivenSkillProblems]
+  const allRevocations = () => {
+    const seen = new Set<string>()
+    const out: TeamRevoked[] = []
+    const combined = [...nodeRevoked, ...manifestRevocations(manifest)]
+    for (const entry of combined) {
+      if (!entry || !entry.name) continue
+      const key = [entry.name, entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? '', entry.status ?? 'revoked', entry.revokedAt ?? entry.since ?? ''].join('|')
+      if (seen.has(key)) continue
+      seen.add(key)
+      out.push(entry)
+    }
+    return out
+  }
 
   if (!manifest) {
-    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot))])
-  } else if (effectivePolicy === undefined) {
-    node = node ?? loadTeamNode(absRoot, { home, env })
-    effectivePolicy = node?.effectivePolicy ?? manifest.policy
-    const inheritedProblems = (node?.problems ?? [])
-      .filter((item) => !SKILL_PROBLEM_KINDS.has(item.kind))
-      .map((item) => problemOf(item, absRoot))
-    sourceProblems = dedupeProblems([...sourceProblems, ...manifestProblems.map((item) => problemOf(item, absRoot)), ...inheritedProblems])
+    sourceProblems = dedupeProblems([
+      ...sourceProblems,
+      ...sourceGivenSkillProblems.map((item) => problemOf(item, absRoot)),
+      ...manifestProblems.map((item) => problemOf(item, absRoot)),
+    ])
+  } else {
+    if (effectivePolicy === undefined) {
+      node = node ?? loadTeamNode(absRoot, { home, env })
+      effectivePolicy = node?.effectivePolicy ?? manifest.policy
+    }
+    if (node) {
+      // POLICY-003/004: inherited skills and their problems belong to the same
+      // diagnosis as the root's own skills. A skill-level problem is attributed
+      // to its skill below; everything else makes the source untrustworthy.
+      nodeSkills = Array.isArray(node.skills) ? node.skills : []
+      nodeRevoked = Array.isArray(node.revoked) ? node.revoked : []
+      const nonSkillProblems: TeamProblem[] = []
+      for (const item of Array.isArray(node.problems) ? node.problems : []) {
+        if (problemSkillName(item, absRoot)) nodeSkillProblems.push(item)
+        else nonSkillProblems.push(item)
+      }
+      sourceProblems = dedupeProblems([
+        ...sourceProblems,
+        ...manifestProblems.map((item) => problemOf(item, absRoot)),
+        ...nonSkillProblems.map((item) => problemOf(item, absRoot)),
+      ])
+    }
   }
 
   const signatureKeyId = readSignatureKeyId(absRoot)
   const requireSignature = effectivePolicy?.skills?.requireSignature === true
   let sigStatus = 'unknown'
   let sigProblem: SignatureProblem | null = null
+  // A signature problem inherited from a parent node is carried through
+  // `sourceProblems`. It must still fail closed even when the current root
+  // manifest does not itself require a signature (SPEC-25 POLICY-003/004).
+  const inheritedSigProblem = sourceProblems.find((item) => SIGNATURE_CODES.has(item.code))
   if (givenSignature && typeof givenSignature === 'object' && typeof givenSignature.status === 'string') {
     // A caller that already verified the signature (for example
     // validateTeamRepo) passes its verdict so the digest and Ed25519 check do
@@ -606,6 +685,14 @@ export function diagnoseTeamSkills({
       sigStatus = 'verified'
     }
   }
+  if (inheritedSigProblem && sigStatus !== 'failed') {
+    sigStatus = 'failed'
+    sigProblem = sigProblem ?? {
+      kind: inheritedSigProblem.code,
+      file: inheritedSigProblem.file,
+      detail: inheritedSigProblem.detail,
+    }
+  }
 
   const nonSignatureSourceProblems = sourceProblems.filter((item) => !SIGNATURE_CODES.has(item.code))
   let usable =
@@ -627,6 +714,7 @@ export function diagnoseTeamSkills({
     }
   }
   for (const name of Object.keys(manifest?.governed ?? {})) names.add(name)
+  for (const revocation of allRevocations()) names.add(revocation.name)
 
   const skills: SkillTrustSkill[] = []
   if (!manifest) {
@@ -662,39 +750,42 @@ export function diagnoseTeamSkills({
     let loaded = givenLoaded
     let rawProblems = givenSkillProblems
     if (!Array.isArray(loaded)) {
-      rawProblems = []
-      try {
-        loaded = readTeamSkills(absRoot, rawProblems, manifest.governed ?? {}, effectivePolicy ?? null)
-      } catch (err: unknown) {
-        loaded = []
-        rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` }]
-        sourceProblems = dedupeProblems([...sourceProblems, problemOf(rawProblems[0], absRoot)])
-        usable = false
+      if (node && node.usable !== false && Array.isArray(node.skills)) {
+        // A caller that already loaded the team snapshot (doctor, export
+        // preflight, admitted view) passes `node`; diagnose the exact content
+        // that was loaded instead of re-reading disk, so admission and export
+        // agree on one content version (POLICY-009).
+        loaded = nodeSkills
+        rawProblems = givenSkillProblems ?? []
+      } else {
+        rawProblems = []
+        try {
+          loaded = readTeamSkills(absRoot, rawProblems, manifest.governed ?? {}, effectivePolicy ?? null)
+        } catch (err: unknown) {
+          loaded = []
+          rawProblems = [{ kind: 'skill-unreadable', file: path.join(absRoot, 'skills'), detail: `the skills directory could not be validated (${(err as NodeJS.ErrnoException).code ?? (err as Error).message})` }]
+          sourceProblems = dedupeProblems([...sourceProblems, problemOf(rawProblems[0], absRoot)])
+          usable = false
+        }
       }
     }
     loaded = Array.isArray(loaded) ? loaded : []
+    for (const skill of loaded) names.add(skill.name)
     const loadedByName = new Map<string, TeamSkill>(loaded.map((skill) => [skill.name, skill]))
-    const inheritedRevokedByName = new Map<string, TeamRevoked>()
-    if (node && Array.isArray(node.skills)) {
-      for (const inherited of node.skills) {
+    const revocations = allRevocations()
+    if (nodeSkills.length > 0) {
+      for (const inherited of nodeSkills) {
+        names.add(inherited.name)
         if (!loadedByName.has(inherited.name)) {
           loadedByName.set(inherited.name, inherited)
-          names.add(inherited.name)
         }
       }
     }
-    if (node && Array.isArray(node.revoked)) {
-      for (const rev of node.revoked) {
-        if (rev?.name && !manifest.governed?.[rev.name]) {
-          inheritedRevokedByName.set(rev.name, rev)
-          names.add(rev.name)
-        }
-      }
-    }
+    for (const rev of revocations) names.add(rev.name)
     const problemsByName = new Map<string, SkillTrustProblem[]>()
     let unmappedProblems = false
-    for (const item of rawProblems ?? []) {
-      const name = skillNameFromProblem(item, absRoot)
+    for (const item of [...(rawProblems ?? []), ...nodeSkillProblems]) {
+      const name = problemSkillName(item, absRoot)
       const normalized = problemOf(item, absRoot)
       if (!name) {
         // A directory-level or otherwise unattributable problem still makes
@@ -704,6 +795,7 @@ export function diagnoseTeamSkills({
         unmappedProblems = true
         continue
       }
+      names.add(name)
       const list = problemsByName.get(name) ?? []
       list.push(normalized)
       problemsByName.set(name, list)
@@ -717,12 +809,51 @@ export function diagnoseTeamSkills({
     const allowList = policySkills && Array.isArray(policySkills.allowedSkills) ? policySkills.allowedSkills : null
     const allPolicyExemptions = policySkills && Array.isArray(policySkills.exemptions) ? policySkills.exemptions : []
     for (const name of [...names].sort()) {
-      const inheritedRev = inheritedRevokedByName.get(name)
-      const state = manifest.governed?.[name] ?? (inheritedRev
-        ? { status: 'revoked', mandatory: false, kind: 'knowledge', sha256: null, reason: inheritedRev.reason ?? null, since: inheritedRev.since ?? null }
-        : { status: 'published', mandatory: false, kind: 'knowledge', sha256: null, reason: null, since: null })
-      const revoked = state.status === 'revoked'
       const loadedSkill = loadedByName.get(name)
+      // A parent's governance record travels with the inherited skill: its
+      // pinned digests, mandatory flag and kind are what the parent manifest
+      // declared, and the child's effective policy decides how strict to be
+      // about them (POLICY-003/004/005).
+      const governedState = manifest.governed?.[name]
+      const inheritedState = loadedSkill
+        ? {
+            status: loadedSkill.status ?? 'published',
+            mandatory: Boolean(loadedSkill.mandatory),
+            kind: loadedSkill.kind ?? (loadedSkill.mandatory ? 'policy' : 'knowledge'),
+            sha256: typeof loadedSkill.expectedHash === 'string' ? loadedSkill.expectedHash : null,
+            packageDigest: typeof loadedSkill.expectedPackageDigest === 'string' ? loadedSkill.expectedPackageDigest : null,
+            version: loadedSkill.version ?? null,
+            reason: loadedSkill.reason ?? null,
+            since: null,
+            revokedAt: null,
+          }
+        : null
+      // Parent name-level revocations always win over a child's explicit
+      // `published`; parent/own versioned tombstones only match the exact
+      // version/digest they withdraw (REVOCATION-003/008).
+      const revocation = findRevocation(revocations, {
+        name,
+        version: governedState?.version ?? inheritedState?.version ?? null,
+        sha256: governedState?.sha256 ?? inheritedState?.sha256 ?? loadedSkill?.hash ?? null,
+        packageDigest: governedState?.packageDigest ?? inheritedState?.packageDigest ?? loadedSkill?.packageDigest ?? null,
+      })
+      const state = governedState ?? (revocation
+        ? { status: 'revoked', mandatory: false, kind: 'knowledge', sha256: null, packageDigest: null, version: null, reason: revocation.reason ?? null, since: revocation.since ?? null, revokedAt: revocation.revokedAt ?? null }
+        : inheritedState ?? { status: 'published', mandatory: false, kind: 'knowledge', sha256: null, packageDigest: null, version: null, reason: null, since: null, revokedAt: null })
+      const revoked = state.status === 'revoked' || Boolean(revocation) || Boolean(governedState?.status === 'revoked')
+      const revocationEntry = revocation ?? (revoked
+        ? {
+            name,
+            reason: state.reason ?? null,
+            since: state.since ?? null,
+            revokedAt: (state as { revokedAt?: string | null }).revokedAt ?? state.since ?? null,
+            version: (state as { version?: string | null }).version ?? null,
+            sha256: state.sha256 ?? null,
+            packageDigest: state.packageDigest ?? null,
+            status: 'revoked' as const,
+          }
+        : null)
+      const revokedAt = revocationTimeOf(revocationEntry)
       const fileRel = `skills/${name}/SKILL.md`
       const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name, rootReal)
       const reasons: SkillTrustProblem[] = (problemsByName.get(name) ?? []).map((item) => ({ ...item }))
@@ -765,6 +896,28 @@ export function diagnoseTeamSkills({
                 : `skills/${name} is not in the team policy allowlist`,
           })
         }
+      }
+      if (!revoked && effectivePolicy?.skills?.requirePackageDigest === true && !state.packageDigest) {
+        if (!reasons.some((item) => item.code === 'skill-package-digest-missing')) {
+          reasons.push({
+            code: 'skill-package-digest-missing',
+            file: fileRel,
+            detail: `skills/${name}: team policy requires a pinned packageDigest in nebis-team.json`,
+          })
+        }
+      }
+      if (
+        !revoked &&
+        state.packageDigest &&
+        loadedSkill?.packageDigest &&
+        loadedSkill.packageDigest !== state.packageDigest &&
+        !reasons.some((item) => item.code === 'skill-package-digest-mismatch')
+      ) {
+        reasons.push({
+          code: 'skill-package-digest-mismatch',
+          file: fileRel,
+          detail: `skills/${name}: package digest ${loadedSkill.packageDigest} does not match manifest packageDigest ${state.packageDigest}`,
+        })
       }
       const findings = staticFindingsFor(text, fileRel)
       for (const finding of findings) {
@@ -828,6 +981,23 @@ export function diagnoseTeamSkills({
           (state.mandatory === true && effectivePolicy?.skills?.requireMandatoryDigest === true)
         digest = digestRequired ? 'missing' : 'not-required'
       }
+      if (reasons.some((item) => item.code === 'skill-digest-mismatch')) {
+        digest = 'mismatched'
+      } else if (reasons.some((item) => item.code === 'skill-digest-missing') && digest !== 'matched') {
+        digest = 'missing'
+      } else if (digest === 'missing' && !reasons.some((item) => item.code === 'skill-digest-missing')) {
+        reasons.push({
+          code: 'skill-digest-missing',
+          file: fileRel,
+          detail: `skills/${name}: team policy requires a pinned SHA-256 digest in nebis-team.json`,
+        })
+      } else if (digest === 'mismatched' && !reasons.some((item) => item.code === 'skill-digest-mismatch')) {
+        reasons.push({
+          code: 'skill-digest-mismatch',
+          file: fileRel,
+          detail: `skills/${name}: SHA-256 does not match the pinned manifest digest`,
+        })
+      }
 
       const staticDenied = findings.some(
         (finding) =>
@@ -851,10 +1021,11 @@ export function diagnoseTeamSkills({
         runtimeConformance: 'unobserved',
       }
       if (revoked) {
+        const reasonText = revocationEntry?.reason ?? state.reason
         reasons.unshift({
           code: 'skill-revoked',
           file: fileRel,
-          detail: state.reason ? `skills/${name}: revoked (${state.reason})` : `skills/${name}: revoked`,
+          detail: reasonText ? `skills/${name}: revoked (${reasonText})` : `skills/${name}: revoked`,
         })
       }
       const status = revoked ? 'revoked' : loadedSkill ? state.status : 'invalid'
@@ -879,6 +1050,11 @@ export function diagnoseTeamSkills({
         packageDigest: loadedSkill?.packageDigest ?? null,
         packageCoverage: loadedSkill?.packageCoverage ?? 'unavailable',
         packageFiles: loadedSkill?.packageFiles ?? 0,
+        version: (state as { version?: string | null }).version ?? null,
+        revokedAt,
+        since: revocationEntry?.since ?? revocationEntry?.revokedAt ?? null,
+        ...(revocationEntry?.status ? { revocationStatus: revocationEntry.status } : {}),
+        ...(revocationEntry?.inherited ? { inheritedRevoked: true } : {}),
         reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
       })
     }
@@ -886,6 +1062,7 @@ export function diagnoseTeamSkills({
 
   const summary = summarize(skills)
   const ok = usable && summary.denied === 0 && summary.unknown === 0
+  const reportRevocations = allRevocations()
   const report: SkillTrustReport = {
     schema: TRUST_SCHEMA,
     scope: 'team',
@@ -895,6 +1072,8 @@ export function diagnoseTeamSkills({
       root: absRoot,
       manifestId: manifest?.id ?? null,
       manifestVersion: manifest?.version ?? null,
+      publishedAt: manifest?.publishedAt ?? null,
+      revocationUpdatedAt: revocationUpdatedAt(reportRevocations),
       policyHash: manifest && effectivePolicy ? teamPolicyHash(effectivePolicy) : null,
       usable,
       signatureKeyId,
@@ -1008,16 +1187,96 @@ export function diagnoseLocalSkills({
   return reports
 }
 
+const admittedViewCache = new WeakMap<object, AdmittedTeamSkillsView>()
+
+/**
+ * The one admitted team-skill view (POLICY-002).
+ *
+ * Recall, promptContext, MCP recall, `nebis skills`, trace and the export plan
+ * all read team skills through here instead of consuming `team.skills`
+ * directly. A skill is visible only when the shared diagnosis admits it;
+ * denied, excluded (revoked), unknown and static-blocked skills are reported
+ * separately for diagnostics but never handed to an agent.
+ *
+ * The view is cached on the command's `__teamState` snapshot so one command
+ * diagnoses the team once and every consumer sees the same answer.
+ */
+export function admittedTeamSkills(
+  config: Record<string, unknown> = {},
+  {
+    cwd = process.cwd(),
+    home = os.homedir(),
+    env = process.env,
+    now = Date.now(),
+  }: { cwd?: string; home?: string; env?: NodeJS.ProcessEnv; now?: number } = {},
+): AdmittedTeamSkillsView {
+  const team = teamForConfig(config, { cwd, home, env })
+  const cacheKey = (config as { __teamState?: object } | null | undefined)?.__teamState ?? team
+  const cached = admittedViewCache.get(cacheKey)
+  if (cached) return cached
+  const empty: AdmittedTeamSkillsView = {
+    configured: false,
+    report: null,
+    blocking: { ok: true, deniedSkills: [], unknownSkills: [], revokedSkills: [], blockingReasons: [], warnings: [] },
+    admitted: [],
+    denied: [],
+    excluded: [],
+    unknown: [],
+    contentDigests: {},
+  }
+  if (!team.configured) {
+    admittedViewCache.set(cacheKey, empty)
+    return empty
+  }
+  const report = diagnoseTeamSkills({
+    root: team.root ?? cwd,
+    home,
+    env,
+    now,
+    sourceProblems: team.problems,
+    node: team,
+    ...(team.usable ? { manifest: team.manifest, effectivePolicy: team.policy } : {}),
+  })
+  const blocking = reportBlocking(report)
+  const admittedNames = new Set(
+    report.skills.filter((skill) => skill.admission === 'admitted').map((skill) => skill.skill),
+  )
+  const contentDigests: Record<string, string> = {}
+  for (const skill of report.skills) {
+    if (skill.admission === 'admitted' && typeof skill.skillSha256 === 'string') {
+      contentDigests[skill.skill] = skill.skillSha256
+    }
+  }
+  const view: AdmittedTeamSkillsView = {
+    configured: true,
+    report,
+    blocking,
+    admitted: (team.skills ?? []).filter((skill) => admittedNames.has(skill.name)),
+    denied: report.skills.filter((skill) => skill.admission === 'denied').map((skill) => skill.skill),
+    excluded: report.skills.filter((skill) => skill.admission === 'excluded').map((skill) => skill.skill),
+    unknown: report.skills.filter((skill) => skill.admission === 'unknown').map((skill) => skill.skill),
+    contentDigests,
+  }
+  admittedViewCache.set(cacheKey, view)
+  return view
+}
+
 /**
  * The one conclusion function used by doctor, export and team validation.
  */
 export function reportBlocking(report: SkillTrustReport | null | undefined): BlockingConclusion {
-  if (!report) return { ok: true, deniedSkills: [], unknownSkills: [], blockingReasons: [], warnings: [] }
+  if (!report) return { ok: true, deniedSkills: [], unknownSkills: [], revokedSkills: [], blockingReasons: [], warnings: [] }
   const deniedSkills: string[] = []
   const unknownSkills: string[] = []
+  const revokedSkills: string[] = []
   const blockingReasons = new Set<string>()
   const warnings: BlockingWarning[] = []
   for (const skill of report.skills ?? []) {
+    const isRevoked = skill.status === 'revoked' || (skill.reasons ?? []).some((reason) => reason.code === 'skill-revoked')
+    if (isRevoked) {
+      revokedSkills.push(skill.skill)
+      blockingReasons.add('skill-revoked')
+    }
     if (skill.admission === 'denied' || skill.admission === 'unknown') {
       const target = skill.admission === 'denied' ? deniedSkills : unknownSkills
       target.push(skill.skill)
@@ -1040,9 +1299,10 @@ export function reportBlocking(report: SkillTrustReport | null | undefined): Blo
   }
   for (const item of report.source?.problems ?? []) blockingReasons.add(item.code)
   return {
-    ok: report.ok === true,
+    ok: report.ok === true && revokedSkills.length === 0,
     deniedSkills,
     unknownSkills,
+    revokedSkills,
     blockingReasons: [...blockingReasons],
     warnings,
   }

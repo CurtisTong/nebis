@@ -10,6 +10,99 @@ import { renderSkillTrustLines } from './skill-trust.js'
 import { batchAge } from './store.js'
 import { oneLine } from './util.js'
 
+interface StaleExportsLike {
+  revokedLinks?: Array<Record<string, unknown>>
+  revokedPacks?: Array<Record<string, unknown>>
+  revokedCopies?: Array<Record<string, unknown>>
+  pendingCleanups?: Array<Record<string, unknown>>
+  unmonitoredPacks?: Array<Record<string, unknown>>
+  warnings?: Array<Record<string, unknown>>
+  hostCacheWarning?: string | null
+  revocationUpdatedAt?: string | null
+  revocationState?: string | null
+}
+
+/** Text lines for `staleExports`; shared by English and Chinese doctor views. */
+export function renderStaleExportsLines(staleExports: Record<string, unknown> | null | undefined, { zh = false }: { zh?: boolean } = {}): string[] {
+  if (!staleExports) return []
+  const stale = staleExports as StaleExportsLike
+  const links = stale.revokedLinks ?? []
+  const packs = stale.revokedPacks ?? []
+  const copies = stale.revokedCopies ?? []
+  const pending = stale.pendingCleanups ?? []
+  const unmonitored = stale.unmonitoredPacks ?? []
+  const warnings = stale.warnings ?? []
+  const lines: string[] = []
+  if (stale.revocationState && stale.revocationState !== 'none' && stale.revocationState !== 'current') {
+    lines.push(
+      zh
+        ? `revocation state: ${stale.revocationState}; revocationUpdatedAt=${stale.revocationUpdatedAt ?? 'unknown'}`
+        : `revocation state: ${stale.revocationState}; revocationUpdatedAt=${stale.revocationUpdatedAt ?? 'unknown'}`,
+    )
+  } else if (stale.revocationState === 'current' && stale.revocationUpdatedAt) {
+    lines.push(`revocationUpdatedAt: ${stale.revocationUpdatedAt}`)
+  }
+  if (links.length > 0) {
+    lines.push(
+      zh
+        ? 'WARNING — 宿主符号链接指向已撤销的团队技能（运行 `nebis export --write` 清理并 reload 宿主）:'
+        : 'WARNING — live host symlink points to a revoked team skill (run `nebis export --write` and reload host):',
+      ...links.map((item) =>
+        `  ${oneLine(item.skill ?? '?')}  ${oneLine(item.dest ?? '?')}` +
+        (item.scope ? `  [${oneLine(item.scope)}]` : ''),
+      ),
+      '',
+    )
+  }
+  if (packs.length > 0) {
+    lines.push(
+      zh
+        ? 'WARNING — 已导出的 pack 包含已撤销技能（重新 export --pack 并重新上传）:'
+        : 'WARNING — previously exported pack includes a revoked skill (re-run `nebis export --pack <id> --write` and re-upload):',
+      ...packs.map((item) =>
+        `  ${oneLine(item.pack ?? '?')}  ${oneLine(item.skill ?? '?')}  ${oneLine(item.zipFile ?? item.manifestPath ?? '?')}` +
+        (item.cleanupFailed ? `  [cleanup-failed${item.error ? `: ${oneLine(item.error)}` : ''}]` : ''),
+      ),
+      '',
+    )
+  }
+  if (copies.length > 0) {
+    lines.push(
+      zh
+        ? 'WARNING — 宿主目录存在已撤销技能的副本（受管副本会被 export 清理；未受管副本只报告不删除）:'
+        : 'WARNING — host directory contains copies of a revoked team skill (managed copies are removed by export; unmanaged copies are only reported):',
+      ...copies.map((item) =>
+        `  ${oneLine(item.skill ?? '?')}  ${oneLine(item.dest ?? '?')}  ${item.managed ? 'managed' : 'host-copy-unmanaged'}`,
+      ),
+      '',
+    )
+  }
+  if (pending.length > 0) {
+    lines.push(
+      zh ? 'WARNING — 历史清理失败记录（ledger）:' : 'WARNING — recorded host/pack cleanup failures (ledger):',
+      ...pending.map((item) =>
+        `  ${oneLine(item.event ?? 'cleanup-failed')}  ${oneLine(item.skill ?? item.target ?? '?')}  ${oneLine(item.reason ?? '')}  [${oneLine(item.code ?? '')}]`,
+      ),
+      '',
+    )
+  }
+  if (unmonitored.length > 0) {
+    lines.push(
+      zh ? 'WARNING — 自定义 --out 的 pack 位置未被监控:' : 'WARNING — out-of-store pack location is not monitored:',
+      ...unmonitored.map((item) => `  ${oneLine(item.pack ?? '?')}  ${oneLine(item.outDir ?? '?')}  ${oneLine(item.warning ?? '')}`),
+      '',
+    )
+  }
+  for (const warning of warnings) {
+    lines.push(`WARNING — [${oneLine(warning.code ?? 'revocation-warning')}] ${oneLine(warning.detail ?? '')}`)
+  }
+  if (warnings.length > 0) lines.push('')
+  if (stale.hostCacheWarning) {
+    lines.push(`WARNING — ${oneLine(stale.hostCacheWarning)}`, '')
+  }
+  return lines
+}
+
 export function doctorTextEn({
   kernelOnPath,
   rows,
@@ -29,6 +122,7 @@ export function doctorTextEn({
   defects,
   dropsByReason,
   skillTrust,
+  staleExports = null,
   diagnostics = [],
 }: DoctorTextEnInput): string {
   const {
@@ -175,7 +269,10 @@ export function doctorTextEn({
     ...((team.revoked ?? []).length > 0
       ? [
           'note — the team source has withdrawn skill(s); links to them will be pruned by `nebis export --write`:',
-          ...team.revoked!.map((item) => `  ${oneLine(item.name)}${item.reason ? `  (${oneLine(item.reason)})` : ''}`),
+          ...team.revoked!.map((item) => {
+            const time = (typeof item.revokedAt === 'string' && item.revokedAt) || (typeof item.since === 'string' && item.since) || null
+            return `  ${oneLine(item.name)}${item.reason ? `  (${oneLine(item.reason)})` : ''}${time ? `  since ${oneLine(time)}` : '  (revocation-time-unknown)'}`
+          }),
           '',
         ]
       : []),
@@ -370,6 +467,7 @@ export function doctorTextEn({
           '',
         ]
       : []),
+    ...renderStaleExportsLines(staleExports, { zh: false }),
     ...renderDiagnosisLines(diagnostics, 'en'),
     ...rows
       .filter((r) => r.notes.length > 0 || r.status !== 'configured')

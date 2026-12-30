@@ -29,7 +29,7 @@ function releaseDigestOf(raw) {
       ? Object.fromEntries(Object.keys(v).sort().map((key) => [key, v[key]]))
       : v,
   )).digest('hex')
-  const { schema, id, version, digest, publishedAt, ...metadata } = raw
+  const { schema, id, version, digest, ...metadata } = raw
   const skills = Object.fromEntries(Object.entries(metadata.skills ?? {})
     .filter(([, state]) => state && state.status !== 'revoked' && typeof state.sha256 === 'string')
     .map(([name, state]) => [name, state.sha256]))

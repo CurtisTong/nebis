@@ -264,6 +264,8 @@ test('SPEC-16 allow/deny lists and denied signers fail closed across doctor, val
   assert.equal(byName.retired.admission, 'excluded')
   assert.ok(byName.retired.reasons.some((item) => item.code === 'skill-revoked'))
   assert.equal(byName.retired.checks.policy, 'denied')
+  assert.equal(report.admissionResult.decision, 'deny')
+  assert.equal(report.admissionResult.decisions.find((item) => item.skill === 'retired').admission, 'excluded')
 
   const validated = validateTeamRepo({ dir: fx.team })
   assert.equal(validated.ok, false)

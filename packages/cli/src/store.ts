@@ -37,12 +37,17 @@ import {
 import { refusalOf } from './refusal.js'
 import {
   appendLedger,
+  assertLedgerWritable,
+  fsyncDir,
   layout,
   writeMode,
   type StoreLayoutPaths,
   type StoreScopeOptions,
 } from './store-lock.js'
-import type { FileModeOption } from './ledger.js'
+import { LedgerWriteError, type FileModeOption } from './ledger.js'
+import { replayDefinitionKey, replayRunDigest } from './replay-contract.js'
+import { evidenceDigestOf, evidenceStatusOf, proposalDigestOf, snapshotEvidence } from './evidence-chain.js'
+import type { EvidenceUsageLike } from './evidence-chain.js'
 
 export * from './store-lock.js'
 export * from './store-memory.js'
@@ -68,6 +73,8 @@ export interface SkillRead {
 export interface WriteSkillOptions {
   reason?: string
   memoryIds?: string[]
+  txId?: string
+  eventId?: string
 }
 
 export interface SkillWriteRecord {
@@ -84,6 +91,7 @@ export interface SkillWriteRecord {
 export interface RemoveSkillOptions {
   reason?: string
   eventId?: string | null
+  txId?: string | null
 }
 
 export interface RollbackSkillTxOptions {
@@ -358,10 +366,38 @@ export function orphanSkillDirs(scope: string, opts: StoreScopeOptions = {}): st
   return skillDirNames(scope, opts).filter((name) => !exists(path.join(dir, name, 'SKILL.md')))
 }
 
+function writeBufferAtomicDurable(file: string, bytes: Buffer, mode: FileModeOption = {}): void {
+  ensureDir(path.dirname(file))
+  const tmp = `${file}.tmp-${process.pid}-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 6)}`
+  const fd = fs.openSync(tmp, 'w', mode.mode ?? 0o666)
+  try {
+    fs.writeSync(fd, bytes)
+    fs.fsyncSync(fd)
+  } finally {
+    fs.closeSync(fd)
+  }
+  if (mode.mode !== undefined) fs.chmodSync(tmp, mode.mode)
+  try {
+    fs.renameSync(tmp, file)
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmp)
+    } catch {
+      /* best-effort cleanup of the temp file */
+    }
+    throw err
+  }
+  fsyncDir(path.dirname(file))
+}
+
+function ledgerErrorCodeOf(err: unknown): 'ERR_LEDGER_TORN' | 'ERR_LEDGER_CORRUPT' | 'ERR_LEDGER_LOCK' | 'ERR_LEDGER_CHAIN' | 'ERR_LEDGER_IO' {
+  return err instanceof LedgerWriteError ? err.code : 'ERR_LEDGER_IO'
+}
+
 function snapshotSkill(paths: StoreLayoutPaths, name: string, bytes: Buffer, mode: FileModeOption = {}): string {
   const hash = sha256Bytes(bytes).slice(0, 12)
   const file = path.join(paths.versions, name, `${hash}.md`)
-  if (!exists(file)) writeTextAtomic(file, bytes as unknown as string, mode)
+  if (!exists(file)) writeBufferAtomicDurable(file, bytes, mode)
   else if (!fs.readFileSync(file).equals(bytes)) throw new Error(`version ${hash} of ${name} has conflicting bytes`)
   return hash
 }
@@ -370,7 +406,7 @@ function snapshotSkill(paths: StoreLayoutPaths, name: string, bytes: Buffer, mod
  * Every write is hash-fenced and leaves a version behind, so a bad proposal
  * is always one command away from being undone.
  */
-export function writeSkill(scope: string, name: string, text: string, { reason = 'update', memoryIds }: WriteSkillOptions = {}, opts: StoreScopeOptions = {}): SkillWriteRecord {
+export function writeSkill(scope: string, name: string, text: string, { reason = 'update', memoryIds, txId, eventId }: WriteSkillOptions = {}, opts: StoreScopeOptions = {}): SkillWriteRecord {
   assertSkillBody(text, `${name} body`)
   // The body must be loadable and must name the skill it is stored under — the
   // same rule the proposal path enforces. Restoring a version that predates the
@@ -379,6 +415,9 @@ export function writeSkill(scope: string, name: string, text: string, { reason =
   // agent as `demo`.
   assertSkillFrontmatter(text, { expectedName: name, label: `${name} body` })
   const paths = layout(scope, opts)
+  // Refuse a torn/invalid/damaged ledger before touching SKILL.md, so a ledger
+  // failure cannot leave a live skill the audit trail cannot explain.
+  assertLedgerWritable(scope, opts)
   const dir = skillDir(scope, name, opts)
   const file = path.join(dir, 'SKILL.md')
   ensureDir(dir)
@@ -388,7 +427,8 @@ export function writeSkill(scope: string, name: string, text: string, { reason =
   // copy of what was there.
   const beforeBytes = exists(file) ? fs.readFileSync(file) : null
   const before = beforeBytes === null ? null : snapshotSkill(paths, name, beforeBytes, writeMode(scope))
-  writeTextAtomic(file, text, writeMode(scope))
+  writeTextAtomic(file, text, { ...writeMode(scope), fsync: true })
+  fsyncDir(dir)
 
   const record = {
     ts: nowIso(),
@@ -399,10 +439,42 @@ export function writeSkill(scope: string, name: string, text: string, { reason =
     skill: name,
     reason,
     ...(memoryIds ? { memoryIds } : {}),
+    ...(txId ? { txId } : {}),
+    ...(eventId ? { eventId } : {}),
     before,
     after: sha256(text).slice(0, 12),
   }
-  appendLedger(scope, record, opts)
+  try {
+    appendLedger(scope, record, opts)
+  } catch (err) {
+    // Put the store back the way it was before reporting the ledger failure.
+    // A caller that cannot trust the ledger must not be left with a live body
+    // (or a deleted one) that no ledger row explains.
+    let compensationError: unknown = null
+    try {
+      if (beforeBytes === null) {
+        if (exists(file)) fs.unlinkSync(file)
+        try {
+          fs.rmdirSync(dir)
+        } catch {
+          /* directory held other files; leave it */
+        }
+      } else {
+        writeBufferAtomicDurable(file, beforeBytes, writeMode(scope))
+      }
+      fsyncDir(dir)
+    } catch (compErr) {
+      compensationError = compErr
+    }
+    if (compensationError) {
+      throw new LedgerWriteError(
+        ledgerErrorCodeOf(err),
+        `${errorMessageOf(err)}; rollback of skill ${name} also failed (${errorMessageOf(compensationError)})`,
+        { cause: err },
+      )
+    }
+    throw err
+  }
   return record
 }
 
@@ -410,23 +482,48 @@ export function writeSkill(scope: string, name: string, text: string, { reason =
  * Remove a generated skill (currently only `nebis-memory`). The previous body
  * is kept in versions/ first, so export is still reversible.
  */
-export function removeSkill(scope: string, name: string, { reason = 'remove', eventId = null }: RemoveSkillOptions = {}, opts: StoreScopeOptions = {}): { name: string; removed: boolean } | null {
+export function removeSkill(scope: string, name: string, { reason = 'remove', eventId = null, txId = null }: RemoveSkillOptions = {}, opts: StoreScopeOptions = {}): { name: string; removed: boolean } | null {
   assertSkillName(name)
   const paths = layout(scope, opts)
   const dir = skillDir(scope, name, opts)
   if (!exists(dir)) return null
+  assertLedgerWritable(scope, opts)
   const file = path.join(dir, 'SKILL.md')
-  if (exists(file)) snapshotSkill(paths, name, fs.readFileSync(file), writeMode(scope))
+  const previousBytes = exists(file) ? fs.readFileSync(file) : null
+  if (previousBytes !== null) snapshotSkill(paths, name, previousBytes, writeMode(scope))
   fs.rmSync(dir, { recursive: true, force: true })
+  fsyncDir(path.dirname(dir))
   if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
-    appendLedger(scope, {
-      ts: nowIso(),
-      scope,
-      event: 'skill:removed',
-      skill: name,
-      reason,
-      ...(eventId ? { eventId } : {}),
-    }, opts)
+    try {
+      appendLedger(scope, {
+        ts: nowIso(),
+        scope,
+        event: 'skill:removed',
+        skill: name,
+        reason,
+        ...(txId ? { txId } : {}),
+        ...(eventId ? { eventId } : {}),
+      }, opts)
+    } catch (err) {
+      let compensationError: unknown = null
+      if (previousBytes !== null) {
+        try {
+          ensureDir(dir)
+          writeBufferAtomicDurable(file, previousBytes, writeMode(scope))
+          fsyncDir(dir)
+        } catch (compErr) {
+          compensationError = compErr
+        }
+      }
+      if (compensationError) {
+        throw new LedgerWriteError(
+          ledgerErrorCodeOf(err),
+          `${errorMessageOf(err)}; restore of skill ${name} also failed (${errorMessageOf(compensationError)})`,
+          { cause: err },
+        )
+      }
+      throw err
+    }
   }
   return { name, removed: true }
 }
@@ -467,7 +564,10 @@ export function rollbackSkillTx(
         ...(eventId ? { eventId } : {}),
       }, opts)
     }
-    if (exists(dir)) fs.rmSync(dir, { recursive: true, force: true })
+    if (exists(dir)) {
+      fs.rmSync(dir, { recursive: true, force: true })
+      fsyncDir(path.dirname(dir))
+    }
     return { changed: true, action: 'removed' }
   }
   if (typeof previousSkillText !== 'string') return { changed: false, action: 'noop' }
@@ -492,7 +592,8 @@ export function rollbackSkillTx(
     }, opts)
   }
   ensureDir(dir)
-  writeTextAtomic(file, previousSkillText, writeMode(scope))
+  writeTextAtomic(file, previousSkillText, { ...writeMode(scope), fsync: true })
+  fsyncDir(dir)
   return { changed: true, action: 'restored' }
 }
 
@@ -675,6 +776,58 @@ export function readQueueRows(scope: string, opts: StoreScopeOptions = {}): Queu
   return rows
 }
 
+/**
+ * Queue rows with the day file they came from.
+ *
+ * Evidence snapshots record the queue day so retention can be explained later:
+ * after `gc` removes a day file, `evidenceStatus` says `pruned-by-retention`
+ * instead of pretending the observation was never seen. The plain row list
+ * above remains the API for callers that only ask "was this session seen".
+ */
+export function readQueueRowEntries(
+  scope: string,
+  opts: StoreScopeOptions = {},
+): Array<{ day: string; file: string; record: QueueRecord }> {
+  const dir = layout(scope, opts).queue
+  if (!exists(dir)) return []
+  const entries: Array<{ day: string; file: string; record: QueueRecord }> = []
+  for (const name of fs.readdirSync(dir).filter((entry) => entry.endsWith('.jsonl'))) {
+    const full = path.join(dir, name)
+    const day = name.replace(/\.jsonl$/, '')
+    try {
+      for (const record of readJsonl<QueueRecord>(full)) entries.push({ day, file: full, record })
+    } catch {
+      /* a torn queue vouches for nothing; the caller decides what to report */
+    }
+  }
+  return entries
+}
+
+/**
+ * Queue days that `gc` recorded as pruned.
+ *
+ * Read from the append-only ledger: `gc:queue-pruned` rows name the date and the
+ * retention window that removed it, so a missing observation can be explained
+ * as retention rather than silently changing from "observed" to "unseen".
+ */
+export function readQueuePruneDates(scope: string, opts: StoreScopeOptions = {}): string[] {
+  const paths = layout(scope, opts)
+  if (!exists(paths.ledger)) return []
+  try {
+    const dates = new Set<string>()
+    for (const row of readJsonl<Record<string, unknown>>(paths.ledger)) {
+      if (!row || row.event !== 'gc:queue-pruned') continue
+      if (typeof row.date === 'string' && row.date !== '') dates.add(row.date)
+      if (Array.isArray(row.dates)) {
+        for (const date of row.dates) if (typeof date === 'string' && date !== '') dates.add(date)
+      }
+    }
+    return [...dates].sort()
+  } catch {
+    return []
+  }
+}
+
 export function bumpCounter(scope: string, opts: StoreReadOptions = {}): CounterState {
   const paths = layout(scope, opts)
   // `since` is not stamped at first record: the record was appended just before
@@ -823,6 +976,28 @@ export function readReplayTask(scope: string, id: unknown, opts: StoreScopeOptio
   return readJson<ReplayTask | null>(path.join(layout(scope, opts).replayTasks, `${taskId}.json`), null)
 }
 
+/** Distinguish a deleted card from an unreadable or invalid one for the replay gate. */
+export function readReplayTaskStatus(
+  scope: string,
+  id: unknown,
+  opts: StoreScopeOptions = {},
+): { status: 'ok' | 'missing' | 'unreadable' | 'invalid'; task?: ReplayTask } {
+  let taskId: string
+  try {
+    taskId = assertReplayTaskId(id)
+  } catch {
+    return { status: 'invalid' }
+  }
+  const file = path.join(layout(scope, opts).replayTasks, `${taskId}.json`)
+  if (!exists(file)) return { status: 'missing' }
+  try {
+    const task = readJson<ReplayTask | null>(file, null)
+    return task ? { status: 'ok', task } : { status: 'missing' }
+  } catch {
+    return { status: 'unreadable' }
+  }
+}
+
 export function listReplayTasks(scope: string, opts: StoreReadOptions = {}): ReplayTask[] {
   const dir = layout(scope, opts).replayTasks
   if (!exists(dir)) return []
@@ -848,6 +1023,11 @@ export function readReplayRun(scope: string, id: unknown, opts: StoreScopeOption
 export function writeReplayRun(scope: string, run: ReplayRun, opts: StoreScopeOptions = {}): string {
   assertReplayRunId(run.id)
   const file = path.join(layout(scope, opts).replayRuns, `${run.id}.json`)
+  // The digest binds the whole recorded run (including the measured samples and
+  // the verdict); the ledger carries the same value so a later edit to the run
+  // file is visible at the gate.
+  const runDigest = replayRunDigest(run)
+  run.runDigest = runDigest
   writeJsonAtomic(file, run, writeMode(scope))
   appendLedger(scope, {
     ts: nowIso(),
@@ -866,8 +1046,41 @@ export function writeReplayRun(scope: string, run: ReplayRun, opts: StoreScopeOp
     ...(Object.prototype.hasOwnProperty.call(run, 'candidateHash') ? { candidateHash: run.candidateHash } : {}),
     ...(Object.prototype.hasOwnProperty.call(run, 'targetHash') ? { targetHash: run.targetHash } : {}),
     ...(typeof run.evidence?.policyHash === 'string' ? { policyHash: run.evidence.policyHash } : {}),
+    runDigest,
+    ...(typeof run.taskDigest === 'string' ? { taskDigest: run.taskDigest } : {}),
+    ...(typeof run.candidateDigest === 'string' ? { candidateDigest: run.candidateDigest } : {}),
+    ...(typeof run.inputDigestAfter === 'string'
+      ? { inputDigest: run.inputDigestAfter }
+      : typeof run.inputDigestBefore === 'string'
+        ? { inputDigest: run.inputDigestBefore }
+        : {}),
+    ...(typeof run.runs === 'number' ? { runs: run.runs } : {}),
+    ...(typeof run.score === 'string' ? { score: run.score } : {}),
+    definitionHash: replayDefinitionKey(run),
   }, opts)
   return file
+}
+
+/**
+ * The append-only ledger rows that describe replay runs. Used by the gate and
+ * the selection guard so deleting a run file does not erase the attempt count.
+ * A torn ledger is reported through `onError` and returns no rows; callers that
+ * need fail-closed selection treat the error as unreadable history.
+ */
+export function readReplayLedgerRuns(
+  scope: string,
+  opts: StoreReadOptions = {},
+): Record<string, unknown>[] {
+  const paths = layout(scope, opts)
+  if (!exists(paths.ledger)) return []
+  try {
+    return readJsonl<Record<string, unknown>>(paths.ledger).filter(
+      (row) => row && typeof row === 'object' && row.event === 'replay:run',
+    )
+  } catch (err) {
+    opts.onError?.({ file: paths.ledger, message: (err as Error).message })
+    return []
+  }
 }
 
 export function listReplayRuns(scope: string, opts: StoreReadOptions = {}): ReplayRun[] {
@@ -905,11 +1118,32 @@ export function findSkillWrite(scope: string, proposalId: unknown, opts: StoreSc
   return null
 }
 
-export function writeProposal(scope: string, proposal: Record<string, unknown>, opts: StoreScopeOptions = {}): StoredProposal {
+export function writeProposal(
+  scope: string,
+  proposal: Record<string, unknown>,
+  opts: StoreScopeOptions & { observed?: EvidenceUsageLike | null } = {},
+): StoredProposal {
   const paths = layout(scope, opts)
   // `ts` is part of the schema and was never set: the file mtime is not part of
   // the record, so a proposal had no creation time anyone could read.
   const p: Record<string, unknown> = { ts: proposal.ts ?? nowIso(), ...proposal, status: proposal.status ?? 'proposed' }
+  // Freeze what the proposal cites when the caller supplied the retained queue.
+  // `propose --file` builds this itself; the other writers (reflect, governance,
+  // corrections, import) go through here so a new proposal always carries a
+  // snapshot instead of silently becoming legacy.
+  if (
+    !Array.isArray(p.evidenceSnapshot) &&
+    Array.isArray(p.evidence) &&
+    (p.evidence as unknown[]).length > 0 &&
+    opts.observed
+  ) {
+    const snapshot = snapshotEvidence(p, opts.observed, { proposalScope: scope, cwd: opts.cwd })
+    p.evidenceSnapshot = snapshot
+    p.evidenceDigest = evidenceDigestOf(snapshot)
+    if (typeof p.evidenceStatusAtPropose !== 'string') {
+      p.evidenceStatusAtPropose = evidenceStatusOf(p, opts.observed, { proposalScope: scope, cwd: opts.cwd }).status
+    }
+  }
   delete p.memoryRollback
   delete p.sourceMemoryId
   // The id is a filename stem. Validation here is a second line of defence:
@@ -917,14 +1151,53 @@ export function writeProposal(scope: string, proposal: Record<string, unknown>, 
   // reachable from tests and future callers.
   const id = assertProposalId(p.id)
   if (p.scope === 'skill') assertProposalSkillName(p.target)
-  writeJson(path.join(paths.pending, `${id}.json`), p, writeMode(scope))
-  appendLedger(scope, {
-    ts: nowIso(),
-    scope,
-    event: 'proposal',
-    id,
-    risk: p.risk,
-  }, opts)
+  // Fail before writing a pending file the ledger cannot record.
+  assertLedgerWritable(scope, opts)
+  const file = path.join(paths.pending, `${id}.json`)
+  const previousBytes = exists(file) ? fs.readFileSync(file) : null
+  writeJson(file, p, { ...writeMode(scope), fsync: true })
+  fsyncDir(paths.pending)
+  const frozenEvidenceDigest = typeof p.evidenceDigest === 'string'
+    ? p.evidenceDigest
+    : Array.isArray(p.evidenceSnapshot)
+      ? evidenceDigestOf(p.evidenceSnapshot as never)
+      : null
+  try {
+    appendLedger(scope, {
+      ts: nowIso(),
+      scope,
+      event: 'proposal',
+      id,
+      risk: p.risk,
+      // The review decision is recorded in the hash-chained ledger, not only in
+      // the proposal file: editing a proposal after it was filed must be visible
+      // when `audit` recomputes the digest. `ts`/`status` are excluded because
+      // the bucket changes on every move.
+      proposalDigest: proposalDigestOf(p),
+      ...(frozenEvidenceDigest ? { evidenceDigest: frozenEvidenceDigest } : {}),
+      ...(typeof p.evidenceStatusAtPropose === 'string' ? { evidenceStatusAtPropose: p.evidenceStatusAtPropose } : {}),
+    }, opts)
+  } catch (err) {
+    // The ledger append is the commit point for a new proposal: if it failed
+    // and did not land, put the pending file back (or remove the one just
+    // written) so a retry does not meet a pending proposal with no audit row.
+    let landed = false
+    try {
+      landed = readJsonl<Record<string, unknown>>(paths.ledger).some((row) => row && row.event === 'proposal' && row.id === id)
+    } catch {
+      landed = false
+    }
+    if (!landed) {
+      try {
+        if (previousBytes !== null) writeBufferAtomicDurable(file, previousBytes, writeMode(scope))
+        else if (exists(file)) fs.unlinkSync(file)
+        fsyncDir(paths.pending)
+      } catch {
+        /* keep the original ledger error; the pending copy is visible for manual repair */
+      }
+    }
+    throw err
+  }
   return p as StoredProposal
 }
 
@@ -1032,6 +1305,36 @@ function ledgerHasEventId(ledgerPath: string, eventId: unknown): boolean {
   }
 }
 
+/**
+ * The decision fields a `proposal:<bucket>` ledger row carries.
+ *
+ * Derived from the settled proposal file rather than from caller arguments, so
+ * every move (accept, reject, rollback, crash recovery) records the same facts:
+ * the digest that detects later edits, the evidence digest, the replay run,
+ * before/after hashes, the merged memory id and whether a human forced it.
+ */
+function decisionLedgerFields(proposal: Record<string, unknown>): Record<string, unknown> {
+  const replay = proposal.replay as { runId?: unknown } | null | undefined
+  const evidenceDigest = typeof proposal.acceptedEvidenceDigest === 'string'
+    ? proposal.acceptedEvidenceDigest
+    : typeof proposal.evidenceDigest === 'string'
+      ? proposal.evidenceDigest
+      : Array.isArray(proposal.evidenceSnapshot)
+        ? evidenceDigestOf(proposal.evidenceSnapshot as never)
+        : null
+  return {
+    proposalDigest: proposalDigestOf(proposal),
+    ...(evidenceDigest ? { evidenceDigest } : {}),
+    ...(typeof replay?.runId === 'string' && replay.runId !== '' ? { replayRunId: replay.runId } : {}),
+    ...(typeof proposal.beforeHash === 'string' ? { beforeHash: proposal.beforeHash } : {}),
+    ...(typeof proposal.afterHash === 'string' ? { afterHash: proposal.afterHash } : {}),
+    ...(typeof proposal.memoryId === 'string' ? { memoryId: proposal.memoryId } : {}),
+    forced: proposal.forced === true,
+    ...(Array.isArray(proposal.overrode) ? { overrode: proposal.overrode } : {}),
+    ...(typeof proposal.acceptedEvidenceStatus === 'string' ? { evidenceStatusAtAccept: proposal.acceptedEvidenceStatus } : {}),
+  }
+}
+
 export function moveProposal(scope: string, id: unknown, from: string, to: string, extra: Record<string, unknown> = {}, opts: StoreScopeOptions = {}): StoredProposal | null {
   const proposalId = assertProposalId(id)
   extra = { ...decidedAt(to, extra), ...refusalStamp(to, extra), ...extra }
@@ -1045,8 +1348,10 @@ export function moveProposal(scope: string, id: unknown, from: string, to: strin
   const txId = typeof extra.txId === 'string' && extra.txId ? extra.txId : null
   if (!exists(src)) return null
   const proposal: StoredProposal = { ...readJson<StoredProposal>(src), ...extra, status: (extra.status ?? to) as string }
-  writeJson(dest, proposal, writeMode(scope))
+  writeJson(dest, proposal, { ...writeMode(scope), fsync: true })
+  fsyncDir(toDir)
   fs.unlinkSync(src)
+  fsyncDir(fromDir)
   if (!eventId || !ledgerHasEventId(paths.ledger, eventId)) {
     appendLedger(scope, {
       ts: nowIso(),
@@ -1057,6 +1362,7 @@ export function moveProposal(scope: string, id: unknown, from: string, to: strin
       ...(txId ? { txId } : {}),
       ...(eventId ? { eventId } : {}),
       ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
+      ...decisionLedgerFields(proposal as unknown as Record<string, unknown>),
     }, opts)
   }
   return proposal
@@ -1076,10 +1382,14 @@ export function settleProposalIdempotent(scope: string, id: unknown, from: strin
   const src = path.join(fromDir, `${proposalId}.json`)
   const dest = path.join(toDir, `${proposalId}.json`)
   if (exists(dest)) {
-    if (exists(src)) fs.unlinkSync(src)
+    if (exists(src)) {
+      fs.unlinkSync(src)
+      fsyncDir(fromDir)
+    }
     const eventId = typeof extra.eventId === 'string' && extra.eventId ? extra.eventId : null
     const txId = typeof extra.txId === 'string' && extra.txId ? extra.txId : null
     if (eventId && !ledgerHasEventId(paths.ledger, eventId)) {
+      const settled = readJson<StoredProposal | null>(dest)
       appendLedger(scope, {
         ts: nowIso(),
         scope,
@@ -1089,6 +1399,7 @@ export function settleProposalIdempotent(scope: string, id: unknown, from: strin
         ...(txId ? { txId } : {}),
         eventId,
         ...(typeof extra.policyHash === 'string' ? { policyHash: extra.policyHash } : {}),
+        ...decisionLedgerFields((settled ?? { ...extra, id: proposalId, status: to }) as unknown as Record<string, unknown>),
       }, opts)
     }
     return readJson<StoredProposal | null>(dest)

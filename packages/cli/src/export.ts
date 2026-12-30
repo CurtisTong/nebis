@@ -18,7 +18,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { layout, listSkills, readMemory, readSkill, removeSkill, writeSkill } from './store.js'
+import { appendLedger, layout, listSkills, readMemory, readSkill, removeSkill, withStoreLock, writeSkill } from './store.js'
 import { sha256, today } from './util.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import { conflictMarker, oneLine } from './text.js'
@@ -40,9 +40,19 @@ import {
   sameTarget,
   tierOf,
 } from './export-primitives.js'
-import { unusableSkill } from './export-links.js'
+import {
+  hostCopyMatchesEntry,
+  markSnapshotRevoked,
+  readHostManifest,
+  readLocalTombstones,
+  readSnapshotRevocationMarker,
+  recordHostExport,
+  removeHostExport,
+  unusableSkill,
+} from './export-links.js'
 import { computeSkillPackage } from './skill-package.js'
-import type { ExportPlan, TeamSkillLike } from './export-links.js'
+import { isNameLevelRevocation } from './team.js'
+import type { ExportPlan, HostManifestEntry, TeamSkillLike } from './export-links.js'
 import type { MemoryRecord } from './store-memory.js'
 
 export interface IndexEntry {
@@ -124,12 +134,39 @@ export {
  * snapshot so post-export mutations to the team working tree cannot alter the
  * files hosts read through the exported symlink.
  */
-export function materializeTeamSkillSnapshot(sourceDir: string, snapshotDir: string, expectedDigest: string | null = null): { ok: true; dir: string; digest: string | null; reused: boolean } | { ok: false; reason: string } {
+export function materializeTeamSkillSnapshot(
+  sourceDir: string,
+  snapshotDir: string,
+  expectedDigest: string | null = null,
+  { storeRoot = null }: { storeRoot?: string | null } = {},
+): { ok: true; dir: string; digest: string | null; reused: boolean } | { ok: false; reason: string } {
   const pkg = computeSkillPackage(sourceDir)
   if (!pkg.ok || (expectedDigest && pkg.digest !== expectedDigest)) {
     return {
       ok: false,
       reason: `skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+    }
+  }
+  const marker = fs.existsSync(snapshotDir) ? readSnapshotRevocationMarker(snapshotDir) : null
+  if (marker) {
+    return {
+      ok: false,
+      reason: `refusing to reuse revoked/tombstoned snapshot ${snapshotDir} (${String(marker.reason ?? marker.status ?? 'revoked')})`,
+    }
+  }
+  if (storeRoot) {
+    const tombstones = readLocalTombstones(storeRoot)
+    const hit = tombstones.find((entry) =>
+      entry.name === path.basename(snapshotDir) &&
+      (isNameLevelRevocation(entry) ||
+        (entry.packageDigest && entry.packageDigest === (expectedDigest ?? pkg.digest)) ||
+        (entry.sha256 && entry.sha256 === currentSkillMdDigest(sourceDir))),
+    )
+    if (hit) {
+      return {
+        ok: false,
+        reason: `refusing to reuse tombstoned snapshot for ${hit.name} (${hit.reason ?? 'revoked'})`,
+      }
     }
   }
   if (fs.existsSync(snapshotDir)) {
@@ -184,7 +221,67 @@ export function materializeTeamSkillSnapshot(sourceDir: string, snapshotDir: str
   }
 }
 
-export function applyExport(plan: ExportPlan, { write = false }: { write?: boolean } = {}): AppliedExportPlan {
+function currentSkillMdDigest(dir: string): string | null {
+  try {
+    const bytes = fs.readFileSync(path.join(dir, 'SKILL.md'))
+    return sha256(new TextDecoder('utf-8', { fatal: true }).decode(bytes))
+  } catch {
+    return null
+  }
+}
+
+/** Append a persistent cleanup-failure ledger event (REVOCATION-010). */
+export function appendCleanupFailure(
+  scope: string,
+  event: Record<string, unknown>,
+  { cwd = process.cwd(), home }: { cwd?: string; home?: string } = {},
+): void {
+  const record = {
+    ts: new Date().toISOString(),
+    scope,
+    event: typeof event.event === 'string' ? event.event : 'host:cleanup-failed',
+    ...event,
+  }
+  try {
+    withStoreLock(scope, () => appendLedger(scope, record as never, { cwd, home }), { cwd, home })
+  } catch {
+    /* the command still exits non-zero and doctor re-scans; ledger errors surface there */
+  }
+}
+
+function hostExportEntry(
+  plan: ExportPlan & { contentDigest?: string },
+  desiredTarget: string,
+  storeRoot: string,
+  scope: string | null,
+): HostManifestEntry | null {
+  if (!storeRoot) return null
+  const dir = plan.snapshotSource ?? plan.source
+  const digest = currentSkillMdDigest(dir)
+  let packageDigest: string | null = plan.packageDigest ?? null
+  try {
+    const pkg = computeSkillPackage(dir)
+    if (pkg.ok) packageDigest = pkg.digest
+  } catch {
+    /* keep plan digest */
+  }
+  return {
+    target: plan.target ?? plan.id ?? plan.label ?? null,
+    dest: plan.dest,
+    skill: plan.skill,
+    level: plan.level ?? scope ?? null,
+    digest,
+    packageDigest,
+    source: realOrSelf(desiredTarget),
+    exportedAt: new Date().toISOString(),
+    scope: scope ?? plan.level ?? null,
+  }
+}
+
+export function applyExport(
+  plan: ExportPlan & { contentDigest?: string },
+  { write = false, storeRoot = null, scope = null }: { write?: boolean; storeRoot?: string | null; scope?: string | null } = {},
+): AppliedExportPlan {
   if (!['create', 'remove'].includes(plan.action)) return { ...plan, applied: false }
   if (!write) return { ...plan, applied: false, dryRun: true }
 
@@ -211,19 +308,33 @@ export function applyExport(plan: ExportPlan, { write = false }: { write?: boole
         }
         return { ...plan, action: 'error', reason: 'target appeared during export', applied: false }
       }
-      if (plan.packageDigest) {
-        const pkg = computeSkillPackage(plan.source)
-        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+      if (plan.level === 'team' && plan.contentDigest) {
+        const current = currentSkillMdDigest(plan.source)
+        if (current !== plan.contentDigest) {
           return {
             ...plan,
             action: 'error',
-            reason: `not exported: skill package changed after admission (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+            reason: `team-content-changed: skills/${plan.skill}/SKILL.md changed after admission (admitted ${plan.contentDigest}, now ${current ?? 'unreadable'})`,
+            applied: false,
+          }
+        }
+      }
+      if (plan.packageDigest) {
+        const pkg = computeSkillPackage(plan.source)
+        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+          const detail = pkg.digest ?? pkg.issues.map((item) => item.code).join(',')
+          return {
+            ...plan,
+            action: 'error',
+            reason: plan.level === 'team'
+              ? `team-content-changed: skill package changed after admission (${detail})`
+              : `not exported: skill package changed after admission (${detail})`,
             applied: false,
           }
         }
       }
       if (plan.snapshotSource) {
-        const snap = materializeTeamSkillSnapshot(plan.source, plan.snapshotSource, plan.packageDigest ?? null)
+        const snap = materializeTeamSkillSnapshot(plan.source, plan.snapshotSource, plan.packageDigest ?? null, { storeRoot })
         if (!snap.ok) {
           return {
             ...plan,
@@ -305,18 +416,68 @@ export function applyExport(plan: ExportPlan, { write = false }: { write?: boole
           applied: false,
         }
       }
-      if (plan.packageDigest) {
-        const pkg = computeSkillPackage(plan.source)
-        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+      if (plan.level === 'team' && plan.contentDigest) {
+        const current = currentSkillMdDigest(plan.source)
+        if (current !== plan.contentDigest) {
           fs.rmSync(plan.dest, { force: true })
           return {
             ...plan,
             action: 'error',
-            reason: `skill package changed while exporting; link removed (${pkg.digest ?? pkg.issues.map((item) => item.code).join(',')})`,
+            reason: `team-content-changed: skills/${plan.skill}/SKILL.md changed while exporting; link removed (admitted ${plan.contentDigest}, now ${current ?? 'unreadable'})`,
             applied: false,
           }
         }
       }
+      if (plan.packageDigest) {
+        const pkg = computeSkillPackage(plan.source)
+        if (!pkg.ok || pkg.digest !== plan.packageDigest) {
+          fs.rmSync(plan.dest, { force: true })
+          const detail = pkg.digest ?? pkg.issues.map((item) => item.code).join(',')
+          return {
+            ...plan,
+            action: 'error',
+            reason: plan.level === 'team'
+              ? `team-content-changed: skill package changed while exporting; link removed (${detail})`
+              : `skill package changed while exporting; link removed (${detail})`,
+            applied: false,
+          }
+        }
+      }
+      if (storeRoot) {
+        const entry = hostExportEntry(plan, desiredTarget, storeRoot, scope)
+        if (entry) recordHostExport(storeRoot, entry)
+      }
+    } else if (plan.copy) {
+      // Managed host copy (non-symlink): only delete after re-verifying that
+      // the directory still matches the digest recorded when it was exported.
+      const current = lstat(plan.dest)
+      if (!current) return { ...plan, action: 'missing', applied: false, reason: 'copy already gone' }
+      if (isLink(plan.dest, current)) {
+        return { ...plan, action: 'skip', applied: false, reason: 'host copy was replaced by a symlink' }
+      }
+      const pseudoEntry: HostManifestEntry = {
+        target: plan.target ?? plan.id ?? null,
+        dest: plan.dest,
+        skill: plan.skill,
+        level: plan.level ?? null,
+        digest: plan.expectedDigest ?? null,
+        packageDigest: plan.expectedPackageDigest ?? null,
+        source: plan.source,
+        exportedAt: new Date().toISOString(),
+      }
+      if (plan.expectedDigest || plan.expectedPackageDigest) {
+        if (!hostCopyMatchesEntry(pseudoEntry, plan.dest)) {
+          return {
+            ...plan,
+            action: 'error',
+            cleanup: true,
+            reason: 'host-copy-changed: managed host copy content no longer matches the recorded export digest; left untouched',
+            applied: false,
+          }
+        }
+      }
+      fs.rmSync(plan.dest, { recursive: true, force: true })
+      if (storeRoot) removeHostExport(storeRoot, plan.dest)
     } else {
       // 计划生成之后路径可能已被替换，删除前再核对一次。
       const current = lstat(plan.dest)
@@ -325,6 +486,19 @@ export function applyExport(plan: ExportPlan, { write = false }: { write?: boole
         return { ...plan, action: 'skip', applied: false, reason: 'target changed during export' }
       }
       fs.unlinkSync(plan.dest)
+      if (storeRoot) removeHostExport(storeRoot, plan.dest)
+      if (plan.revocation) {
+        const snapshotRootMarker = `${path.sep}exports${path.sep}snapshots${path.sep}`
+        if (plan.source.includes(snapshotRootMarker)) {
+          markSnapshotRevoked(plan.source, {
+            name: plan.skill,
+            version: plan.revokedVersion ?? plan.revocation?.version ?? null,
+            packageDigest: plan.revokedPackageDigest ?? plan.revocation?.packageDigest ?? null,
+            revokedAt: plan.revokedAt ?? plan.revocation?.revokedAt ?? plan.revocation?.since ?? null,
+            reason: plan.revocation?.reason ?? plan.reason ?? null,
+          })
+        }
+      }
     }
     return { ...plan, applied: true }
   } catch (err) {

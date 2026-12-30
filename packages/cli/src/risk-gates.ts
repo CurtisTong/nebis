@@ -6,9 +6,11 @@ import { fileURLToPath } from 'node:url'
 import { oneLine } from './text.js'
 import { hasValidBeforeAfter } from './validate.js'
 import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, allAdapters } from './adapters.js'
-import { DEFAULTS, resolveSkillVerification } from './risk-config.js'
+import { DEFAULTS, resolveSkillVerification, teamRequiresReplay } from './risk-config.js'
 import { digestPinned, isolatedExecutor, isolationLabel } from './risk-executor.js'
 import { isBaselineUnscored, runBlocker } from './risk-evidence.js'
+import { evaluatorSummaryOf } from './replay-contract.js'
+import { decideReplayVerdict } from './replay-stats.js'
 import type { ReplayRunRecord } from './replay-contract.js'
 import type { RiskProposalLike } from './types.js'
 
@@ -280,11 +282,18 @@ export function passesGate(
     return { pass: true, reason: 'memory-review-is-human' }
   }
   if (p.scope === 'skill' && !replayRun) {
+    // A cited run that is no longer readable must not fall through to the
+    // before-after path: that would downgrade L2 proof to a text pair without a
+    // human override. `--force` can still cross it and records `overrode`.
+    const citedRun = p.replay?.runId
+    if (p.replay?.runMissing === true || (typeof citedRun === 'string' && citedRun !== '')) {
+      return { pass: false, reason: 'replay-run-missing' }
+    }
     const resolved = resolveSkillVerification(proposal, cfg)
     if (resolved.required === 'replay') {
       return {
         pass: false,
-        reason: resolved.ruleIndex !== null ? 'replay-required-by-policy' : 'replay-run-missing',
+        reason: resolved.ruleIndex !== null || teamRequiresReplay(cfg) ? 'replay-required-by-policy' : 'replay-run-missing',
       }
     }
     if (p.verification === 'before-after') {
@@ -322,6 +331,15 @@ export function passesGate(
     if (verified !== true) return { pass: false, reason: 'replay-candidate-unbound' }
     // The numbers must still be about the card on disk: an edited card is a
     // different measurement, not a stronger one.
+    if (p.replay?.taskStatus === 'missing') {
+      return { pass: false, reason: `replay-task-missing(${p.replay.task ?? 'unknown'})` }
+    }
+    if (p.replay?.taskStatus === 'unreadable') {
+      return { pass: false, reason: `replay-task-unreadable(${p.replay.task ?? 'unknown'})` }
+    }
+    if (p.replay?.taskStatus === 'invalid') {
+      return { pass: false, reason: `replay-task-invalid(${p.replay.task ?? 'unknown'})` }
+    }
     if (p.replay?.taskChanged === true) {
       return { pass: false, reason: `replay-task-changed(${p.replay.task ?? 'unknown'})` }
     }
@@ -347,11 +365,67 @@ export function passesGate(
   if (replayRun.input === 'artifact-stdin' && replayRun.targetHash === null && p.action !== 'add') {
     return { pass: false, reason: 'replay-baseline-unmeasured(missing targetHash)' }
   }
+  // Integrity/meta checks from `hydrateReplay`. Pure-function callers that pass
+  // a synthetic run without this metadata keep the old behaviour.
+  if (p.replay?.integrity === 'bad') {
+    return {
+      pass: false,
+      reason: `replay-run-integrity-failed(${String(p.replay.integrityReason ?? 'unknown')})`,
+    }
+  }
+  if (p.replay?.verdictInconsistent === true) return { pass: false, reason: 'replay-verdict-inconsistent' }
+  if (p.replay?.legacy === true) return { pass: false, reason: 'replay-run-legacy' }
+  if (p.replay?.runStale === true) {
+    return { pass: false, reason: `replay-run-stale(${String(p.replay.runAgeDays ?? '?')}d)` }
+  }
+  if (p.replay?.foreign === true) return { pass: false, reason: 'replay-run-foreign' }
+  if (p.replay?.inputChanged === true) return { pass: false, reason: 'replay-input-changed-during-run' }
+  if (Array.isArray(p.replay?.cardMismatch) && p.replay.cardMismatch.length > 0) {
+    return { pass: false, reason: `replay-card-mismatch(${p.replay.cardMismatch.join(', ')})` }
+  }
+  // SPEC-23: L2 requires an Evaluator Contract (assertions) and a receipt
+  // bound to the run's evaluator/input digests. A legacy card still runs and
+  // can be inspected, but it is not L2 evidence unless the operator explicitly
+  // opted in (`REPLAY_ALLOW_LEGACY_EVALUATOR`) or recorded that choice on the run.
+  const evaluator = evaluatorSummaryOf(replayRun)
+  // Legacy mode is a property the run recorded when it was executed
+  // (`REPLAY_ALLOW_LEGACY_EVALUATOR` at run time). Reading the live config here
+  // would let a later config change turn a refused run into L2 and would make
+  // `show` (which reads the run) disagree with `accept`. A human who wants to
+  // admit a legacy run after the fact uses `--force`, which records `overrode`.
+  const legacyAllowed = evaluator.legacyAllowed === true
+  if (!evaluator.ok) {
+    if (!(evaluator.legacy && legacyAllowed)) {
+      const evaluatorReason = evaluator.reason ?? 'replay-evaluator-contract-missing'
+      // If the baseline also never produced a measurable score, name both
+      // facts: the receipt is missing/invalid *and* the baseline is unscored.
+      if (isBaselineUnscored(replayRun)) {
+        const baselineReason = `replay-baseline-unmeasured(${
+          replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'
+        })`
+        return { pass: false, reason: `${baselineReason}; ${evaluatorReason}` }
+      }
+      return { pass: false, reason: evaluatorReason }
+    }
+  }
+  const legacyMode = evaluator.legacy && legacyAllowed
+  // The evaluator check comes first: a card with no contract/assertions is
+  // refused as `replay-evaluator-contract-missing` even when its baseline also
+  // scored 0/n. Explicit legacy mode falls through to the baseline check.
   if (isBaselineUnscored(replayRun)) {
     return {
       pass: false,
       reason: `replay-baseline-unmeasured(${replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'})`,
     }
+  }
+  // A baseline that writes state the candidate later reads is not an
+  // independent sample; reject the statistical claim before the verdict can
+  // make it look like an improvement.
+  // State contamination means the samples are not independent; that is a
+  // property of the measurement, not of the evaluator contract, so legacy mode
+  // does not excuse it (an old run without the field simply has `false`).
+  if (replayRun.stateContaminated === true) {
+    return { pass: false, reason: 'replay-state-contaminated' }
   }
   if (replayRun.verdict !== 'improved') return { pass: false, reason: `replay-not-improved(${replayRun.verdict ?? 'missing'})` }
   const runs = Number(replayRun.runs ?? 0)
@@ -367,6 +441,69 @@ export function passesGate(
     }
   }
   const sigma = Number(replayRun.sigma ?? 0)
+  if (!legacyMode) {
+    // New-contract runs carry a statistical decision made at run time from the
+    // card's pre-registered parameters (`alpha`, `minPassDelta`). The gate must
+    // judge the run by what was declared before the samples existed: reading
+    // the live config here would let a later `REPLAY_ALPHA` or
+    // `REPLAY_MIN_PASS_DELTA` turn a refused run into L2 (and would make
+    // `show`/`accept` disagree). Recompute from the recorded samples with the
+    // run's own parameters, so a hand-edited `test.significant` cannot replace
+    // the evidence it summarises.
+    let significant: boolean | undefined
+    let pValue: number | null = null
+    let alpha = 0.05
+    const recordedTest = replayRun.test
+    if (recordedTest && typeof recordedTest === 'object' && typeof recordedTest.alpha === 'number') {
+      alpha = recordedTest.alpha
+    }
+    const preRegisteredMinPassDelta =
+      (replayRun.minPassDelta ?? null) as number | null
+    const baselineResults = replayRun.baseline?.results
+    const candidateResults = replayRun.candidate?.results
+    if (
+      Array.isArray(baselineResults) &&
+      Array.isArray(candidateResults) &&
+      baselineResults.length > 0 &&
+      candidateResults.length > 0
+    ) {
+      // Recompute from the samples; a hand-edited `test.significant` must not
+      // replace the evidence it summarises.
+      const decision = decideReplayVerdict({
+        scoreType: typeof replayRun.score === 'string' ? replayRun.score : (replayRun.scoreSpec?.type ?? 'exit'),
+        mode: replayRun.scoreSpec?.mode,
+        baselineScores: baselineResults.map((entry) => Number(entry?.score)).filter((value) => Number.isFinite(value)),
+        candidateScores: candidateResults.map((entry) => Number(entry?.score)).filter((value) => Number.isFinite(value)),
+        runs: Number(replayRun.runs ?? 0),
+        minEffect: replayRun.minEffect as number | null | undefined,
+        minPassDelta: preRegisteredMinPassDelta,
+        alpha,
+      })
+      significant = decision.test.significant
+      pValue = decision.test.pValue
+      alpha = decision.test.alpha
+    } else if (recordedTest && typeof recordedTest === 'object' && typeof recordedTest.significant === 'boolean') {
+      // Hydrated replay metadata carries the already-recomputed decision but no
+      // samples; `hydrateReplay` recomputes from the run file and flags
+      // `verdictInconsistent` when the recorded decision disagrees.
+      significant = recordedTest.significant
+      pValue = typeof recordedTest.pValue === 'number' ? recordedTest.pValue : null
+    }
+    if (significant !== true) {
+      const detail = pValue !== null ? `p=${pValue.toFixed(4)}, alpha=${alpha}` : `n=${Number(replayRun.runs ?? 0)}`
+      return { pass: false, reason: `replay-not-significant(${detail})` }
+    }
+    const rawDelta = replayRun.delta
+    const deltaValue =
+      typeof rawDelta === 'number' && Number.isFinite(rawDelta)
+        ? rawDelta
+        : Number(replayRun.candidate?.mean ?? 0) - Number(replayRun.baseline?.mean ?? 0)
+    const minEffect = Number(replayRun.minEffect)
+    if (Number.isFinite(minEffect) && minEffect > 0 && !(deltaValue >= minEffect)) {
+      return { pass: false, reason: `below-min-effect(delta=${deltaValue.toFixed(4)}, min=${minEffect})` }
+    }
+    return { pass: true, delta: deltaValue, sigma, runId: replayRun.id ?? null }
+  }
   // What the difference is compared against. A run written by this kernel records
   // its standard error, which accounts for the sample size; a run from before
   // that field only has the pooled sigma, and is judged the old way rather than
@@ -374,6 +511,12 @@ export function passesGate(
   const se = Number(replayRun.se)
   const spread = Number.isFinite(se) && se > 0 ? se : sigma
   const spreadLabel = Number.isFinite(se) && se > 0 ? 'se' : 'sigma'
+  // A legacy run records the multiplier it was judged by; only an older run
+  // without the field falls back to the live config (and then the default).
+  const legacyMultiplier =
+    Number.isFinite(Number(replayRun.sigmaMultiplier)) && Number(replayRun.sigmaMultiplier) > 0
+      ? Number(replayRun.sigmaMultiplier)
+      : cfg.SIGMA_MULTIPLIER
   const rawDelta = replayRun.delta
   const delta = typeof rawDelta === 'number' && Number.isFinite(rawDelta)
     ? rawDelta
@@ -381,12 +524,14 @@ export function passesGate(
   // An exit card's verdict is its pass counts. It has no noise floor to measure —
   // three passes are 100% with zero variance — and demanding one is what blocked
   // every binary task, including the 0/3 -> 3/3 sweep the gate exists to admit.
-  if (replayRun.score !== 'exit') {
+  const isBinarySemanticLegacy =
+    replayRun.score === 'semantic' && (replayRun.scoreSpec?.mode ?? 'binary') === 'binary'
+  if (replayRun.score !== 'exit' && !isBinarySemanticLegacy) {
     if (!(spread > 0)) return { pass: false, reason: 'replay-noise-floor-not-measured(sigma=0)' }
-    if (!(delta > cfg.SIGMA_MULTIPLIER * spread)) {
+    if (!(delta > legacyMultiplier * spread)) {
       return {
         pass: false,
-        reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${cfg.SIGMA_MULTIPLIER}${spreadLabel}=${(cfg.SIGMA_MULTIPLIER * spread).toFixed(4)})`,
+        reason: `below-noise-floor(delta=${delta.toFixed(4)}, ${legacyMultiplier}${spreadLabel}=${(legacyMultiplier * spread).toFixed(4)})`,
       }
     }
     // A card may also ask for a smallest gain worth adopting. Statistical

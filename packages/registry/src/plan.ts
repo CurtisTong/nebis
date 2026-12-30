@@ -289,6 +289,12 @@ export function previousGovernance(outDir: string): TeamManifest | null {
     generatedBy: typeof parsed.generatedBy === 'string' ? parsed.generatedBy : null,
     sources: Array.isArray(parsed.sources) ? (parsed.sources as string[]) : [],
     skills,
+    ...(Array.isArray(parsed.revokedVersions)
+      ? { revokedVersions: (parsed.revokedVersions as unknown[]).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item) && typeof (item as { name?: unknown }).name === 'string')) as never }
+      : {}),
+    ...(Array.isArray(parsed.tombstones)
+      ? { tombstones: (parsed.tombstones as unknown[]).filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && !Array.isArray(item) && typeof (item as { name?: unknown }).name === 'string')) as never }
+      : {}),
     provenance: parsed.provenance && typeof parsed.provenance === 'object' && !Array.isArray(parsed.provenance)
       ? (parsed.provenance as Record<string, unknown>) : {},
     resolutions: (parsed.resolutions as Record<string, ResolutionDecision> | undefined) ?? {},
@@ -382,11 +388,18 @@ export function planPublish({ stores, previous = null, allow = [], deny = [], mi
       skipped.push({ name, reason: 'denied-by-operator' })
       continue
     }
-    if (previousStatus === 'revoked' && !allowSet.has(name)) {
-      skipped.push({ name, reason: 'revoked-in-previous-manifest', previousReason: governed[name]?.reason ?? null })
-      continue
-    }
     const hashes = [...new Set(entry.copies.map((copy) => copy.hash))].sort()
+    if (previousStatus === 'revoked' && !allowSet.has(name)) {
+      // A revoked name stays blocked for the same/unbumped body (no sha256
+      // match or unchanged content), but a genuinely new version may publish
+      // while the old version's tombstone is preserved (REVOCATION-003).
+      const priorSha = typeof governed[name]?.sha256 === 'string' ? governed[name].sha256 : null
+      const isNewVersion = priorSha !== null && hashes.length === 1 && hashes[0] !== priorSha
+      if (!isNewVersion) {
+        skipped.push({ name, reason: 'revoked-in-previous-manifest', previousReason: governed[name]?.reason ?? null })
+        continue
+      }
+    }
     if (hashes.length > 1) {
       const groupsWithText = hashes.map((hash) => ({
         hash,

@@ -402,23 +402,26 @@ check('schedule plans the audit slot and emits a unit without installing it', ()
 })
 
 check('config enforces the gate and skill budget', () => {
-  const runGate = { id: 'r-x', target: 's', runs: 3, sigma: 0.02, delta: 0.4, verdict: 'improved', score: 'number' }
+  const legacyCfg = { REPLAY_ALLOW_LEGACY_EVALUATOR: true }
+  // SPEC-23: a legacy run records the opt-in when it was executed; the gate
+  // judges by the run's recorded flag, not the live config.
+  const runGate = { id: 'r-x', target: 's', runs: 3, sigma: 0.02, delta: 0.4, verdict: 'improved', score: 'number', legacyEvaluatorAllowed: true }
   const bound = { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: true } }
-  if (!passesGate(bound, {}, runGate).pass) {
+  if (!passesGate(bound, legacyCfg, runGate).pass) {
     throw new Error('default gate rejected a valid run')
   }
-  if (passesGate(bound, { SIGMA_MULTIPLIER: 100 }, runGate).pass) {
+  if (passesGate(bound, { ...legacyCfg, SIGMA_MULTIPLIER: 100 }, runGate).pass) {
     throw new Error('SIGMA_MULTIPLIER was ignored')
   }
   // A run that cannot name the body it measured is not evidence about this
   // patch, however good its numbers are.
-  const unbound = passesGate({ scope: 'skill', action: 'add', target: 's' }, {}, runGate)
+  const unbound = passesGate({ scope: 'skill', action: 'add', target: 's' }, legacyCfg, runGate)
   if (unbound.pass || !/replay-candidate-unbound/.test(unbound.reason)) {
     throw new Error(`an unbound run passed: ${JSON.stringify(unbound)}`)
   }
   const mismatched = passesGate(
     { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: false, candidateHash: 'a', candidateExpected: 'b' } },
-    {},
+    legacyCfg,
     runGate,
   )
   if (mismatched.pass || !/replay-candidate-mismatch/.test(mismatched.reason)) {
@@ -428,19 +431,19 @@ check('config enforces the gate and skill budget', () => {
   // Same delta and sigma, twice the samples: the difference is still the same,
   // but the uncertainty about it is smaller, and that is what the gate should
   // read.
-  const threeRuns = passesGate(bound, {}, { ...runGate, se: 0.2, delta: 0.5 })
-  const tenRuns = passesGate(bound, {}, { ...runGate, se: 0.05, delta: 0.5 })
+  const threeRuns = passesGate(bound, legacyCfg, { ...runGate, se: 0.2, delta: 0.5 })
+  const tenRuns = passesGate(bound, legacyCfg, { ...runGate, se: 0.05, delta: 0.5 })
   if (!threeRuns.pass) throw new Error(`a 2.5se gain did not pass: ${threeRuns.reason}`)
   if (!tenRuns.pass) throw new Error(`a 10se gain did not pass: ${tenRuns.reason}`)
-  const weak = passesGate(bound, {}, { ...runGate, se: 0.3, delta: 0.5 })
+  const weak = passesGate(bound, legacyCfg, { ...runGate, se: 0.3, delta: 0.5 })
   if (weak.pass) throw new Error('a gain inside the interval passed')
   if (!/2se=0\.6000/.test(weak.reason)) throw new Error(`the reason names sigma instead of se: ${weak.reason}`)
   // An exit card is judged on pass counts; it has no sigma to measure, and the
   // sigma floor used to block every binary task.
   const binary = passesGate(
     { scope: 'skill', action: 'add', target: 's', replay: { candidateVerified: true } },
-    {},
-    { id: 'r-e', target: 's', runs: 3, sigma: 0, delta: 2 / 3, verdict: 'improved', score: 'exit', passes: { baseline: 1, candidate: 3 } },
+    legacyCfg,
+    { id: 'r-e', target: 's', runs: 3, sigma: 0, delta: 2 / 3, verdict: 'improved', score: 'exit', passes: { baseline: 1, candidate: 3 }, legacyEvaluatorAllowed: true },
   )
   if (!binary.pass) throw new Error(`a clean binary sweep was blocked: ${binary.reason}`)
   if (validateBudget({ skills: 16 }, { MAX_SKILLS: 15 }).ok) throw new Error('MAX_SKILLS was ignored')
@@ -455,11 +458,12 @@ check('config enforces the gate and skill budget', () => {
     sigma: 0.5,
     delta: 5,
     verdict: 'improved',
+    legacyEvaluatorAllowed: true,
   }
-  const weakened = passesGate(bound, { SIGMA_MULTIPLIER: 2 }, noisy)
+  const weakened = passesGate(bound, { ...legacyCfg, SIGMA_MULTIPLIER: 2 }, noisy)
   if (weakened.pass) throw new Error('a weakened run passed the gate')
   if (!/run-weakened\(3\/8/.test(weakened.reason)) throw new Error(`reason=${weakened.reason}`)
-  const full = passesGate(bound, { SIGMA_MULTIPLIER: 2 }, { ...noisy, runs: 8, runsOverridden: false })
+  const full = passesGate(bound, { ...legacyCfg, SIGMA_MULTIPLIER: 2 }, { ...noisy, runs: 8, runsOverridden: false })
   if (!full.pass) throw new Error(`a full-strength run was blocked: ${full.reason}`)
 
   if (validateBudget({ skills: 1, descPct: 2 }, { SKILL_DESC_BUDGET_PCT: 1 }).ok) {
@@ -2286,9 +2290,13 @@ check('a replay run records whether it beat the card on evidence size', () => {
 
 check('a run that lowered the card\'s sample size is blocked at accept', () => {
   const dir = path.join(sandbox, 'weakened')
-  const counter = path.join(dir, 'counter')
+  fs.mkdirSync(dir)
+  // The counters live outside the sample workspace; a card that writes into
+  // its own workspace is state-contaminated and refused even in legacy mode.
+  const counter = path.join(sandbox, 'weakened-counter')
   fs.mkdirSync(counter, { recursive: true })
   run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }))
   observe(dir)
   const base = `n=$(cat ${counter}/b 2>/dev/null || echo 0); echo $n; echo $((n+1)) > ${counter}/b`
   const cand = `m=$(cat ${counter}/c 2>/dev/null || echo 100); echo $m; echo $((m+1)) > ${counter}/c`
@@ -4567,6 +4575,7 @@ check('every --json shape matches the documented contract', () => {
     propose: () => propose('p-20261205-400'),
     'proposal list': () => run(['proposal', 'list', '--json'], { cwd: dir }),
     'proposal show': () => run(['proposal', 'show', 'p-20261205-400', '--json'], { cwd: dir }),
+    'proposal verify': () => run(['proposal', 'verify', 'p-20261205-400', '--json'], { cwd: dir }),
     'proposal accept': () => run(['proposal', 'accept', 'p-20261205-400', '--force', '--json'], { cwd: dir }),
     report: () => run(['report', '--json'], { cwd: dir }),
     'report --write': () => run(['report', '--write', '--json'], { cwd: dir }),
@@ -4762,6 +4771,8 @@ check('SKILL.md and README describe the commands that exist', () => {
       // `--list` is the provider listing mode named in the docs; it is not a
       // nebis flag of the command being checked.
       .filter((flag) => flag !== 'list')
+      // `npm publish --ignore-scripts` documents the release gate, not a nebis flag.
+      .filter((flag) => flag !== 'ignore-scripts')
       // `nebis-ledger`'s own flags, named in the README because the ledger ships
       // in this repo: `render --html --from … --out …`, and `--in` for an
       // archived ledger. They belong to a different binary, so they are not in
@@ -5277,6 +5288,13 @@ check('a low-risk memory proposal is accepted', () => {
 check('a replay task produces a kernel-written run with a measured noise floor', () => {
   const replayCase = path.join(work, 'replay-case')
   fs.mkdirSync(replayCase)
+  // SPEC-23: this legacy numeric fixture (and the proposals citing its run
+  // below) predates the Evaluator Contract; opt into explicit legacy mode for
+  // the shared `work` sandbox. Contract-backed runs are covered elsewhere.
+  fs.writeFileSync(
+    path.join(work, '.nebis', 'config.json'),
+    JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }),
+  )
   // The card names the body it means to test; the run hashes it before executing
   // anything, so a proposal can only cite numbers about that body. Paths resolve
   // against the project root, which is where `.nebis/` lives.
@@ -5288,8 +5306,11 @@ check('a replay task produces a kernel-written run with a measured noise floor',
     runs: 3,
     score: { type: 'number' },
     cwd: 'replay-case',
+    // The sample counter lives outside the sample workspace (`replay-case`), so
+    // the legacy run is not state-contaminated.
+    env: { NEBIS_TEST_COUNTER: path.join(work, 'maven-counter.txt') },
     baseline: {
-      cmd: "n=$(cat .n 2>/dev/null || echo 0); n=$((n+1)); echo $n > .n; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac",
+      cmd: 'n=$(cat "$NEBIS_TEST_COUNTER" 2>/dev/null || echo 0); n=$((n+1)); echo $n > "$NEBIS_TEST_COUNTER"; case $n in 1) echo 0.50;; 2) echo 0.48;; *) echo 0.52;; esac',
     },
     candidate: { cmd: 'echo 0.90', artifact: '.nebis/replay/candidates/maven-jdk8.md' },
   }
@@ -5328,6 +5349,7 @@ check('an exit card records pass counts and a clean sweep passes the gate', () =
   const dir = path.join(sandbox, 'exitreplay')
   fs.mkdirSync(dir)
   run(['init', '--json'], { cwd: dir })
+  fs.writeFileSync(path.join(dir, '.nebis', 'config.json'), JSON.stringify({ REPLAY_ALLOW_LEGACY_EVALUATOR: true }))
   const body = '---\nname: fix-build\ndescription: build first\n---\nRun the build before editing.\n'
   fs.mkdirSync(path.join(dir, '.nebis', 'replay', 'candidates'), { recursive: true })
   fs.writeFileSync(path.join(dir, '.nebis', 'replay', 'candidates', 'fix-build.md'), body)

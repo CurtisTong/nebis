@@ -95,6 +95,9 @@ export function cmdGc(flags: CliFlags, cwd: string) {
     `scope: ${scope}`,
     ...Object.entries(result.plans).map(([name, files]) => `${name.padEnd(12)} ${String(files.length).padStart(4)}`),
     `usage        ${String(result.usage.dropped).padStart(4)}`,
+    ...(result.pinnedQueueDays?.length
+      ? [`pinned queue ${String(result.pinnedQueueDays.length).padStart(4)}  (${result.pinnedQueueDays.join(', ')})`]
+      : []),
     // What `gc` kept of the removed files: the only record of a window that
     // retention just deleted. A dry run prints the count it would write.
     `stats        ${String(result.stats?.planned ?? 0).padStart(4)}` +
@@ -123,6 +126,9 @@ export function cmdGc(flags: CliFlags, cwd: string) {
       usage: result.usage.dropped,
     },
     plans: result.plans,
+    pinned: {
+      queueDays: result.pinnedQueueDays ?? [],
+    },
     usage: { file: result.usage.file, dropped: result.usage.dropped },
     // `planned` counts the rows this run would write, `recorded` the ones it
     // wrote: a difference is a store the report will under-count, and saying

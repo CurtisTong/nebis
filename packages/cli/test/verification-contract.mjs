@@ -8,7 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { runReplay, validateReplayTask, verifyReplayContract } from '../dist/replay.js'
+import { replayRunDigest, runReplay, validateReplayTask, verifyReplayContract } from '../dist/replay.js'
 import { hydrateReplay, verificationStatusOf } from '../dist/proposal-validate.js'
 import {
   GATE_TIERS,
@@ -21,6 +21,26 @@ import { evaluateE2E } from '../../../benchmarks/eval-e2e.mjs'
 import { classify, passesGate } from '../dist/risk.js'
 import { initScope, layout, writeReplayRun } from '../dist/store.js'
 import { sha256 } from '../dist/util.js'
+
+// SPEC-23: synthetic replay metadata must carry the Evaluator Contract summary
+// and statistical decision the real gate now requires.
+const VALID_EVALUATOR = {
+  contractPresent: true,
+  assertions: [{ id: 'candidate-behavior', description: 'candidate behavior', required: true }],
+  assertionCount: 1,
+  minAssertions: 1,
+  rejectEmptyAssertions: true,
+  receiptRequired: true,
+  legacy: false,
+  legacyAllowed: false,
+  ok: true,
+  reason: null,
+  reasons: [],
+  requiredAssertions: ['candidate-behavior'],
+  failedRequired: [],
+  receipts: { baseline: 3, candidate: 3, valid: 6, expected: 6 },
+}
+const VALID_TEST = { kind: 'fisher', alpha: 0.05, pValue: 0.05, significant: true }
 
 test('N-004: verificationStatusOf distinguishes behavioral vs structural vs unverified levels', () => {
   const structuralBeforeAfter = verificationStatusOf({
@@ -39,7 +59,7 @@ test('N-004: verificationStatusOf distinguishes behavioral vs structural vs unve
   assert.equal(unverified.level, 'unverified')
 
   const body = '---\nname: check-skill\ndescription: check.\n---\n\nBody.\n'
-  const behavioral = verificationStatusOf({
+  const behavioralProposal = {
     scope: 'skill',
     action: 'add',
     target: 'check-skill',
@@ -55,6 +75,8 @@ test('N-004: verificationStatusOf distinguishes behavioral vs structural vs unve
       sigma: 0,
       target: 'check-skill',
       candidateVerified: true,
+      evaluator: VALID_EVALUATOR,
+      test: VALID_TEST,
       stale: false,
       verifiable: true,
       taskChanged: false,
@@ -65,7 +87,10 @@ test('N-004: verificationStatusOf distinguishes behavioral vs structural vs unve
       baseline: 0,
       candidate: 1,
     },
-  })
+  }
+  // SPEC-24: L2 needs the full run re-read; the stored replay snapshot alone is
+  // not proof.
+  const behavioral = verificationStatusOf(behavioralProposal, { replayRun: behavioralProposal.replay })
   assert.equal(behavioral.level, 'behavioral')
   assert.equal(behavioral.verified, true)
 })
@@ -84,9 +109,12 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
   const fixtureFile = path.join(project, 'fixtures', 'case.json')
   const evalScript = path.join(project, 'fixtures', 'eval.mjs')
   fs.writeFileSync(fixtureFile, JSON.stringify({ input: 'v1' }), 'utf8')
+  // The sample counter lives outside the workspace: this legacy fixture must
+  // not be state-contaminated (contamination is refused even in legacy mode).
+  const counter = path.join(root, 'n004-counter.txt')
   fs.writeFileSync(
     evalScript,
-    'import fs from "node:fs"; const f = "fixtures/.n"; const n = fs.existsSync(f) ? Number(fs.readFileSync(f,"utf8")) : 0; fs.writeFileSync(f, String(n+1)); console.log(process.argv[2] === "candidate" ? (((n >> 1) % 2 === 0) ? 10 : 9) : (((n >> 1) % 2 === 0) ? 2 : 1));\n',
+    'import fs from "node:fs"; const f = process.env.NEBIS_TEST_COUNTER; const n = fs.existsSync(f) ? Number(fs.readFileSync(f,"utf8")) : 0; fs.writeFileSync(f, String(n+1)); console.log(process.argv[2] === "candidate" ? (((n >> 1) % 2 === 0) ? 10 : 9) : (((n >> 1) % 2 === 0) ? 2 : 1));\n',
     'utf8',
   )
 
@@ -96,10 +124,11 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
 
   const task = validateReplayTask(
     {
-      id: 'contract-task',
+      id: 'rt-contract',
       target: 'contract-skill',
       runs: 3,
       score: { type: 'number' },
+      env: { NEBIS_TEST_COUNTER: counter },
       baseline: { cmd: `node fixtures/eval.mjs baseline` },
       candidate: { cmd: `node fixtures/eval.mjs candidate`, artifact: candFile },
       contract: {
@@ -108,15 +137,18 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
         evaluatorVersion: '1.0.0',
       },
     },
-    'contract-task',
+    'rt-contract',
   )
   fs.writeFileSync(
-    path.join(layout('project', { cwd: project }).replayTasks, 'contract-task.json'),
+    path.join(layout('project', { cwd: project }).replayTasks, 'rt-contract.json'),
     JSON.stringify(task, null, 2),
     'utf8',
   )
 
-  const run = runReplay(task, { cwd: project, config: {} })
+  // This N-004 fixture predates the Evaluator Contract (assertions/receipt);
+  // opt into explicit legacy mode so the contract-hash tamper checks stay under
+  // test. The contract/receipt path is covered by replay-evaluator-contract.
+  const run = runReplay(task, { cwd: project, config: { REPLAY_ALLOW_LEGACY_EVALUATOR: true } })
   assert.equal(run.verdict, 'improved')
   assert.ok(run.contract?.fixtureHash, 'expected fixtureHash')
   assert.ok(run.contract?.evaluatorHash, 'expected evaluatorHash')
@@ -125,7 +157,7 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
 
   const saved = writeReplayRun(
     'project',
-    { ...run, id: 'r-20261224-001', task: 'contract-task', targetHash: null },
+    { ...run, id: 'r-20261224-001', task: 'rt-contract', targetHash: null },
     { cwd: project },
   )
 
@@ -146,7 +178,7 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
   const hydratedClean = hydrateReplay('project', pClean, { cwd: project })
   assert.equal(pClean.replay.contractChanged, false)
   assert.equal(passesGate(pClean, {}, hydratedClean).pass, true)
-  assert.equal(verificationStatusOf(pClean).level, 'behavioral')
+  assert.equal(verificationStatusOf(pClean, { replayRun: hydratedClean }).level, 'behavioral')
 
   // Tamper fixture after replay run -> gate and classify must fail
   fs.writeFileSync(fixtureFile, JSON.stringify({ input: 'tampered' }), 'utf8')
@@ -156,7 +188,7 @@ test('N-004: replay contract locks fixtureHash and evaluatorHash and detects pos
   assert.equal(pFixtureTampered.replay.contractReason, 'replay-fixture-changed')
   assert.equal(passesGate(pFixtureTampered, {}, hydratedFix).pass, false)
   assert.ok(classify(pFixtureTampered, {}, {}).escalate.includes('replay-fixture-changed'))
-  assert.equal(verificationStatusOf(pFixtureTampered).level, 'unverified')
+  assert.equal(verificationStatusOf(pFixtureTampered, { replayRun: hydratedFix }).level, 'unverified')
 
   // Restore fixture, tamper evaluator -> gate must fail with replay-evaluator-changed
   fs.writeFileSync(fixtureFile, JSON.stringify({ input: 'v1' }), 'utf8')
@@ -259,7 +291,7 @@ test('P1-05: L1 claims carry before-after/observed evidence and are never marked
 
 test('P1-05: L2 claims point at the replay run and never at an effect claim', () => {
   const body = '---\nname: check-skill\ndescription: check.\n---\n\nBody.\n'
-  const l2 = verificationStatusOf({
+  const l2Proposal = {
     scope: 'skill',
     action: 'add',
     target: 'check-skill',
@@ -277,6 +309,8 @@ test('P1-05: L2 claims point at the replay run and never at an effect claim', ()
       candidateHash: 'candidate-hash',
       taskHash: 'task-hash',
       candidateVerified: true,
+      evaluator: VALID_EVALUATOR,
+      test: VALID_TEST,
       stale: false,
       verifiable: true,
       taskChanged: false,
@@ -287,7 +321,8 @@ test('P1-05: L2 claims point at the replay run and never at an effect claim', ()
       baseline: 0,
       candidate: 1,
     },
-  })
+  }
+  const l2 = verificationStatusOf(l2Proposal, { replayRun: l2Proposal.replay })
   assert.equal(l2.verificationLevel, 'L2')
   assert.equal(l2.verified, true)
   assert.equal(l2.evidence.kind, 'replay')
@@ -298,7 +333,7 @@ test('P1-05: L2 claims point at the replay run and never at an effect claim', ()
   assert.match(l2.boundary, /not general effect proof/)
   assert.doesNotMatch(l2.boundary, /L3 effect evidence/)
 
-  const overlay = replayVerificationOf({
+  const overlayRun = {
     id: 'r-1',
     task: 'rt-check',
     verdict: 'improved',
@@ -306,8 +341,11 @@ test('P1-05: L2 claims point at the replay run and never at an effect claim', ()
     taskHash: 'task-hash',
     runs: 3,
     score: 'exit',
+    evaluator: VALID_EVALUATOR,
+    test: VALID_TEST,
     evidence: { level: 'isolated' },
-  })
+  }
+  const overlay = replayVerificationOf({ ...overlayRun, runDigest: replayRunDigest(overlayRun) })
   assert.equal(overlay.level, 'L2')
   assert.equal(overlay.status, 'behavioral')
   assert.equal(overlay.scope, 'task-card')
@@ -356,6 +394,11 @@ test('P1-05: L2 claims point at the replay run and never at an effect claim', ()
       baseline: { results: [{ score: 0 }, { score: 0 }, { score: 0 }] },
     }).level,
     'unverified',
+  )
+  assert.equal(
+    replayVerificationOf({ id: 'r-legacy', task: 'rt-check', verdict: 'improved', runs: 3, score: 'exit' }).level,
+    'unverified',
+    'a legacy run without runDigest must not be labelled L2',
   )
 })
 

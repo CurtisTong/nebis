@@ -13,6 +13,13 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
     'recover-tx': 'doctor',
     'repair-ledger': 'doctor',
+    abandon: 'doctor',
+    strict: 'doctor',
+    in: 'ledger',
+    checkpoint: 'ledger',
+    'private-key': 'ledger',
+    'public-key': 'ledger',
+    'key-id': 'ledger',
     exact: 'restore',
     skills: 'doctor',
     'skill-admissions': 'report',
@@ -36,7 +43,7 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     examples: ['ui', 'replay', 'mcp'],
     kind: ['add', 'import', 'trace'],
     days: ['ui', 'explain', 'gaps', 'health', 'improve', 'knowledge', 'patterns', 'recurrence', 'report', 'skills', 'stale'],
-    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge'],
+    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge', 'ledger'],
     tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
     source: ['hook', 'record', 'usage', 'import'],
     write: ['ui', 'adapters', 'export', 'setup', 'gc', 'backup', 'restore', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor'],
@@ -51,7 +58,7 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
   }
   if (flags.host !== undefined && command !== 'mcp') return '--host is only for mcp'
   if (flags.pack !== undefined && command !== 'export') return '--pack is only for export'
-  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined)) {
+  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined) && command !== 'ledger') {
     return '--out requires export --pack'
   }
   if (flags.skill !== undefined && command !== 'improve' && command !== 'add' && !(command === 'export' && flags.pack !== undefined)) {

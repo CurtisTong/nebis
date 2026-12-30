@@ -501,3 +501,29 @@ test('P0-09: local markdown links in the synchronized P0 documentation resolve',
   }
   assert.deepEqual(broken, [], `broken local doc links:\n${broken.join('\n')}`)
 })
+
+test('SPEC-28: product docs close the audit-remediation semantics without overclaiming', () => {
+  const en = readText('README.md')
+  const zh = readText('README.zh-CN.md')
+  const known = readText(KNOWN_LIMITATIONS)
+  assert.ok(!en.includes('owned by SPEC-26'), 'README must describe implemented revocation features, not future ownership')
+  assert.ok(!zh.includes('由 SPEC-26 负责'), 'README.zh-CN must describe implemented revocation features')
+  assert.ok(/allow_bootstrap_token=true/.test(en) && /allow_bootstrap_token=true/.test(zh))
+  assert.match(en, /version-reused-with-changed-content/)
+  assert.match(known, /发布一致性门禁与历史异常（SPEC-27）/)
+  assert.match(known, /运行中 Agent 边界/)
+  assert.match(known, /v0\.6\.3/)
+  assert.match(known, /tag ruleset/)
+  // The old user-scope boundary is superseded by the SPEC-26 gate.
+  assert.ok(!known.includes('user scope 不套用团队 Effective Policy'))
+  const guide = readText(REPLAY_PROMOTION)
+  const provider = readText('packages/skill/skills/nebis/references/team-provider.md')
+  for (const text of [en, zh, known, guide, provider]) {
+    assert.ok(!/立即撤销运行中 Agent|instant(?:ly)? revoke[^\n]*running agent/i.test(text))
+    assert.ok(!/静态扫描证明安全|static scan proves?[^\n]*safe/i.test(text))
+    assert.ok(!/本地(?:哈希)?链(?:能)?防整链重写|local (?:hash )?chain prevents? (?:whole|full)[- ]chain rewrite/i.test(text))
+    assert.ok(!/v\*\s*只发(?:布)?同版本包|v\*[^\n]*only[^\n]*same-version packages/i.test(text))
+  }
+  assert.ok(!guide.includes('展示收口见后续 Spec'))
+  assert.ok(!provider.includes('agent stops seeing it'))
+})

@@ -251,3 +251,53 @@ test('P0-02: doctor reports executable structured diagnoses for every required s
   assert.match(text, /remediation: .*no automatic chain repair/)
   assert.match(chain.run(['doctor', '--locale', 'zh']).stdout, /\[ledger-chain-mismatch\][\s\S]*不会自动修复/)
 })
+
+test('SPEC-26: doctor reports staleExports as a structured stale-export diagnosis in text/JSON/problems', (t) => {
+  const fx = makeFixture(t)
+  const team = path.join(fx.root, 'team')
+  fs.mkdirSync(path.join(team, 'skills', 'team-helper'), { recursive: true })
+  fs.writeFileSync(
+    path.join(team, 'skills', 'team-helper', 'SKILL.md'),
+    '---\nname: team-helper\ndescription: Team helper.\n---\n\nBody.\n',
+  )
+  fs.writeFileSync(
+    path.join(team, 'nebis-team.json'),
+    JSON.stringify({
+      schema: 1,
+      id: 'stale-team',
+      name: 'Stale Team',
+      version: '1.0.0',
+      skills: { 'team-helper': { status: 'revoked', reason: 'withdrawn' } },
+    }),
+  )
+  const packDir = path.join(fx.project, '.nebis', 'exports', 'workbuddy')
+  fs.mkdirSync(packDir, { recursive: true })
+  fs.writeFileSync(path.join(packDir, 'team-helper.zip'), 'old zip')
+  fs.writeFileSync(
+    path.join(packDir, 'pack-manifest.json'),
+    JSON.stringify({
+      format: 'nebis-export-pack/v1',
+      schema: 1,
+      pack: 'workbuddy',
+      scope: 'project',
+      teamId: 'stale-team',
+      files: [{ name: 'team-helper.zip', kind: 'team-skill', skill: 'team-helper', level: 'team' }],
+    }),
+  )
+  const env = { NEBIS_TEAM_DIR: team }
+  const report = jsonOfRun(fx.run(['doctor', '--json'], { env }))
+  const defect = report.defects.staleExports.find((item) => item.kind === 'revoked-pack' && item.skill === 'team-helper')
+  assert.ok(defect, JSON.stringify(report.defects.staleExports))
+  assertStructured(defect.diagnosis, 'stale-export')
+  assert.ok(report.diagnostics.some((item) => item.source === 'defect' && item.code === 'stale-export' && item.key === 'staleExports'))
+  assert.ok(report.problems.groups.some((group) => group.key === 'staleExports'))
+  const text = fx.run(['doctor'], { env })
+  assert.equal(text.status, 0, text.stderr)
+  assert.match(text.stdout, /\[stale-export\] staleExports/)
+  assert.match(text.stdout, /previously exported pack includes a revoked skill/i)
+})
+
+function jsonOfRun(res) {
+  assert.equal(res.status, 0, res.stderr)
+  return JSON.parse(res.stdout)
+}

@@ -181,7 +181,7 @@ function prepare(
     claims.add(key)
     applyRejectionHistory(proposal, config, rejected)
     // `usage` is only null when there are no drafts, which returned above.
-    return { ...proposal, ...classify(proposal, config, usage!, { cwd }) }
+    return { ...proposal, ...classify(proposal, config, usage!, { cwd, storeScope: scope }) }
   })
 }
 
@@ -231,7 +231,7 @@ export function submitReflection(scope: string, cwd: string, text: string, autoM
     }
     // 跨多个文件的写入可能中断。先原子标记批次，再落提案，禁止重试时重复写入或采纳。
     writeBatch(scope, { ...batch, submission: { attempt, ids: prepared.map((p) => p.id) } }, { cwd })
-    const candidates = prepared.map((proposal) => writeProposal(scope, proposal, { cwd }))
+    const candidates = prepared.map((proposal) => writeProposal(scope, proposal, { cwd, observed: usage }))
     const autoMerge = autoMergeMemoryAdds(scope, batch, config, cwd, { auto, candidates, records, usage })
     closeBatch(scope, { produced: candidates.length }, { cwd })
     return { closed: true, id: batch.id, proposals: candidates.map(({ id, claim }) => ({ id, claim })), autoMerge }

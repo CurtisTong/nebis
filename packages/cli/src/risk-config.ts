@@ -75,6 +75,9 @@ export const DEFAULTS = {
   QUEUE_RETENTION_DAYS: 90,
   VERSION_RETENTION: 50,
   REPLAY_RETENTION_DAYS: 90,
+  // 0 disables the gate's age check; a positive number refuses runs older than
+  // that many days even if GC has not pruned the file yet.
+  REPLAY_MAX_RUN_AGE_DAYS: 0,
   BATCH_RETENTION_DAYS: 90,
   REPORT_RETENTION_DAYS: 90,
   USAGE_RETENTION_DAYS: 180,
@@ -88,6 +91,19 @@ export const DEFAULTS = {
   REPLAY_PROJECT_MOUNT: null,
   REPLAY_REQUIRE_ISOLATION: false,
   REPLAY_REQUIRE_IMAGE_DIGEST: false,
+  // SPEC-23: a card without an Evaluator Contract (assertions + receipt) still
+  // runs, but cannot be L2 evidence unless the operator explicitly opts in.
+  REPLAY_ALLOW_LEGACY_EVALUATOR: false,
+  // Copy the local workspace for every sample so writes cannot leak between
+  // baseline and candidate (or between runs).
+  REPLAY_SAMPLE_ISOLATION: false,
+  // Pre-registered minimum pass-rate difference for exit/binary semantic cards.
+  // `null` means the default one-sided Fisher exact test (alpha=0.05).
+  REPLAY_MIN_PASS_DELTA: null,
+  REPLAY_ALPHA: 0.05,
+  // Optional seed for the balanced sample order; recorded in the run as
+  // `orderSeed` so the order can be replayed. A card's `order_seed` wins.
+  REPLAY_ORDER_SEED: null,
   // Default is `before-after` so non-scripted playbooks/SOPs can pass the gate
   // with a distinct before/after pair. Set `replay` to require scripted runs.
   SKILL_VERIFICATION: 'before-after',
@@ -227,6 +243,18 @@ export function resolveSkillVerification(
   }
 }
 
+/** True when the attached team policy itself requires replay verification. */
+export function teamRequiresReplay(cfg: Record<string, unknown> = {}): boolean {
+  if (cfg.TEAM_SKILL_VERIFICATION === 'replay') return true
+  const state = (cfg as { __teamState?: Record<string, unknown> } | null | undefined)?.__teamState
+  if (!state || typeof state !== 'object') return false
+  const candidates = [state.effectivePolicy, state.policy, (state.team as { policy?: unknown } | null | undefined)?.policy]
+  return candidates.some((policy) => {
+    const skills = (policy as { skills?: { verification?: unknown } } | null | undefined)?.skills
+    return skills?.verification === 'replay'
+  })
+}
+
 export function skillVerificationRulesError(value: unknown): string | null {
   if (!Array.isArray(value)) return 'must be an array of verification rules'
   if (value.length > 32) return 'may contain at most 32 rules'
@@ -325,6 +353,10 @@ export function checkConfigValues(raw: Record<string, unknown> = {}): ConfigProb
   ]) {
     atLeastOne(key)
   }
+  if ('REPLAY_MAX_RUN_AGE_DAYS' in raw) {
+    const value = Number(raw.REPLAY_MAX_RUN_AGE_DAYS)
+    if (!Number.isInteger(value) || value < 0) bad('REPLAY_MAX_RUN_AGE_DAYS', 'must be an integer of at least 0')
+  }
   for (const key of [
     'RECALL_MAX_BYTES',
     'RECALL_MAX_TOKENS',
@@ -383,6 +415,31 @@ export function checkConfigValues(raw: Record<string, unknown> = {}): ConfigProb
   }
   if ('REPLAY_REQUIRE_IMAGE_DIGEST' in raw && typeof raw.REPLAY_REQUIRE_IMAGE_DIGEST !== 'boolean') {
     bad('REPLAY_REQUIRE_IMAGE_DIGEST', 'must be true or false')
+  }
+  if ('REPLAY_ALLOW_LEGACY_EVALUATOR' in raw && typeof raw.REPLAY_ALLOW_LEGACY_EVALUATOR !== 'boolean') {
+    bad('REPLAY_ALLOW_LEGACY_EVALUATOR', 'must be true or false')
+  }
+  if ('REPLAY_SAMPLE_ISOLATION' in raw && typeof raw.REPLAY_SAMPLE_ISOLATION !== 'boolean') {
+    bad('REPLAY_SAMPLE_ISOLATION', 'must be true or false')
+  }
+  if ('REPLAY_MIN_PASS_DELTA' in raw && raw.REPLAY_MIN_PASS_DELTA !== null) {
+    const value = Number(raw.REPLAY_MIN_PASS_DELTA)
+    if (typeof raw.REPLAY_MIN_PASS_DELTA !== 'number' || !Number.isFinite(value) || value <= 0 || value > 1) {
+      bad('REPLAY_MIN_PASS_DELTA', 'must be null or a number greater than 0 and at most 1')
+    }
+  }
+  if ('REPLAY_ALPHA' in raw) {
+    const value = Number(raw.REPLAY_ALPHA)
+    if (typeof raw.REPLAY_ALPHA !== 'number' || !Number.isFinite(value) || value <= 0 || value > 0.05) {
+      bad('REPLAY_ALPHA', 'must be a number greater than 0 and at most 0.05 (the gate must not be relaxed after the run)')
+    }
+  }
+  if (
+    'REPLAY_ORDER_SEED' in raw &&
+    raw.REPLAY_ORDER_SEED !== null &&
+    (typeof raw.REPLAY_ORDER_SEED !== 'string' || !raw.REPLAY_ORDER_SEED.trim() || raw.REPLAY_ORDER_SEED.length > 128)
+  ) {
+    bad('REPLAY_ORDER_SEED', 'must be null or a non-empty string of at most 128 characters')
   }
   // A typo here would silently fall back to `local`, which is the one value a
   // team that asked for isolation must not get by accident.

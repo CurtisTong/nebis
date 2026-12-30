@@ -88,7 +88,10 @@ export function buildAdmissionResult(
   const hasManifestSource = report?.source?.kind !== 'team' || (report?.source?.manifestId !== null && report?.source?.manifestId !== undefined)
   const decision: 'admit' | 'deny' =
     report?.ok === true &&
-    skills.every((skill) => skill.admission === 'admitted' || skill.admission === 'excluded' || skill.admission === 'not-applicable') &&
+    // Excluded (revoked) skills are not an unconditional admit: an admission
+    // result that says `admit` while a team revoked a skill misleads machine
+    // consumers (REVOCATION-009).
+    skills.every((skill) => skill.admission === 'admitted' || skill.admission === 'not-applicable') &&
     sourceProblems.length === 0
       ? 'admit'
       : 'deny'

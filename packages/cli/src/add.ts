@@ -230,7 +230,11 @@ export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readS
             appendLedger(scope, preflight.ledgerRecord, { cwd: base, home })
             exportNote =
               `team skill admission refused: ` +
-              `${[...new Set([...preflight.blocking.deniedSkills, ...preflight.blocking.unknownSkills])].join(', ') || 'team source'} ` +
+              `${[...new Set([
+                ...preflight.blocking.deniedSkills,
+                ...preflight.blocking.unknownSkills,
+                ...(preflight.blocking.revokedSkills ?? []),
+              ])].join(', ') || 'team source'} ` +
               `(${preflight.blocking.blockingReasons.join(', ') || 'unknown'})`
           } else {
             const mem = generateMemorySkill(scope, { cwd: base, home })

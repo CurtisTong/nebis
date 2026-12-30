@@ -175,7 +175,8 @@ export function revokeSkill({ outDir = '', skill = '', reason = '', write = fals
 
   const skillDir = path.join(outDir, 'skills', skill)
   const skillFile = path.join(skillDir, 'SKILL.md')
-  const since = now.toISOString().slice(0, 10)
+  const revokedAt = now.toISOString()
+  const since = revokedAt
   // Archive current body to .history before removing if not already archived.
   if (write && fs.lstatSync(skillFile, { throwIfNoEntry: false })?.isFile()) {
     const body = readSkillText(skillFile)
@@ -183,21 +184,46 @@ export function revokeSkill({ outDir = '', skill = '', reason = '', write = fals
     writeIfChanged(path.join(outDir, '.history', 'skills', skill, `${hash}.md`), body)
   }
 
+  // Keep the revoked version's digest/version metadata on the entry and in a
+  // tombstone history so old snapshots/packs stay identifiable after a newer
+  // same-name version is published (REVOCATION-003).
   const nextEntry: SkillGovernanceEntry = {
     ...prior,
     status: 'revoked',
     reason: reason.trim(),
     since,
+    revokedAt,
   }
-  delete nextEntry.sha256
-  delete nextEntry.packageDigest
+  const tombstone = {
+    name: skill,
+    status: 'tombstone' as const,
+    version: prior.version ?? null,
+    sha256: typeof prior.sha256 === 'string' ? prior.sha256 : null,
+    packageDigest: typeof prior.packageDigest === 'string' ? prior.packageDigest : null,
+    reason: reason.trim(),
+    since,
+    revokedAt,
+  }
+  const priorTombstones = [
+    ...(Array.isArray(manifest.revokedVersions) ? manifest.revokedVersions : []),
+    ...(Array.isArray(manifest.tombstones) ? manifest.tombstones : []),
+  ]
+  const tombstoneKey = (entry: { name?: unknown; version?: unknown; sha256?: unknown; packageDigest?: unknown }): string =>
+    [entry.name, entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? ''].join('|')
+  const tombstones = new Map<string, NonNullable<TeamManifest['revokedVersions']>[number]>()
+  for (const entry of [...priorTombstones, tombstone]) {
+    if (!entry || typeof entry.name !== 'string') continue
+    tombstones.set(tombstoneKey(entry), { ...entry, status: 'tombstone' })
+  }
   const nextSkills: Record<string, SkillGovernanceEntry> = {
     ...manifest.skills,
     [skill]: nextEntry,
   }
   const updated: TeamManifest = {
     ...manifest,
-    publishedAt: now.toISOString(),
+    publishedAt: revokedAt,
+    revokedVersions: [...tombstones.values()].sort((a, b) =>
+      a.name.localeCompare(b.name) || String(a.version ?? '').localeCompare(String(b.version ?? ''))),
     skills: nextSkills,
   }
   updated.digest = releaseDigest(snapshot(updated))
@@ -213,7 +239,13 @@ export function revokeSkill({ outDir = '', skill = '', reason = '', write = fals
     skill,
     reason: reason.trim(),
     since,
+    revokedAt,
     previousStatus: prior.status,
+    previousDigest: {
+      version: prior.version ?? null,
+      sha256: typeof prior.sha256 === 'string' ? prior.sha256 : null,
+      packageDigest: typeof prior.packageDigest === 'string' ? prior.packageDigest : null,
+    },
     digest: updated.digest,
     written: write,
     outDir,
@@ -266,6 +298,7 @@ export function rollbackSkill({ outDir = '', skill = '', to = null, reason = '',
     ...history,
     { version: nextVersion, sha256: target.sha256, rolledBackFrom: prior.version ?? null, rolledBackTo: target.version },
   ]
+  const rolledBackAt = now.toISOString()
   const nextEntry: SkillGovernanceEntry = {
     ...prior,
     status: 'published',
@@ -276,10 +309,40 @@ export function rollbackSkill({ outDir = '', skill = '', to = null, reason = '',
     reason: reason.trim(),
   }
   delete nextEntry.since
+  delete nextEntry.revokedAt
+
+  // Preserve the revoked version as a tombstone even when rolling back to an
+  // earlier body; the withdrawn digest/version must stay invalid.
+  const tombstones = new Map<string, NonNullable<TeamManifest['revokedVersions']>[number]>()
+  const keyOf = (entry: { name?: unknown; version?: unknown; sha256?: unknown; packageDigest?: unknown }): string =>
+    [entry.name ?? '', entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? ''].join('|')
+  for (const entry of [
+    ...(Array.isArray(manifest.revokedVersions) ? manifest.revokedVersions : []),
+    ...(Array.isArray(manifest.tombstones) ? manifest.tombstones : []),
+  ]) {
+    if (!entry || typeof entry.name !== 'string') continue
+    tombstones.set(keyOf(entry), { ...entry })
+  }
+  if (prior.status === 'revoked') {
+    const tombstone = {
+      name: skill,
+      status: 'tombstone' as const,
+      version: prior.version ?? null,
+      sha256: typeof prior.sha256 === 'string' ? prior.sha256 : null,
+      packageDigest: typeof prior.packageDigest === 'string' ? prior.packageDigest : null,
+      reason: prior.reason ?? null,
+      since: prior.since ?? null,
+      revokedAt: prior.revokedAt ?? prior.since ?? rolledBackAt,
+    }
+    tombstones.set(keyOf(tombstone), tombstone)
+  }
 
   const updated: TeamManifest = {
     ...manifest,
-    publishedAt: now.toISOString(),
+    publishedAt: rolledBackAt,
+    ...(tombstones.size > 0
+      ? { revokedVersions: [...tombstones.values()].sort((a, b) => a.name.localeCompare(b.name)) }
+      : {}),
     skills: {
       ...manifest.skills,
       [skill]: nextEntry,

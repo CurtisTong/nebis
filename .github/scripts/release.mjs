@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
@@ -17,39 +17,344 @@ const readJson = (path) => JSON.parse(readFileSync(path, 'utf8'))
 export const WORKSPACE_PACKAGES = ['cli', 'nebis', 'skill', 'dsh', 'opencode', 'registry', 'provider-gbrain']
 export const CORE_LOCKSTEP = ['cli', 'nebis']
 
+const PACKAGE_TAG = /^@nebis\/([a-z0-9-]+)@([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$/
+const CORE_TAG = /^v([0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?)$/
+const PACKAGES_INPUT = /^[a-z-]+(,[a-z-]+)*$/
+
 /**
- * N-014: Build a deterministic release compatibility manifest across all 7
- * workspace packages and the three stable integration contracts.
+ * RELEASE-009: release.mjs must validate package-lock.json itself before
+ * packing. `npm ci` does not reliably reject workspace version/dependency
+ * drift, so the release gate reads the lockfile directly.
  */
-export function buildReleaseManifest({ rootDir = process.cwd(), gitSha = null, readManifest = readJson } = {}) {
-  const packages = {}
+export function validatePackageLock({ rootDir = process.cwd(), readJson: read = readJson } = {}) {
+  const root = read(join(rootDir, 'package.json'))
+  const lock = read(join(rootDir, 'package-lock.json'))
+  const lockPackages = lock?.packages ?? {}
+  const manifests = {}
+  const problems = []
+  for (const dir of WORKSPACE_PACKAGES) {
+    const manifest = read(join(rootDir, 'packages', dir, 'package.json'))
+    manifests[dir] = manifest
+    const lockEntry = lockPackages[`packages/${dir}`]
+    if (!lockEntry) problems.push(`package-lock.json 缺少 packages/${dir}`)
+    else if (lockEntry.version !== manifest.version) {
+      problems.push(`package-lock.json packages/${dir}.version=${lockEntry.version} 与 package.json ${manifest.version} 不一致`)
+    }
+    const link = lockPackages[`node_modules/@nebis/${dir}`]
+    if (!link || link.resolved !== `packages/${dir}`) {
+      problems.push(`package-lock.json 未将 node_modules/@nebis/${dir} 链接到 packages/${dir}`)
+    }
+  }
+  const cliVersion = manifests.cli?.version
+  const nebisVersion = manifests.nebis?.version
+  if (root.version !== cliVersion) {
+    problems.push(`根 package.json version=${root.version} 与 @nebis/cli ${cliVersion} 不一致`)
+  }
+  if (nebisVersion !== cliVersion) {
+    problems.push(`核心绑定组版本不一致: @nebis/cli@${cliVersion} 与 @nebis/nebis@${nebisVersion}`)
+  }
+  const dep = manifests.nebis?.dependencies?.['@nebis/cli']
+  if (dep !== cliVersion) {
+    problems.push(`@nebis/nebis 必须精确依赖 @nebis/cli@${cliVersion}，实际 ${dep ?? '缺失'}`)
+  }
+  if (lockPackages['']?.version !== root.version) {
+    problems.push(`package-lock.json root version=${lockPackages['']?.version} 与 package.json ${root.version} 不一致`)
+  }
+  if (lockPackages['packages/nebis']?.dependencies?.['@nebis/cli'] !== cliVersion) {
+    problems.push(`package-lock.json packages/nebis 未精确锁定 @nebis/cli@${cliVersion}`)
+  }
+  if (problems.length) throw new Error(`package-lock.json 校验失败：${problems.join('；')}`)
+  return { root, lock, manifests }
+}
+
+function computePackageDigest({ name, version, integrity, files = [] }) {
+  return createHash('sha256')
+    .update(JSON.stringify({ name, version, integrity, files: [...files].sort() }))
+    .digest('hex')
+}
+
+function workflowRunFromEnv(env = process.env) {
+  if (!env.GITHUB_RUN_ID) return null
+  const server = env.GITHUB_SERVER_URL || 'https://github.com'
+  const repository = env.GITHUB_REPOSITORY || ''
+  return {
+    id: env.GITHUB_RUN_ID,
+    url: repository ? `${server}/${repository}/actions/runs/${env.GITHUB_RUN_ID}` : null,
+  }
+}
+
+/**
+ * N-014 / RELEASE-002: deterministic release compatibility manifest across all
+ * workspace packages. When `packages` is supplied, only the actual release
+ * targets are listed (RELEASE-008), each with version, integrity, gitHead,
+ * provenance, files and packageDigest.
+ */
+export function buildReleaseManifest({
+  rootDir = process.cwd(),
+  gitSha = null,
+  tag = null,
+  ref = null,
+  generatedAt = null,
+  workflowRun = null,
+  packages = null,
+  read = readJson,
+  readManifest = null,
+  validateLock = true,
+} = {}) {
+  const readFile = readManifest ?? read
+  let manifests = null
+  if (validateLock) manifests = validatePackageLock({ rootDir, readJson: read }).manifests
+  else {
+    manifests = {}
+    for (const dir of WORKSPACE_PACKAGES) {
+      manifests[dir] = readFile(join(rootDir, 'packages', dir, 'package.json'))
+    }
+  }
   let kernel = null
   let entryDep = null
+  const names = new Map()
   for (const dir of WORKSPACE_PACKAGES) {
-    const manifest = readManifest(join(rootDir, 'packages', dir, 'package.json'))
-    packages[manifest.name] = manifest.version
+    const manifest = manifests[dir]
+    names.set(dir, manifest.name)
     if (dir === 'cli') kernel = manifest.version
     if (dir === 'nebis') entryDep = manifest.dependencies?.['@nebis/cli'] ?? null
   }
-  if (!kernel || packages['@nebis/nebis'] !== kernel || entryDep !== kernel) {
-    throw new Error(`核心绑定组版本不一致: @nebis/cli=${kernel}, @nebis/nebis=${packages['@nebis/nebis']}, dep=${entryDep}`)
+  const nebisVersion = manifests.nebis?.version
+  if (!kernel || nebisVersion !== kernel || entryDep !== kernel) {
+    throw new Error(`核心绑定组版本不一致: @nebis/cli=${kernel}, @nebis/nebis=${nebisVersion}, dep=${entryDep}`)
   }
+  const provided = packages
+    ? (Array.isArray(packages)
+      ? Object.fromEntries(packages.map((pkg) => [pkg.name ?? `@nebis/${pkg.dir}`, pkg]))
+      : { ...packages })
+    : Object.fromEntries(WORKSPACE_PACKAGES.map((dir) => [`@nebis/${dir}`, null]))
+  for (const name of Object.keys(provided)) {
+    if (![...names.values()].includes(name)) throw new Error(`发布清单包含未知包: ${name}`)
+  }
+  const packageEntries = {}
+  for (const dir of WORKSPACE_PACKAGES) {
+    const manifest = manifests[dir]
+    if (!(manifest.name in provided)) continue
+    const data = provided[manifest.name] ?? {}
+    const version = data.version ?? manifest.version
+    if (version !== manifest.version) {
+      throw new Error(`${manifest.name} 发布数据版本 ${version} 与 package.json ${manifest.version} 不一致`)
+    }
+    const integrity = data.integrity ?? null
+    const gitHead = data.gitHead ?? data.sha ?? (gitSha ?? null)
+    const files = Array.isArray(data.files)
+      ? [...data.files]
+      : Array.isArray(manifest.files) ? [...manifest.files] : []
+    const provenance = data.provenance ?? null
+    const packageDigest = data.packageDigest
+      ?? (integrity ? computePackageDigest({ name: manifest.name, version, integrity, files }) : null)
+    const entry = { version, integrity, gitHead, provenance, files, packageDigest }
+    if (data.status) entry.status = data.status
+    packageEntries[manifest.name] = entry
+  }
+  const head = gitSha
+    ?? (Array.isArray(packages) ? packages.find((pkg) => pkg?.sha)?.sha : null)
+    ?? packages?.['@nebis/cli']?.sha
+    ?? null
   return {
     schema: 1,
+    tag: tag ?? null,
+    ref: ref ?? null,
+    gitSha: head,
+    generatedAt: generatedAt ?? null,
+    workflowRun: workflowRun ?? null,
     release: kernel,
     kernel,
-    ...(gitSha ? { gitSha } : {}),
     node: '>=20',
     contracts: {
       team: 'nebis-team/v1',
       mcp: 'nebis-mcp/v1',
       data: 'nebis-data/v1',
     },
-    packages,
+    coreLockstep: {
+      cli: kernel,
+      nebis: nebisVersion,
+      dep: entryDep,
+    },
+    packages: packageEntries,
   }
 }
 
-function parseFilter(filter) {
+/**
+ * RELEASE-002: reject incomplete manifests before they become release records.
+ */
+export function validateReleaseManifest(manifest, { requireProvenance = true } = {}) {
+  const problems = []
+  if (!manifest || typeof manifest !== 'object') throw new Error('发布清单校验失败：清单不是对象')
+  if (manifest.schema !== 1) problems.push(`schema 应为 1，实际 ${manifest.schema}`)
+  for (const field of ['tag', 'ref', 'gitSha', 'generatedAt']) {
+    if (typeof manifest[field] !== 'string' || !manifest[field].trim()) {
+      problems.push(`缺少 ${field}`)
+    }
+  }
+  const entries = manifest.packages && typeof manifest.packages === 'object' ? manifest.packages : {}
+  const names = Object.keys(entries)
+  if (!names.length) problems.push('packages 为空')
+  for (const [name, entry] of Object.entries(entries)) {
+    if (!entry || typeof entry !== 'object') {
+      problems.push(`${name} 字段不是对象`)
+      continue
+    }
+    if (typeof entry.version !== 'string' || !entry.version) problems.push(`${name} 缺少 version`)
+    if (typeof entry.integrity !== 'string' || !entry.integrity.startsWith('sha512-')) {
+      problems.push(`${name} 缺少 integrity`)
+    }
+    if (typeof entry.gitHead !== 'string' || !/^[0-9a-f]{40}$/i.test(entry.gitHead)) {
+      problems.push(`${name} 缺少 gitHead`)
+    }
+    if (!Array.isArray(entry.files)) problems.push(`${name} 缺少 files[]`)
+    if (typeof entry.packageDigest !== 'string' || !entry.packageDigest) problems.push(`${name} 缺少 packageDigest`)
+    if (requireProvenance) {
+      if (!entry.provenance || typeof entry.provenance !== 'object') {
+        problems.push(`${name} 缺少 provenance`)
+      } else if (entry.provenance.present !== true && entry.status !== 'skipped-historical') {
+        problems.push(`${name} provenance 未确认（present !== true）`)
+      }
+    }
+  }
+  const lockstep = manifest.coreLockstep
+  if (!lockstep || typeof lockstep !== 'object') problems.push('缺少 coreLockstep')
+  else {
+    if (lockstep.cli !== lockstep.nebis) problems.push('coreLockstep cli/nebis 版本不一致')
+    if (lockstep.dep !== lockstep.cli) problems.push('coreLockstep dep 必须精确等于 cli 版本')
+    if (entries['@nebis/cli'] && entries['@nebis/cli'].version !== lockstep.cli) {
+      problems.push('@nebis/cli 清单版本与 coreLockstep 不一致')
+    }
+    if (entries['@nebis/nebis'] && entries['@nebis/nebis'].version !== lockstep.nebis) {
+      problems.push('@nebis/nebis 清单版本与 coreLockstep 不一致')
+    }
+  }
+  if (problems.length) throw new Error(`发布清单校验失败：${problems.join('；')}`)
+  return manifest
+}
+
+/**
+ * RELEASE-003: resolve a tag or workflow_dispatch target without interpolating
+ * inputs into shell. Invalid package names, injection payloads and untagged
+ * branch publishes fail closed.
+ */
+export function resolveReleaseTarget({
+  ref = '',
+  refName = '',
+  requestedPackages = '',
+  eventName = '',
+  dryRun = true,
+  allowUntaggedPublish = false,
+  readManifest = (rel) => readJson(join(process.cwd(), rel)),
+  packages = WORKSPACE_PACKAGES,
+} = {}) {
+  const toBool = (value, fallback) => {
+    if (typeof value === 'boolean') return value
+    if (value === undefined || value === null || value === '') return fallback
+    return String(value).toLowerCase() === 'true'
+  }
+  const dispatchDryRun = eventName === 'workflow_dispatch' ? toBool(dryRun, true) : false
+  const readVersion = (dir) => readManifest(join('packages', dir, 'package.json'))?.version
+  if (ref.startsWith('refs/tags/@nebis/')) {
+    const match = PACKAGE_TAG.exec(refName)
+    if (!match) throw new Error(`不支持的包标签: ${refName}`)
+    const [, dir, ver] = match
+    if (!packages.includes(dir)) throw new Error(`未知发布包: ${dir}`)
+    const actual = readVersion(dir)
+    if (actual !== ver) throw new Error(`packages/${dir} is ${actual} but the tag is ${ver}`)
+    return {
+      kind: 'package-tag', tag: refName, ref, packages: dir, dirs: [dir],
+      dryRun: dispatchDryRun, tagVersion: ver,
+    }
+  }
+  if (ref.startsWith('refs/tags/v')) {
+    const match = CORE_TAG.exec(refName)
+    if (!match) throw new Error(`不支持的发布标签: ${refName}`)
+    const tagVersion = match[1]
+    for (const core of CORE_LOCKSTEP) {
+      const actual = readVersion(core)
+      if (actual !== tagVersion) throw new Error(`packages/${core} is ${actual} but the tag is ${tagVersion}`)
+    }
+    return {
+      kind: 'core-tag', tag: refName, ref, packages: '', dirs: null,
+      dryRun: dispatchDryRun, tagVersion,
+    }
+  }
+  if (ref.startsWith('refs/tags/')) throw new Error(`不支持的发布标签: ${refName}`)
+  if (eventName !== 'workflow_dispatch') throw new Error(`非标签引用只允许 workflow_dispatch 试运行: ${ref}`)
+  const raw = String(requestedPackages ?? '').trim()
+  if (!raw) throw new Error('workflow_dispatch 在分支上必须显式指定 packages（逗号分隔的已知目录），空值不再代表全部包')
+  if (!PACKAGES_INPUT.test(raw)) throw new Error(`非法 packages 输入（仅允许小写目录名和逗号）: ${raw}`)
+  const dirs = raw.split(',')
+  for (const dir of dirs) {
+    if (!packages.includes(dir)) throw new Error(`未知发布包: ${dir}`)
+  }
+  const dry = toBool(dryRun, true)
+  const allow = toBool(allowUntaggedPublish, false)
+  if (!dry && !allow) {
+    throw new Error('分支 workflow_dispatch 默认只允许 dry_run=true；发布需显式 allow_untagged_publish=true')
+  }
+  return {
+    kind: dry ? 'branch-dry-run' : 'branch-untagged-publish',
+    tag: null,
+    ref,
+    packages: dirs.join(','),
+    dirs: [...new Set(dirs)],
+    dryRun: dry,
+    tagVersion: null,
+  }
+}
+
+/**
+ * RELEASE-004: a tag must point at the checked-out commit and lie on main;
+ * a moved tag or a commit outside origin/main is refused before publishing.
+ */
+export function assertRefConsistency({ ref, refName, tagsPointingAtHead = [], isAncestorOfMain = false }) {
+  if (typeof ref === 'string' && ref.startsWith('refs/tags/')) {
+    if (!tagsPointingAtHead.includes(refName)) {
+      throw new Error(`标签 ${refName} 未指向当前 HEAD；不允许移动过的标签`)
+    }
+    if (!isAncestorOfMain) {
+      throw new Error(`标签 ${refName} 指向的提交不是 origin/main 的祖先`)
+    }
+    return { kind: 'tag', refName }
+  }
+  if (!isAncestorOfMain) throw new Error('当前提交不是 origin/main 的祖先')
+  return { kind: 'branch', refName }
+}
+
+export async function checkReleaseRef({
+  ref = process.env.GITHUB_REF,
+  refName = process.env.GITHUB_REF_NAME,
+  run,
+  dryRun = false,
+  allowUntaggedPublish = false,
+} = {}) {
+  const isTag = typeof ref === 'string' && ref.startsWith('refs/tags/')
+  if (!isTag && dryRun) return { kind: 'branch-dry-run', ref, refName }
+  if (!isTag && !allowUntaggedPublish) {
+    throw new Error('分支发布需要显式 allow_untagged_publish=true')
+  }
+  const headSha = (await run('git', ['rev-parse', 'HEAD'])).trim()
+  const tagsRaw = isTag ? await run('git', ['tag', '--points-at', 'HEAD']) : ''
+  const tagsPointingAtHead = String(tagsRaw).split(/\r?\n/).map((line) => line.trim()).filter(Boolean)
+  let isAncestorOfMain = false
+  try {
+    await run('git', ['merge-base', '--is-ancestor', 'HEAD', 'origin/main'])
+    isAncestorOfMain = true
+  } catch {
+    isAncestorOfMain = false
+  }
+  assertRefConsistency({ ref, refName, tagsPointingAtHead, isAncestorOfMain })
+  return {
+    kind: isTag ? 'tag' : 'branch',
+    headSha,
+    tagsPointingAtHead,
+    isAncestorOfMain,
+  }
+}
+
+export function parseFilter(filter) {
   if (!filter) return null
   const raw = Array.isArray(filter)
     ? filter
@@ -69,30 +374,42 @@ function parseFilter(filter) {
   return dirs
 }
 
-async function localPackages({ run, readManifest = readJson, filter = null }) {
+async function localPackages({
+  run,
+  readManifest = readJson,
+  readJson: read = readJson,
+  filter = null,
+  rootDir = process.cwd(),
+}) {
+  // RELEASE-009: validate the lockfile before any npm pack.
+  validatePackageLock({ rootDir, readJson: read })
   const sha = (await run('git', ['rev-parse', 'HEAD'])).trim()
   // RFC-0004 §4.2: verify dist/ artifacts exist and are non-empty BEFORE npm pack.
   const manifests = new Map()
   for (const dir of WORKSPACE_PACKAGES) {
     const name = `@nebis/${dir}`
-    const manifest = readManifest(join('packages', dir, 'package.json'))
+    const manifest = readManifest(join(rootDir, 'packages', dir, 'package.json'))
     manifests.set(dir, manifest)
     const files = Array.isArray(manifest.files) ? manifest.files : []
     if (files.some((entry) => entry === 'dist' || entry === 'dist/')) {
-      const distDir = join('packages', dir, 'dist')
+      const distDir = join(rootDir, 'packages', dir, 'dist')
       if (!existsSync(distDir) || !readdirSync(distDir).some((entry) => entry.endsWith('.js'))) {
         throw new Error(`${name} 的 files 包含 dist/，但 packages/${dir}/dist 缺失或为空；请先运行 npm run build`)
       }
     }
   }
-  const packed = JSON.parse(await run('npm', ['pack', '--workspaces', '--offline', '--dry-run', '--ignore-scripts', '--json']))
+  const packed = JSON.parse(await run('npm', ['pack', '--workspaces', '--offline', '--dry-run', '--ignore-scripts', '--json'], { cwd: rootDir }))
   // npm pack 的顺序不保证依赖在前，cli 必须先于入口包发布。
   const all = WORKSPACE_PACKAGES.map((dir) => {
     const name = `@nebis/${dir}`
     const pkg = packed.find((item) => item.name === name)
     if (!pkg?.integrity?.startsWith('sha512-') || !pkg.version) throw new Error(`无法打包 ${name}`)
+    const files = Array.isArray(pkg.files)
+      ? pkg.files.map((file) => (typeof file === 'string' ? file : file?.path)).filter(Boolean)
+      : []
     return {
       dir, name, version: pkg.version, integrity: pkg.integrity, sha,
+      files,
       cwd: `packages/${dir}`, id: `${name}@${pkg.version}`,
       url: `${registry}/${encodeURIComponent(name)}/${pkg.version}`,
     }
@@ -106,7 +423,7 @@ async function localPackages({ run, readManifest = readJson, filter = null }) {
   if (entry.version !== cli.version) {
     throw new Error(`核心绑定组版本不一致: ${cli.id} 与 ${entry.id}`)
   }
-  const entryManifest = readManifest(join(entry.cwd, 'package.json'))
+  const entryManifest = readManifest(join(rootDir, entry.cwd, 'package.json'))
   if (entryManifest.dependencies?.[cli.name] !== cli.version) {
     throw new Error(`${entry.name} 必须精确依赖 ${cli.id}`)
   }
@@ -114,14 +431,6 @@ async function localPackages({ run, readManifest = readJson, filter = null }) {
   const selected = parseFilter(filter)
   const list = selected ? all.filter((pkg) => selected.has(pkg.dir)) : all
   return list.map((pkg) => ({ ...pkg, cliVersion, explicit: Boolean(selected) }))
-}
-
-function isHistoricalIndependent(pkg, doc, { cliVersion, explicit }) {
-  if (explicit || CORE_LOCKSTEP.includes(pkg.dir) || pkg.version === cliVersion) return false
-  if (doc.name !== pkg.name || doc.version !== pkg.version) return false
-  if (!doc.dist?.tarball?.startsWith(`${registry}/`)) return false
-  if (!doc.dist?.integrity?.startsWith('sha512-')) return false
-  return typeof doc.gitHead === 'string' && /^[0-9a-f]{40}$/i.test(doc.gitHead) && doc.gitHead !== pkg.sha
 }
 
 function checkDocument(pkg, doc) {
@@ -132,6 +441,38 @@ function checkDocument(pkg, doc) {
   return doc.dist.tarball
 }
 
+/**
+ * RELEASE-001 / RELEASE-010: only a same-version/non-explicit peripheral
+ * package whose published tarball integrity matches the local tarball may be
+ * treated as a historical independent version. Same version with different
+ * content must fail and require a version bump. A historical peripheral with
+ * no gitHead is tolerated only when its content integrity matches.
+ */
+export function classifyExisting(pkg, doc) {
+  if (doc.name !== pkg.name || doc.version !== pkg.version) {
+    throw new Error(`${pkg.id} 版本文档不匹配`)
+  }
+  const historicalCandidate = !pkg.explicit
+    && !CORE_LOCKSTEP.includes(pkg.dir)
+    && pkg.version !== pkg.cliVersion
+  if (!historicalCandidate) {
+    checkDocument(pkg, doc)
+    return { action: 'published' }
+  }
+  if (!doc.dist?.tarball?.startsWith(`${registry}/`)) {
+    throw new Error(`${pkg.id} dist.tarball 地址无效`)
+  }
+  const sameContent = typeof doc.dist?.integrity === 'string' && doc.dist.integrity === pkg.integrity
+  if (!sameContent) {
+    throw new Error(
+      `${pkg.id} version-reused-with-changed-content：内容与当前提交不同（本地 ${pkg.integrity}，已发布 ${doc.dist?.integrity ?? '缺失'}）；请升版后发布`,
+    )
+  }
+  const validGitHead = typeof doc.gitHead === 'string' && /^[0-9a-f]{40}$/i.test(doc.gitHead)
+  if (validGitHead && doc.gitHead === pkg.sha) return { action: 'published' }
+  return { action: 'skip', legacyNoGitHead: !validGitHead, gitHead: doc.gitHead }
+}
+
 function npmError(error) {
   return error.stderr?.split('\n').filter((line) => /^npm (error|ERR!)/.test(line)).slice(0, 3).join(' ') || error.message
 }
@@ -139,6 +480,7 @@ function npmError(error) {
 async function publish(packages, io) {
   const { run, get, wait, log } = io
   const conflicts = new Map()
+  const outcomes = new Map()
   let conflictChecks
   // 直接查公网版本文档，避开 npm view 的工作区解析。只在确认 404 后尝试发布。
   async function missing(list) {
@@ -147,11 +489,15 @@ async function publish(packages, io) {
       if (response.status === 404) return pkg
       if (!response.ok) throw new Error(`${pkg.id} 发布前查询失败 HTTP ${response.status}`)
       const doc = await response.json()
-      if (isHistoricalIndependent(pkg, doc, pkg)) {
-        log(`${pkg.id} 为历史已发布独立版本（gitHead ${doc.gitHead}），跳过不覆盖`)
+      const state = classifyExisting(pkg, doc)
+      if (state.action === 'skip') {
+        outcomes.set(pkg.id, 'skipped-historical')
+        log(state.legacyNoGitHead
+          ? `${pkg.id} 为缺少 gitHead 的历史已发布独立版本（内容摘要一致），跳过不覆盖`
+          : `${pkg.id} 为历史已发布独立版本（gitHead ${state.gitHead}），内容摘要一致，跳过不覆盖`)
         return
       }
-      checkDocument(pkg, doc)
+      outcomes.set(pkg.id, 'already-published')
       log(`${pkg.id} 已发布，保留现有版本`)
     }))
     return results.filter(Boolean)
@@ -164,14 +510,16 @@ async function publish(packages, io) {
   async function publishOne(pkg) {
     // A prerelease must not take the `latest` dist-tag away from the stable line.
     const distTag = /^\d+\.\d+\.\d+-/.test(String(pkg.version ?? '')) ? 'next' : 'latest'
-    const args = ['publish', '--access', 'public', '--tag', distTag, '--provenance']
+    const args = ['publish', '--access', 'public', '--tag', distTag, '--provenance', '--ignore-scripts']
     try {
       // 必须从目录发布，npm 才会把当前提交写入版本文档的 gitHead。
       await run('npm', args, { cwd: pkg.cwd })
       return 'oidc'
     } catch (error) {
       const detail = npmError(error)
-      const token = process.env.NPM_PUBLISH_TOKEN
+      // RELEASE-007: OIDC is the default. A one-shot token is used only when
+      // allow_bootstrap_token=true explicitly enabled it in the workflow.
+      const token = process.env.ALLOW_BOOTSTRAP_TOKEN === 'true' ? process.env.NPM_PUBLISH_TOKEN : ''
       // 新包在 npm 上尚不存在，无法提前配置 Trusted Publisher，OIDC 必然
       // ENEEDAUTH；仅在确认包本身从未发布过时用工作流传入的一次性 token 兜底，
       // 不改默认 OIDC 路径，也不掩盖已有包的权限问题。
@@ -194,6 +542,7 @@ async function publish(packages, io) {
   for (const pkg of pending) {
     try {
       const via = await publishOne(pkg)
+      outcomes.set(pkg.id, 'published')
       log(`${pkg.id} npm publish 成功${via === 'token' ? '（首次发布 token）' : ''}`)
     } catch (error) {
       const detail = npmError(error)
@@ -210,6 +559,7 @@ async function publish(packages, io) {
           checkDocument(pkg, doc)
           conflictChecks.remaining()
           conflicts.delete(pkg)
+          outcomes.set(pkg.id, 'published')
           log(`${pkg.id} 冲突版本来源与摘要一致`)
           break
         }
@@ -218,6 +568,7 @@ async function publish(packages, io) {
       }
     }
   }
+  return outcomes
 }
 
 async function install(cli, entry, run, remaining) {
@@ -291,9 +642,23 @@ function registryChecks({ get, now, wait }, pending, phase, fallback) {
   return { remaining, waitForRetry, read }
 }
 
+async function readProvenance(pkg, io) {
+  const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
+  if (io.getProvenance) return io.getProvenance(pkg, url)
+  const response = await io.get(url, { signal: AbortSignal.timeout(20_000), redirect: 'error' })
+  if (response.status === 404) return { url, present: false, count: 0, predicateTypes: [] }
+  if (!response.ok) throw new Error(`${pkg.id} provenance 查询失败 HTTP ${response.status}`)
+  const body = await response.json()
+  const attestations = Array.isArray(body?.attestations) ? body.attestations : []
+  const predicateTypes = [...new Set(attestations.map((item) => item?.predicateType).filter(Boolean))]
+  return { url, present: attestations.length > 0, count: attestations.length, predicateTypes }
+}
+
 async function verify(packages, io) {
   const { run, log } = io
   const pending = new Map(packages.map((pkg) => [pkg, '等待版本文档']))
+  const outcomes = new Map()
+  const provenance = new Map()
   let installError = ''
   const { remaining, waitForRetry, read } = registryChecks(io, pending, '核验', () => `入口安装 ${installError}`)
   const urls = new Map()
@@ -302,11 +667,16 @@ async function verify(packages, io) {
       if (!urls.has(pkg)) {
         const doc = await read(pkg, pkg.url, '版本文档')
         if (!doc) return
-        if (isHistoricalIndependent(pkg, doc, pkg)) {
-          log(`${pkg.id} 为历史已发布独立版本（gitHead ${doc.gitHead}），跳过核验`)
+        const state = classifyExisting(pkg, doc)
+        if (state.action === 'skip') {
+          outcomes.set(pkg.id, 'skipped-historical')
+          log(state.legacyNoGitHead
+            ? `${pkg.id} 为缺少 gitHead 的历史已发布独立版本（内容摘要一致），跳过核验`
+            : `${pkg.id} 为历史已发布独立版本（gitHead ${state.gitHead}），内容摘要一致，跳过核验`)
           pending.delete(pkg)
           return
         }
+        outcomes.set(pkg.id, 'verified')
         urls.set(pkg, checkDocument(pkg, doc))
         log(`${pkg.id} 版本文档可见，gitHead ${pkg.sha}`)
       }
@@ -332,28 +702,95 @@ async function verify(packages, io) {
     remaining()
     log(`${entry.id} 空缓存单装、${cli.id} 版本及初始化核验成功`)
   }
+  for (const pkg of packages) {
+    provenance.set(pkg.name, await readProvenance(pkg, io))
+  }
+  return { outcomes, provenance }
+}
+
+function releaseManifestOptions(io, packages, { outcomes = null, provenance = null } = {}) {
+  const enriched = packages.map((pkg) => ({
+    ...pkg,
+    provenance: provenance?.get(pkg.name) ?? null,
+    status: outcomes?.get(pkg.id) ?? pkg.status,
+  }))
+  return {
+    rootDir: io.rootDir ?? process.cwd(),
+    read: io.readJson ?? readJson,
+    packages: enriched,
+    tag: io.tag ?? process.env.GITHUB_REF_NAME ?? process.env.RELEASE_TAG ?? null,
+    ref: io.ref ?? process.env.GITHUB_REF ?? process.env.RELEASE_REF ?? null,
+    gitSha: packages.find((pkg) => pkg.sha)?.sha ?? null,
+    generatedAt: io.generatedAt ?? new Date().toISOString(),
+    workflowRun: io.workflowRun ?? workflowRunFromEnv(),
+  }
 }
 
 export async function release(mode, io) {
   const packages = await localPackages(io)
   for (const pkg of packages) io.log(`${pkg.id} ${pkg.integrity}`)
   if (mode === 'dry-run') return
-  if (mode === 'publish') return publish(packages, io)
-  if (mode === 'verify') return verify(packages, io)
+  if (mode === 'publish') {
+    const outcomes = await publish(packages, io)
+    const manifest = buildReleaseManifest(releaseManifestOptions(io, packages, { outcomes }))
+    validateReleaseManifest(manifest, { requireProvenance: false })
+    io.writeManifest?.(manifest, { provisional: true })
+    return manifest
+  }
+  if (mode === 'verify') {
+    const { outcomes, provenance } = await verify(packages, io)
+    const manifest = buildReleaseManifest(releaseManifestOptions(io, packages, { outcomes, provenance }))
+    validateReleaseManifest(manifest)
+    io.writeManifest?.(manifest, { provisional: false })
+    return manifest
+  }
   throw new Error('未知发布阶段')
 }
 
-if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+async function main() {
   const mode = process.argv[2]
-  if (mode !== 'dry-run' && process.env.GITHUB_ACTIONS !== 'true') throw new Error('本地只支持 dry-run')
   const exec = promisify(execFile)
   const run = async (file, args, opts) => (await exec(file, args, { maxBuffer: 8 * 1024 * 1024, ...opts })).stdout
   const log = (message) => console.log(new Date().toISOString(), message)
+  if (mode === 'target') {
+    const result = resolveReleaseTarget({
+      ref: process.env.RELEASE_REF ?? '',
+      refName: process.env.RELEASE_REF_NAME ?? '',
+      requestedPackages: process.env.REQUESTED_PACKAGES ?? '',
+      eventName: process.env.EVENT_NAME ?? '',
+      dryRun: process.env.INPUT_DRY_RUN ?? '',
+      allowUntaggedPublish: process.env.INPUT_ALLOW_UNTAGGED_PUBLISH ?? '',
+    })
+    if (process.env.GITHUB_OUTPUT) {
+      appendFileSync(process.env.GITHUB_OUTPUT, `packages=${result.packages}\ndry_run=${result.dryRun}\n`)
+    }
+    console.log(JSON.stringify(result))
+    return
+  }
+  if (mode === 'check-ref') {
+    const result = await checkReleaseRef({
+      ref: process.env.GITHUB_REF ?? '',
+      refName: process.env.GITHUB_REF_NAME ?? '',
+      dryRun: process.env.DRY_RUN === 'true',
+      allowUntaggedPublish: process.env.ALLOW_UNTAGGED_PUBLISH === 'true',
+      run,
+    })
+    log(`release ref ok: ${result.kind}`)
+    return
+  }
+  if (mode !== 'dry-run' && process.env.GITHUB_ACTIONS !== 'true') throw new Error('本地只支持 dry-run')
   const filter = process.env.RELEASE_PACKAGES || null
-  try {
-    await release(mode, { get: fetch, run, now: Date.now, wait: sleep, log, filter })
-  } catch (error) {
+  const manifestPath = process.env.RELEASE_MANIFEST_PATH || 'release-manifest.json'
+  const writeManifest = (manifest) => {
+    writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
+    log(`发布清单已写入 ${manifestPath}`)
+  }
+  await release(mode, { get: fetch, run, now: Date.now, wait: sleep, log, filter, writeManifest })
+}
+
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {
+  main().catch((error) => {
     console.error(`::error::${error.message.replaceAll('%', '%25').replaceAll('\n', '%0A').replaceAll('\r', '%0D')}`)
     process.exitCode = 1
-  }
+  })
 }
