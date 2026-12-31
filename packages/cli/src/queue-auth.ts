@@ -452,10 +452,27 @@ function isValidMigrationLink(value: unknown): value is QueueAuthMigrationLink {
  * distinguishes unmodified cross-machine records (`unverifiable`) from
  * tampered records (`invalid`) using the restore origin manifest.
  */
+export interface QueueAuthVerifyOptions {
+  keyCache?: Map<string, Buffer | null>
+  originCache?: Map<string, RestoreAuthOrigin | null>
+}
+
+function cachedAuthLookup<T>(cache: Map<string, T> | undefined, key: string, read: () => T): T {
+  if (!cache) return read()
+  if (!cache.has(key)) cache.set(key, read())
+  return cache.get(key) as T
+}
+
 export function verifyQueueRecordAuth(
   storeRoot: string,
   record: Record<string, unknown>,
+  options: QueueAuthVerifyOptions = {},
 ): QueueAuthVerification {
+  const keyCache = options.keyCache
+  const readHostKey = (targetRoot: string, targetHost: string): Buffer | null =>
+    cachedAuthLookup(keyCache, `host:${targetRoot}:${targetHost}`, () => readHostAuthKey(targetRoot, targetHost))
+  const readStoreKey = (targetRoot: string): Buffer | null =>
+    cachedAuthLookup(keyCache, `store:${targetRoot}`, () => readQueueHmacKey(targetRoot))
   const rawAuth = record?.auth
   const recordSource =
     typeof record?.source === 'string' && record.source.trim() !== ''
@@ -497,8 +514,8 @@ export function verifyQueueRecordAuth(
       return { status: 'invalid', hostId, source, keyScope, keyId }
     }
 
-    const hostKey = readHostAuthKey(storeRoot, hostId)
-    const storeKey = readQueueHmacKey(storeRoot)
+    const hostKey = readHostKey(storeRoot, hostId)
+    const storeKey = readStoreKey(storeRoot)
     const activeKey = keyScope === 'host' ? hostKey : storeKey
 
     // Resolve the exact verification key:
@@ -514,7 +531,7 @@ export function verifyQueueRecordAuth(
         }
         verifyKey = activeKey
       } else {
-        const legacyKey = readLegacyAuthKey(storeRoot, keyId)
+        const legacyKey = cachedAuthLookup(keyCache, `legacy:${storeRoot}:${keyId}`, () => readLegacyAuthKey(storeRoot, keyId))
         if (legacyKey) verifyKey = legacyKey
       }
     } else {
@@ -541,7 +558,7 @@ export function verifyQueueRecordAuth(
 
     // No matching local key exists. Check if this record came from a verified
     // cross-machine restore whose origin keys were excluded from the backup.
-    const origin = readRestoreAuthOrigin(storeRoot)
+    const origin = cachedAuthLookup(options.originCache, storeRoot, () => readRestoreAuthOrigin(storeRoot))
     if (origin) {
       const recId = typeof record.id === 'string' && record.id !== '' ? record.id : null
       const expectedOriginDigest = recId ? origin.restoredRecordDigests[recId] : undefined
@@ -563,7 +580,7 @@ export function verifyQueueRecordAuth(
   // If this store has an active HMAC key (or a per-host key for this host) and
   // the row claims a privileged host/plugin source (`native-hook` or `plugin`),
   // treat it as unsigned. Stores with no HMAC keys remain legacy-compatible.
-  const hasAuthKeys = readQueueHmacKey(storeRoot) !== null || readHostAuthKey(storeRoot, recordHost) !== null
+  const hasAuthKeys = readStoreKey(storeRoot) !== null || readHostKey(storeRoot, recordHost) !== null
   if (hasAuthKeys && (recordSource === 'native-hook' || recordSource === 'plugin')) {
     return { status: 'unsigned', hostId: recordHost, source: recordSource, keyScope: null }
   }

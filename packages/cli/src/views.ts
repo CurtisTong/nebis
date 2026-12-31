@@ -19,7 +19,7 @@ import { LedgerWriteError } from './ledger.js'
 import { readJson } from './util.js'
 import { out } from './cli-core.js'
 import { evidenceRecordDigest } from './evidence-chain.js'
-import { verifyQueueRecordAuth } from './queue-auth.js'
+import { verifyQueueRecordAuth, type QueueAuthVerifyOptions } from './queue-auth.js'
 import type { EvidenceSessionScope } from './evidence-chain.js'
 import type { ConfigSource, ScopeName } from './scope.js'
 import type { MemoryRecord, QueueRecord, SkillVersionEntry, StoredProposal } from './store.js'
@@ -521,12 +521,18 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
   // user-scope proposal routinely cites sessions the project queue saw. Read the
   // raw files rather than `readQueueSince(…, 0)`, because a session observed in
   // a row with an unreadable timestamp is still an observation.
+  const authKeyCache: NonNullable<QueueAuthVerifyOptions['keyCache']> = new Map()
+  const authOriginCache: NonNullable<QueueAuthVerifyOptions['originCache']> = new Map()
   for (const current of new Set([scope, 'project', 'user'])) {
     try {
       const storeRoot = layout(current, { cwd }).root
       for (const { day, record } of readQueueRowEntries(current, { cwd })) {
         if (typeof record?.session !== 'string' || record.session === '') continue
-        const authCheck = verifyQueueRecordAuth(storeRoot, record as unknown as Record<string, unknown>)
+        const authCheck = verifyQueueRecordAuth(
+          storeRoot,
+          record as unknown as Record<string, unknown>,
+          { keyCache: authKeyCache, originCache: authOriginCache },
+        )
         // Records written before the field cannot be classified; `unknown` is
         // not `agent`, so they neither vouch nor accuse.
         const source =
