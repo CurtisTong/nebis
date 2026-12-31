@@ -8,7 +8,7 @@
 | **依赖** | 无代码依赖；需要 SPEC-21…26 的变更完成后才能发布最终 0.6.9（本 Spec 可先改发布门禁/测试） |
 | **基线** | 审计基线 `e5f200f`；当前 HEAD `f963d30` |
 | **审计输入** | [report-release.md](../audit-2026-12-29/report-release.md) · [SUMMARY.md](../audit-2026-12-29/SUMMARY.md) · [audit-fix-plan.md](../audit-2026-12-29/audit-fix-plan.md) WP-07 · [ACCEPTANCE-TESTS.md](../audit-2026-12-29/ACCEPTANCE-TESTS.md) A-RELEASE-001/004 及 P1/P2 表 |
-| **写范围** | `.github/workflows/{release,test}.yml`、`.github/scripts/{release,release.test}.mjs`、根/各包 `package.json`、`package-lock.json`（仅版本/依赖校验）、`README*.md` 发布章节、`docs/testing/version-compatibility.zh-CN.md`、发布测试；不写 CLI 业务代码（SPEC-21…26） |
+| **写范围** | `.github/workflows/{release,test}.yml`、`.github/scripts/{release,release.test}.mjs`、`.github/dependabot.yml`、`.github/scripts/sigstore-verify.mjs`、`scripts/check-actions-pinned*.mjs`、`docs/templates/team-repo-pr-gate.yml`、根/各包 `package.json`、`package-lock.json`（仅版本/依赖校验）、`README*.md` 发布章节、`docs/testing/version-compatibility.zh-CN.md`、发布测试；不写 CLI 业务代码（SPEC-21…26）。2026-12-31 追加 F-02/F-04 供应链硬化条款 |
 
 ## 1. 背景与问题
 
@@ -85,6 +85,20 @@
 - 历史 `provider-gbrain@0.6.2` 无 gitHead：文档记录；新发布前要求所有目标包有 gitHead 或显式处理（当前 7 包最新均有）。
 - 测试：`release-gate.test.mjs` + 扩展 `release.test.mjs`：tag 解析（从 YAML 抽成脚本或直接测函数）、dispatch 输入、lock 漂移、manifest、tag 保护/祖先、ignore-scripts。
 
+### 3.7 Sigstore 完整信任链校验（F-02，2026-12-31 追加）
+
+- `verifyProvenanceAttestations` 在缺少/为空/无法解析 trust material 时 fail-closed 返回 `missing-trust-root`，绝不跳过信任根校验；`release.mjs verify` 必须以 `loadProductionTrustMaterial({ env, allowTufFetch: true })` 加载信任材料（失败即非零退出）。
+- 新增 `sigstore-verify.mjs`（零外部运行时依赖）：Fulcio X.509 PKI 链（`checkIssued` + 签名、BasicConstraints `cA`/`pathLenConstraint`、KeyUsage、ExtendedKeyUsage codeSigning、信任锚匹配、有效期按透明日志认证时间校验）、DSSE PAE 验签与 SAN 身份绑定；Rekor 条目完整校验（RFC 6962 Merkle inclusion proof、C2SP checkpoint 签名与 treeSize/rootHash 一致性、canonicalizedBody 绑定 DSSE、SET 签名、`tlogVerified`）。
+- 信任材料加载顺序：`SIGSTORE_TRUSTED_ROOT_PATH`（Sigstore `trusted_root.json`）优先；否则当 `allowTufFetch: true` 时从 Node 前缀下的 npm 内置 `@sigstore/tuf` 获取官方 TrustedRoot（兼容 toolcache/全局/本地布局，失败报 `missing-trust-root`）。`release.yml` 的 verify 前显式执行一次 trust material 加载预检，使真实 CI 依赖可见且早失败。
+- 测试：`release.test.mjs` 的 F-02 用例覆盖缺失/空/错误信任材料 fail-closed、完整证书链/扩展/有效期、Rekor inclusion/checkpoint/SET/canonical body 篡改拒绝、`SIGSTORE_TRUSTED_ROOT_PATH` 与 protobuf TrustedRoot 形态、npm 内置 `@sigstore/tuf` 路径解析与缺失拒绝。
+
+### 3.8 GitHub Actions 不可变 SHA 固定（F-04，2026-12-31 追加）
+
+- 所有 workflow、composite action 与 `docs/templates/` 模板中的外部 Action/可复用 workflow 必须固定到 40 位 commit SHA（Docker action 固定 `@sha256:<64-hex>`）；本地 `./` 引用允许。仓库现有 actions 固定版本：`actions/checkout@v5.0.0`、`actions/setup-node@v5.0.0`、`actions/upload-artifact@v4.6.2`、`actions/github-script@v7.0.1`。
+- 新增 `scripts/check-actions-pinned.mjs` 静态守卫与 `scripts/check-actions-pinned.test.mjs`，并接入 `test.yml` 与根 `package.json` 的 `test` 脚本；`.github/dependabot.yml` 每周为 `github-actions` 发起保持 SHA + 版本注释同步的更新 PR。
+- PR 门禁模板同样固定 SHA；模板继续使用 `node-version: '20'` 是兼容既有支持矩阵的刻意选择（Node.js ≥ 20 仍受支持），不因 Action 升到 v5 改变消费者运行时要求。
+- 测试：`check-actions-pinned.test.mjs` 覆盖可变 tag/分支/短 SHA/Docker 未固定 digest 拒绝、完整 SHA/本地引用/注释与 block scalar 忽略、全仓扫描通过。
+
 ## 4. 实现清单
 
 | 文件 | 改动点 |
@@ -96,18 +110,21 @@
 | `package.json`/`packages/*/package.json`/`package-lock.json` | 仅版本/依赖/脚本校验；当前 HEAD 0.6.9 未发布，发布前按需 bump skill/opencode |
 | `README.md`/`README.zh-CN.md` | 发布章节：v* 范围、OIDC/token 兜底、tag 保护、release manifest、历史异常 |
 | `docs/testing/version-compatibility.zh-CN.md` | 版本/已发布产物一致时更新；历史 v0.6.4/v0.6.5 记录 |
+| `.github/scripts/sigstore-verify.mjs`（F-02） | 零依赖 Sigstore DSSE/Fulcio/Rekor 校验与生产信任材料加载 |
+| `scripts/check-actions-pinned*.mjs`、`.github/dependabot.yml`、`docs/templates/team-repo-pr-gate.yml`（F-04） | Actions 全 SHA 固定静态守卫、依赖更新与模板同步；模板保留 Node 20 支持 |
 
 ## 5. 测试计划
 
 - `release-gate.test.mjs`：同版本同 integrity → 跳过；同版本不同 integrity → 抛错/非 0；升版后 → 正常；dispatch `$(id)`/反引号/引号逃逸不执行命令；非法 dir 拒绝；分支 dry_run=false 被拒/要求 allow；tag 指向非 main/移动 tag → 失败；lock 漂移 → 失败；publish 参数含 `--ignore-scripts`；workflow concurrency/environment/权限断言。
 - `release-manifest.test.mjs`：manifest 含 commit SHA/tag/版本/digest/gitHead/provenance/files；verify 后与 registry 一致；错误版本/依赖/lock 不生成。
-- 扩展：`release.test.mjs`（25+ 项）、`version-compatibility.mjs`、`smoke-wiring.mjs`（OIDC/无存储 token/provenance）、`docs-sync.mjs`。
+- 扩展：`release.test.mjs`（25+ 项 + F-02 Sigstore 信任链/信任根测试）、`version-compatibility.mjs`、`smoke-wiring.mjs`（OIDC/无存储 token/provenance）、`docs-sync.mjs`；`check-actions-pinned.test.mjs`（F-04）与 `scripts/check-actions-pinned.mjs` 全仓扫描。
 - 模拟：用 `/tmp` 副本/替身；不真实 `npm publish`、不推 tag。
 
 ## 6. 验收标准
 
 ```bash
-node --test --test-reporter=tap .github/scripts/release.test.mjs packages/cli/test/release-gate.test.mjs packages/cli/test/release-manifest.test.mjs
+node --test --test-reporter=tap .github/scripts/release.test.mjs packages/cli/test/release-gate.test.mjs packages/cli/test/release-manifest.test.mjs scripts/check-actions-pinned.test.mjs
+node scripts/check-actions-pinned.mjs
 node packages/cli/test/version-compatibility.mjs
 node packages/cli/test/docs-sync.mjs
 node packages/cli/test/smoke-wiring.mjs

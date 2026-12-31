@@ -18,7 +18,7 @@ import {
   normalizePolicy,
   teamPolicyHash,
 } from '../dist/team-policy.js'
-import { canonicalReleaseDigest, verifyManifest } from '../dist/team-signature.js'
+import { canonicalReleaseDigest, publicKeyId, verifyManifest } from '../dist/team-signature.js'
 import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
 import { validateTeamRepo } from '../dist/team-validate.js'
 import { buildSkillAdmissionsReport } from '../dist/skill-admission-audit.js'
@@ -61,7 +61,7 @@ function keypair() {
   }
 }
 
-function signManifest(dir, manifest, privateKey, keyId = 'test-key') {
+function signManifest(dir, manifest, privateKey, keyId = publicKeyId(crypto.createPublicKey(privateKey))) {
   const digest = canonicalReleaseDigest(manifest)
   manifest.digest = digest
   const payload = Buffer.from(`nebis-team/v1:${manifest.id}:${manifest.version ?? ''}:${digest}`, 'utf8')
@@ -125,7 +125,7 @@ function buildTeam(t, { policy = {}, skills = {}, manifestSkills = {}, sign = nu
         trustedPublicKeys: manifest.policy.skills?.trustedPublicKeys ?? [sign.publicKeyPem],
       },
     }
-    signManifest(team, manifest, sign.privateKey, sign.keyId ?? 'test-key')
+    signManifest(team, manifest, sign.privateKey, sign.keyId ?? publicKeyId(sign.publicKeyPem))
   } else {
     fs.writeFileSync(path.join(team, 'nebis-team.json'), JSON.stringify(manifest, null, 2) + '\n')
   }
@@ -628,7 +628,7 @@ test('SPEC-16 audit reader keeps invalid events visible as warnings and ignores 
 test('SPEC-16 CI template and docs keep the single diagnosis and adoption-gate wording', () => {
   const template = fs.readFileSync(path.join(cliRoot, '..', '..', 'docs', 'templates', 'team-repo-pr-gate.yml'), 'utf8')
   assert.match(template, /--json > nebis-team-trust-report\.json/)
-  assert.match(template, /upload-artifact@v4/)
+  assert.match(template, /upload-artifact@[0-9a-f]{40}\s+#\s*v4/)
   assert.match(template, /if: always\(\)/)
   assert.match(template, /exit "\$status"/)
   assert.doesNotMatch(template, /doctor --skills/)

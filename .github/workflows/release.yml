@@ -65,11 +65,11 @@ jobs:
       contents: read
       id-token: write
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
         with:
           fetch-depth: 0
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         with:
           node-version: 24
           registry-url: https://registry.npmjs.org
@@ -152,6 +152,11 @@ jobs:
           rm -f .npmrc packages/*/.npmrc
           node .github/scripts/release.mjs publish
 
+      - name: prepare Sigstore trust material
+        if: steps.target.outputs.dry_run != 'true'
+        run: |
+          node --input-type=module -e "import { loadProductionTrustMaterial } from './.github/scripts/sigstore-verify.mjs'; await loadProductionTrustMaterial({ env: process.env, allowTufFetch: true }); console.log('Sigstore trust material ready')"
+
       - name: verify registry contents and install the entry package
         if: steps.target.outputs.dry_run != 'true'
         env:
@@ -161,7 +166,7 @@ jobs:
 
       - name: upload release manifest
         if: steps.target.outputs.dry_run != 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: release-manifest
           path: release-manifest.json
