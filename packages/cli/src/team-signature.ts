@@ -19,6 +19,26 @@ export interface SignatureFailure {
   detail: string
 }
 
+export type SignatureKeyIdStatus = 'matched' | 'missing-legacy'
+
+export interface ManifestVerificationResult {
+  ok: boolean
+  signerKeyId: string | null
+  signerFingerprint: string | null
+  keyIdStatus?: SignatureKeyIdStatus
+  reason: string | null
+  detail: string | null
+}
+
+export interface TeamNodeSignatureResult {
+  ok: boolean
+  required: boolean
+  signerKeyId: string | null
+  signerFingerprint: string | null
+  keyIdStatus?: SignatureKeyIdStatus
+  problem: SignatureProblem | null
+}
+
 export interface TeamManifestSkillState {
   status?: string
   sha256?: string
@@ -39,6 +59,7 @@ export interface SignatureEnvelope {
   schema?: number
   algorithm?: string
   signature?: string
+  keyId?: unknown
   id?: string
   version?: string
   digest?: string
@@ -93,9 +114,16 @@ function signatureFailure(kind: string, detail: string): SignatureFailure {
   return { kind, detail }
 }
 
+const CANONICAL_KEY_ID = /^[a-f0-9]{16}$/
+
+/**
+ * Canonical cross-platform public key fingerprint:
+ * `sha256:<64 lowercase hex>` over DER-encoded SubjectPublicKeyInfo (SPKI).
+ * Invariant to PEM whitespace and platform line endings.
+ */
 export function publicKeyFingerprint(pem: string | Buffer | crypto.KeyObject): string | null {
   try {
-    const key = crypto.createPublicKey(pem)
+    const key = pem instanceof crypto.KeyObject && pem.type === 'public' ? pem : crypto.createPublicKey(pem)
     const der = key.export({ type: 'spki', format: 'der' })
     return `sha256:${crypto.createHash('sha256').update(der).digest('hex')}`
   } catch {
@@ -104,16 +132,35 @@ export function publicKeyFingerprint(pem: string | Buffer | crypto.KeyObject): s
 }
 
 /**
- * Pure manifest signature verification: checks the manifest's release digest,
- * the signature envelope, and the Ed25519 signature against trusted keys. It
- * never touches the filesystem, environment, or network.
- *
- * `manifest` is the parsed manifest object, `trustedKeys` is the array of PEM
- * public keys from team policy, and `envelope` may be the parsed signature
- * object or raw signature JSON text. Returns null when valid, otherwise
- * `{ kind, detail }`; callers map this onto their file-scoped problem shape.
+ * Canonical 16-hex key identifier derived from the SPKI DER SHA-256
+ * fingerprint (`publicKeyFingerprint(key).slice(7, 23)`).
  */
-export function verifyManifest(
+export function publicKeyId(pem: string | Buffer | crypto.KeyObject): string | null {
+  const fp = publicKeyFingerprint(pem)
+  if (!fp) return null
+  return fp.slice('sha256:'.length, 'sha256:'.length + 16)
+}
+
+function failedResult(reason: string, detail: string): ManifestVerificationResult {
+  return {
+    ok: false,
+    signerKeyId: null,
+    signerFingerprint: null,
+    reason,
+    detail,
+  }
+}
+
+/**
+ * Pure structured manifest signature verification (F-03): checks the manifest's
+ * release digest, the signature envelope, Ed25519 verification against trusted
+ * non-denied keys, and strictly binds `envelope.keyId` (when present) to the
+ * actual public key that verified the signature.
+ *
+ * `signerKeyId` and `signerFingerprint` are ALWAYS derived from the verified
+ * public key — never copied from unverified envelope JSON.
+ */
+export function verifyManifestResult(
   manifest: unknown,
   trustedKeys: readonly (string | Buffer | crypto.KeyObject)[] | unknown,
   {
@@ -125,13 +172,13 @@ export function verifyManifest(
     manifestFile?: string
     deniedKeys?: readonly (string | Buffer | crypto.KeyObject)[] | unknown
   } = {},
-): SignatureFailure | null {
+): ManifestVerificationResult {
   let parsedRaw: unknown = envelope
   if (typeof envelope === 'string') {
     try {
       parsedRaw = JSON.parse(envelope)
     } catch {
-      return signatureFailure('signature-invalid', 'nebis-team.sig is not valid JSON')
+      return failedResult('signature-invalid', 'nebis-team.sig is not valid JSON')
     }
   }
   const isManifestObject = Boolean(manifest && typeof manifest === 'object' && !Array.isArray(manifest))
@@ -143,7 +190,7 @@ export function verifyManifest(
     typeof manifestObj!.digest === 'string' &&
     (manifestObj!.digest === actualDigest || manifestObj!.digest === legacyDigest)
   if (!manifestObj || !digestMatches) {
-    return signatureFailure(
+    return failedResult(
       'signature-invalid',
       `${manifestFile} digest does not match its recomputed release digest`,
     )
@@ -160,7 +207,18 @@ export function verifyManifest(
     parsed.version !== manifestObj.version ||
     parsed.digest !== manifestObj.digest
   ) {
-    return signatureFailure('signature-invalid', `nebis-team.sig envelope does not match ${manifestFile}`)
+    return failedResult('signature-invalid', `nebis-team.sig envelope does not match ${manifestFile}`)
+  }
+  const hasDeclaredKeyId = parsed.keyId !== undefined && parsed.keyId !== null
+  let declaredKeyId: string | null = null
+  if (hasDeclaredKeyId) {
+    if (typeof parsed.keyId !== 'string' || !CANONICAL_KEY_ID.test(parsed.keyId)) {
+      return failedResult(
+        'signature-key-id-invalid',
+        'nebis-team.sig keyId must be a 16-char lowercase hex SPKI key id',
+      )
+    }
+    declaredKeyId = parsed.keyId
   }
   // Trust anchors come only from the team policy; a local environment variable
   // must not be able to add a trusted signer in team mode.
@@ -178,7 +236,36 @@ export function verifyManifest(
   for (const pem of effectiveKeys) {
     try {
       const pubKey = crypto.createPublicKey(pem)
-      if (crypto.verify(null, payload, pubKey, sigBytes)) return null
+      if (!crypto.verify(null, payload, pubKey, sigBytes)) continue
+      const signerFingerprint = publicKeyFingerprint(pubKey)
+      const signerKeyId = publicKeyId(pubKey)
+      if (!signerFingerprint || !signerKeyId) {
+        return failedResult('signature-invalid', 'could not derive verified signer fingerprint')
+      }
+      if (declaredKeyId === null) {
+        return {
+          ok: true,
+          signerKeyId,
+          signerFingerprint,
+          keyIdStatus: 'missing-legacy',
+          reason: null,
+          detail: null,
+        }
+      }
+      if (declaredKeyId === signerKeyId) {
+        return {
+          ok: true,
+          signerKeyId,
+          signerFingerprint,
+          keyIdStatus: 'matched',
+          reason: null,
+          detail: null,
+        }
+      }
+      return failedResult(
+        'signature-key-mismatch',
+        `nebis-team.sig keyId (${declaredKeyId}) does not match the verified signing public key (${signerKeyId})`,
+      )
     } catch {
       /* try next key */
     }
@@ -190,7 +277,7 @@ export function verifyManifest(
     try {
       const pubKey = crypto.createPublicKey(pem)
       if (crypto.verify(null, payload, pubKey, sigBytes)) {
-        return signatureFailure(
+        return failedResult(
           'signature-denied',
           'nebis-team.sig was signed by a public key denied by team policy',
         )
@@ -200,39 +287,83 @@ export function verifyManifest(
     }
   }
   if (effectiveKeys.length === 0) {
-    return signatureFailure(
+    return failedResult(
       'signature-untrusted',
       'no trusted public keys configured to verify nebis-team.sig',
     )
   }
-  return signatureFailure(
+  return failedResult(
     'signature-invalid',
     'nebis-team.sig failed Ed25519 verification against trusted public keys',
   )
 }
 
-export function verifyTeamNodeSignature(
+/**
+ * Compatibility wrapper around `verifyManifestResult`: returns `null` when
+ * valid, otherwise `{ kind, detail }`.
+ */
+export function verifyManifest(
+  manifest: unknown,
+  trustedKeys: readonly (string | Buffer | crypto.KeyObject)[] | unknown,
+  opts: {
+    envelope?: SignatureEnvelope | string | unknown
+    manifestFile?: string
+    deniedKeys?: readonly (string | Buffer | crypto.KeyObject)[] | unknown
+  } = {},
+): SignatureFailure | null {
+  const res = verifyManifestResult(manifest, trustedKeys, opts)
+  if (res.ok) return null
+  return signatureFailure(res.reason ?? 'signature-invalid', res.detail ?? 'signature verification failed')
+}
+
+export function verifyTeamNodeSignatureResult(
   root: string,
   _manifest: unknown,
   effectivePolicy: TeamSignaturePolicy | null | undefined,
   manifestFile = 'nebis-team.json',
-): SignatureProblem | null {
-  if (effectivePolicy?.skills?.requireSignature !== true) return null
+): TeamNodeSignatureResult {
+  if (effectivePolicy?.skills?.requireSignature !== true) {
+    return {
+      ok: true,
+      required: false,
+      signerKeyId: null,
+      signerFingerprint: null,
+      problem: null,
+    }
+  }
   const sigFile = path.join(root, 'nebis-team.sig')
   if (!fs.existsSync(sigFile)) {
-    return problem('signature-missing', sigFile, 'team policy requires a verified nebis-team.sig release signature')
+    return {
+      ok: false,
+      required: true,
+      signerKeyId: null,
+      signerFingerprint: null,
+      problem: problem('signature-missing', sigFile, 'team policy requires a verified nebis-team.sig release signature'),
+    }
   }
   let envelope: unknown
   try {
     envelope = JSON.parse(fs.readFileSync(sigFile, 'utf8'))
   } catch {
-    return problem('signature-invalid', sigFile, 'nebis-team.sig is not valid JSON')
+    return {
+      ok: false,
+      required: true,
+      signerKeyId: null,
+      signerFingerprint: null,
+      problem: problem('signature-invalid', sigFile, 'nebis-team.sig is not valid JSON'),
+    }
   }
   let raw: unknown
   try {
     raw = JSON.parse(fs.readFileSync(path.join(root, manifestFile), 'utf8'))
   } catch {
-    return problem('signature-invalid', sigFile, `${manifestFile} could not be re-read for digest verification`)
+    return {
+      ok: false,
+      required: true,
+      signerKeyId: null,
+      signerFingerprint: null,
+      problem: problem('signature-invalid', sigFile, `${manifestFile} could not be re-read for digest verification`),
+    }
   }
   const keys = Array.isArray(effectivePolicy?.skills?.trustedPublicKeys)
     ? effectivePolicy.skills.trustedPublicKeys
@@ -240,7 +371,31 @@ export function verifyTeamNodeSignature(
   const deniedKeys = Array.isArray(effectivePolicy?.skills?.deniedPublicKeys)
     ? effectivePolicy.skills.deniedPublicKeys
     : []
-  const failure = verifyManifest(raw, keys, { envelope, manifestFile, deniedKeys })
-  if (failure) return problem(failure.kind, sigFile, failure.detail)
-  return null
+  const result = verifyManifestResult(raw, keys, { envelope, manifestFile, deniedKeys })
+  if (!result.ok) {
+    return {
+      ok: false,
+      required: true,
+      signerKeyId: null,
+      signerFingerprint: null,
+      problem: problem(result.reason ?? 'signature-invalid', sigFile, result.detail ?? 'signature verification failed'),
+    }
+  }
+  return {
+    ok: true,
+    required: true,
+    signerKeyId: result.signerKeyId,
+    signerFingerprint: result.signerFingerprint,
+    keyIdStatus: result.keyIdStatus,
+    problem: null,
+  }
+}
+
+export function verifyTeamNodeSignature(
+  root: string,
+  manifest: unknown,
+  effectivePolicy: TeamSignaturePolicy | null | undefined,
+  manifestFile = 'nebis-team.json',
+): SignatureProblem | null {
+  return verifyTeamNodeSignatureResult(root, manifest, effectivePolicy, manifestFile).problem
 }

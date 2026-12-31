@@ -164,7 +164,6 @@ test('REVOCATION-006: publishedAt is bound into release digest/signature; legacy
     version: legacyManifest.version,
     digest: legacyManifest.digest,
     signature,
-    keyId: 'legacy-key',
   }, null, 2))
   const project = path.join(root, 'project')
   fs.mkdirSync(path.join(project, '.git'), { recursive: true })

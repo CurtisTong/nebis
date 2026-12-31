@@ -11,7 +11,7 @@ import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 import { canonicalTeamPolicy, mergeStrictTeamPolicy, teamPolicyHash } from '../dist/team-policy.js'
-import { canonicalReleaseDigest } from '../dist/team-signature.js'
+import { canonicalReleaseDigest, publicKeyId } from '../dist/team-signature.js'
 import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
 import { validateTeamRepo } from '../dist/team-validate.js'
 import { sha256 } from '../dist/util.js'
@@ -47,13 +47,15 @@ function jsonOf(res) {
 
 function keypair() {
   const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  const publicKeyPem = publicKey.export({ type: 'spki', format: 'pem' })
   return {
-    publicKeyPem: publicKey.export({ type: 'spki', format: 'pem' }),
+    publicKeyPem,
     privateKey,
+    keyId: publicKeyId(publicKeyPem),
   }
 }
 
-function signManifest(dir, manifest, privateKey, keyId = 'test-key') {
+function signManifest(dir, manifest, privateKey, keyId = publicKeyId(crypto.createPublicKey(privateKey))) {
   const digest = canonicalReleaseDigest(manifest)
   manifest.digest = digest
   const payload = Buffer.from(`nebis-team/v1:${manifest.id}:${manifest.version ?? ''}:${digest}`, 'utf8')
@@ -62,7 +64,7 @@ function signManifest(dir, manifest, privateKey, keyId = 'test-key') {
   fs.writeFileSync(
     path.join(dir, 'nebis-team.sig'),
     JSON.stringify(
-      { schema: 1, algorithm: 'ed25519', id: manifest.id, version: manifest.version ?? '', digest, signature, keyId },
+      { schema: 1, algorithm: 'ed25519', id: manifest.id, version: manifest.version ?? '', digest, signature, ...(keyId !== undefined ? { keyId } : {}) },
       null,
       2,
     ) + '\n',
@@ -107,7 +109,7 @@ function buildTeam(t, { policy = {}, skills = {}, manifestSkills = {}, sign = nu
       manifest.skills[name] = { status: 'published', sha256: sha256(body) }
     }
     manifest.policy = { ...policy, skills: { ...(policy.skills ?? {}), requireSignature: true, trustedPublicKeys: [sign.publicKeyPem] } }
-    signManifest(team, manifest, sign.privateKey, sign.keyId ?? 'test-key')
+    signManifest(team, manifest, sign.privateKey, sign.keyId ?? publicKeyId(sign.publicKeyPem))
   } else {
     fs.writeFileSync(path.join(team, 'nebis-team.json'), JSON.stringify(manifest, null, 2) + '\n')
   }
@@ -135,7 +137,7 @@ test('SPEC-15 doctor --skills reports stable enums and leaves doctor --json unch
   assert.equal(report.skillTrust.schema, 1)
   assert.equal(report.skillTrust.ok, true)
   assert.equal(report.skillTrust.team.source.usable, true)
-  assert.equal(report.skillTrust.team.source.signatureKeyId, 'test-key')
+  assert.equal(report.skillTrust.team.source.signatureKeyId, key.keyId)
   assert.ok(report.skillTrust.team.source.policyHash.match(/^[a-f0-9]{64}$/))
   const demo = report.skillTrust.team.skills.find((skill) => skill.skill === 'demo')
   assert.ok(demo)
@@ -287,7 +289,7 @@ test('SPEC-15 signature and digest failures are denied consistently and export h
 
   const manifest = JSON.parse(fs.readFileSync(path.join(fx.team, 'nebis-team.json'), 'utf8'))
   manifest.policy.skills.trustedPublicKeys = []
-  signManifest(fx.team, { ...manifest, digest: undefined }, key.privateKey, 'test-key')
+  signManifest(fx.team, { ...manifest, digest: undefined }, key.privateKey, key.keyId)
   const untrusted = validateTeamRepo({ dir: fx.team })
   assert.ok(untrusted.payload.errors.some((item) => item.code === 'signature-untrusted'))
 })
@@ -301,22 +303,22 @@ test('SPEC-15 key rotation verifies with either trusted key and fails after the 
   manifest.policy.skills.trustedPublicKeys = [oldKey.publicKeyPem, newKey.publicKeyPem]
   fs.writeFileSync(path.join(fx.team, 'nebis-team.json'), JSON.stringify(manifest, null, 2))
   // Signing changed the manifest digest field; re-sign with both keys trusted.
-  signManifest(fx.team, { ...manifest, digest: undefined }, oldKey.privateKey, 'old-key')
+  signManifest(fx.team, { ...manifest, digest: undefined }, oldKey.privateKey, oldKey.keyId)
   const oldReport = diagnoseTeamSkills({ root: fx.team, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team } })
   assert.equal(oldReport.source.usable, true, JSON.stringify(oldReport.source.problems))
-  assert.equal(oldReport.source.signatureKeyId, 'old-key')
+  assert.equal(oldReport.source.signatureKeyId, oldKey.keyId)
   assert.equal(oldReport.skills[0].checks.releaseSignature, 'verified')
 
-  signManifest(fx.team, { ...manifest, digest: undefined }, newKey.privateKey, 'new-key')
+  signManifest(fx.team, { ...manifest, digest: undefined }, newKey.privateKey, newKey.keyId)
   const newReport = diagnoseTeamSkills({ root: fx.team, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team } })
   assert.equal(newReport.source.usable, true, JSON.stringify(newReport.source.problems))
-  assert.equal(newReport.source.signatureKeyId, 'new-key')
+  assert.equal(newReport.source.signatureKeyId, newKey.keyId)
   assert.equal(newReport.skills[0].admission, 'admitted')
 
   // Remove the old key, then sign with it again: signature must fail closed.
   const rotated = JSON.parse(fs.readFileSync(path.join(fx.team, 'nebis-team.json'), 'utf8'))
   rotated.policy.skills.trustedPublicKeys = [newKey.publicKeyPem]
-  signManifest(fx.team, { ...rotated, digest: undefined }, oldKey.privateKey, 'old-key')
+  signManifest(fx.team, { ...rotated, digest: undefined }, oldKey.privateKey, oldKey.keyId)
   const failed = diagnoseTeamSkills({ root: fx.team, home: fx.home, env: { NEBIS_TEAM_DIR: fx.team } })
   assert.equal(failed.source.usable, false)
   assert.equal(failed.skills[0].checks.releaseSignature, 'failed')

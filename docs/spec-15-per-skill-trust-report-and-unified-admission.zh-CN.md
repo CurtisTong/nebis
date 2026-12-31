@@ -109,7 +109,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
     "manifestVersion": "1.0.0",
     "policyHash": "<64-hex>",
     "usable": true,
-    "signatureKeyId": "sha256:...",
+    "signatureKeyId": "0123456789abcdef",
     "problems": [{ "code": "manifest-invalid", "file": "nebis-team.json", "detail": "..." }]
   },
   "summary": {
@@ -126,7 +126,9 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 ```
 
 - `source.kind`：`team` 或 `store`。
-- `source.signatureKeyId`：从 `nebis-team.sig` 解析出的 `keyId`（仅当为字符串时，否则 `null`）；它是信封自报的展示元数据，**不参与信任判断**，不得写成“已验证签名者”。
+- `source.signatureKeyId`：仅当 `policy.skills.requireSignature === true` 且签名验签通过时，从**实际验签通过的公钥**导出的规范 16 位小写十六进制 keyId（SPKI DER SHA-256 指纹前 16 位）；未验签、失败或未要求签名时为 `null`。严禁直接读取未验签信封 JSON（SPEC-06 F-03）。
+- `source.signatureFingerprint`（可选）：验签通过时附带的规范公钥指纹 `sha256:<64 位小写十六进制>`。
+- `source.signatureKeyIdStatus`（可选）：验签通过时为 `matched`（信封 `keyId` 存在且等于验签公钥 keyId）或 `missing-legacy`（旧签名省略 `keyId`）；未验签/失败时省略。信封 `keyId` 格式非法（含大写/空白/非 16 位小写十六进制）拒绝为 `signature-key-id-invalid`，与验签公钥不匹配拒绝为 `signature-key-mismatch`。
 - `source.problems`：清单/继承/签名层无法落到单个技能的问题，每项为 `{ code, file?, detail }`，其中 `code` 取现有 problem 的 `kind`；文件路径尽量相对 `root`，不得包含技能正文或密钥。
 - `ok`：仅当 `summary.denied === 0 && summary.unknown === 0` 时为 `true`；`warnings`（静态发现）在未触发阻断策略时不影响 `ok`。`source.usable === false` 时必然 `ok: false`。
 - 本地 `store` 报告的 `source` 使用 `{ kind: 'store', root, policyHash: null, manifestId: null, manifestVersion: null, usable: true, signatureKeyId: null, problems: [] }`。
@@ -405,7 +407,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 
 本阶段不新增签名格式或 schema，只固化并测试现有 `policy.skills.trustedPublicKeys` 多密钥行为：
 
-1. **多密钥共存**：`trustedPublicKeys` 可包含多个 PEM；`verifyManifest` 逐个尝试，任一密钥验证通过即通过。报告 `source.signatureKeyId` 只展示 `nebis-team.sig` 中的 `keyId`（若存在），不用于选择密钥或判定通过。
+1. **多密钥共存**：`trustedPublicKeys` 可包含多个 PEM；`verifyManifest` 逐个尝试，任一密钥验证通过即通过。报告 `source.signatureKeyId` 只能来自实际验签通过的公钥（SPEC-06 F-03），不用于选择密钥或判定通过；信封 `keyId` 若存在仅作与验签公钥的强绑定一致性校验（非法为 `signature-key-id-invalid`，不匹配为 `signature-key-mismatch`；省略时按 `missing-legacy` 兼容）。
 2. **轮换流程**（写入文档与测试）：
    - 新钥加入 `trustedPublicKeys`（与旧钥并存）；
    - 用新私钥重签 `nebis-team.json` 生成新的 `nebis-team.sig`（`keyId` 更新）；
@@ -418,7 +420,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
 
 | 层级 | 本 SPEC 后可声明 | 本 SPEC 禁止宣称 | 报告字段 |
 | --- | --- | --- | --- |
-| **C1 发布完整性** | 托管目录的发布清单/摘要由策略信任的密钥签发且未被篡改；撤销/废弃已生效 | “每个技能作者已认证”或“技能内容安全” | `releaseSignature`、`digest`、`source.signatureKeyId`（仅展示） |
+| **C1 发布完整性** | 托管目录的发布清单/摘要由策略信任的密钥签发且未被篡改；撤销/废弃已生效 | “每个技能作者已认证”或“技能内容安全” | `releaseSignature`、`digest`、`source.signatureKeyId`（来自验签结果） |
 | **C2 策略准入与审计** | 管理员策略生效；不合规技能在导出/CI 中 fail-closed；采纳/拒绝写入 ledger | “运行时权限合法”或“全局安全策略已执行” | `policy`、`admission`、`reasons`、ledger `skill:admission` |
 | **C3 内容与声明诊断** | frontmatter/声明字段语法可解析；静态模式有明确启发式发现 | “prompt-injection 已检测”“权限声明已被宿主执行” | `frontmatter`、`declarations`、`staticFindings[].source='heuristic'` |
 | **C4 运行时符合性** | 无（未具备） | “runtime-scope-exceeded”“声明的工具权限与实际调用一致” | `runtimeConformance: "unobserved"` 固定值 |
@@ -524,7 +526,7 @@ export function diagnoseLocalSkills({ cwd, scopes = ['project', 'user', 'builtin
   - 策略含旧钥+新钥：旧签名与新签名分别验证通过；
   - 仅新钥 + 新签名：通过；仅新钥 + 旧签名：`failed`/`admission=denied`；
   - `requireSignature: true` 且无受信公钥：`signature-untrusted`；
-  - 报告展示信封 `keyId`，但篡改/缺失 `keyId` 不改变验证结论（展示字段与信任判断解耦）。
+  - 报告 `signatureKeyId` 来自验签公钥；信封 `keyId` 存在时必须是规范 16 位小写十六进制且等于验签公钥 keyId（篡改 -> `signature-key-mismatch`，格式非法 -> `signature-key-id-invalid`），省略时按 `missing-legacy` 兼容并通过（SPEC-06 F-03）。
 
 ### 6.5 契约与命令面守卫
 

@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import path from 'node:path'
 import test from 'node:test'
 
-import { canonicalReleaseDigest } from '../dist/team-signature.js'
+import { canonicalReleaseDigest, publicKeyId } from '../dist/team-signature.js'
 import { sha256 } from '../dist/util.js'
 import {
   cleanEnv,
@@ -23,7 +23,7 @@ import {
   writeTeamSkill,
 } from './revocation-helpers.mjs'
 
-function signManifest(teamDir, manifest, privateKey, keyId = 'test-key') {
+function signManifest(teamDir, manifest, privateKey, keyId = publicKeyId(crypto.createPublicKey(privateKey))) {
   const digest = canonicalReleaseDigest(manifest)
   manifest.digest = digest
   const payload = Buffer.from(`nebis-team/v1:${manifest.id}:${manifest.version ?? ''}:${digest}`, 'utf8')

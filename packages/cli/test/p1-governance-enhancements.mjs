@@ -91,6 +91,20 @@ test('N-012: Registry Ed25519 offline signing verifies intact releases and fails
     /signature verification failed/,
   )
 
+  // F-03: envelope keyId must be canonical 16-hex and bound to the verified signer.
+  // signRelease accepts any caller-provided 16-hex keyId; verification rejects the mismatch.
+  signRelease(outDir, { privateKeyPem: kp.privateKeyPem, keyId: untrusted.keyId, write: true })
+  assert.throws(
+    () => verifyReleaseSignature(outDir, { publicKeys: [kp.publicKeyPem] }),
+    /does not match verified signer/,
+  )
+  assert.throws(
+    () => signRelease(outDir, { privateKeyPem: kp.privateKeyPem, keyId: `sha256:${'a'.repeat(64)}`, write: true }),
+    /keyId must be a 16-char lowercase hex/,
+  )
+  // Re-sign with the canonical keyId for the tampered-body check below.
+  signRelease(outDir, { privateKeyPem: kp.privateKeyPem, write: true })
+
   // Tampered skill body fails closed even with trusted key
   fs.writeFileSync(path.join(outDir, 'skills', 'sec-policy', 'SKILL.md'), `${body}\nTampered.\n`, 'utf8')
   assert.throws(

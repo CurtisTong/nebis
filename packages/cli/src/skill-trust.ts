@@ -15,12 +15,12 @@ import { hasRuleBypassText, secondControlLayer } from './risk.js'
 import { findSecrets } from './secrets.js'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.js'
 import { findRevocation, loadTeamNode, manifestRevocations, readManifest, readTeamSkills, revocationTimeOf, revocationUpdatedAt, teamForConfig, teamPolicyHash } from './team.js'
-import { verifyTeamNodeSignature } from './team-signature.js'
+import { verifyTeamNodeSignatureResult } from './team-signature.js'
 import { conflictMarker, oneLine, sha256 } from './util.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import type { TeamManifestData, TeamNode, TeamProblem, TeamRevoked, TeamSkill } from './team.js'
 import type { CanonicalTeamPolicy, TeamSkillExemption } from './team-policy.js'
-import type { SignatureProblem } from './team-signature.js'
+import type { SignatureKeyIdStatus, SignatureProblem } from './team-signature.js'
 
 export const TRUST_SCHEMA = 1
 export const ADMISSIONS = Object.freeze(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
@@ -183,6 +183,8 @@ export interface SkillTrustSource {
   policyHash: string | null
   usable: boolean
   signatureKeyId: string | null
+  signatureFingerprint?: string | null
+  signatureKeyIdStatus?: SignatureKeyIdStatus | null
   problems: SkillTrustProblem[]
   [key: string]: unknown
 }
@@ -268,7 +270,13 @@ export interface DiagnoseTeamSkillsOptions {
   loadedSkills?: TeamSkill[]
   skillProblems?: TeamProblem[]
   node?: unknown
-  signature?: { status?: string; problem?: SignatureProblem | null } | null
+  signature?: {
+    status?: string
+    problem?: SignatureProblem | null
+    signerKeyId?: string | null
+    signerFingerprint?: string | null
+    keyIdStatus?: SignatureKeyIdStatus | null
+  } | null
   home?: string
   env?: NodeJS.ProcessEnv
   now?: number
@@ -301,12 +309,20 @@ const SKILL_PROBLEM_KINDS = new Set([
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
   'skill-package-invalid', 'skill-package-digest-mismatch', 'skill-package-digest-missing',
 ])
-const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
+const SIGNATURE_CODES = new Set([
+  'signature-missing',
+  'signature-invalid',
+  'signature-untrusted',
+  'signature-denied',
+  'signature-key-mismatch',
+  'signature-key-id-invalid',
+])
 const HARD_REASON_CODES = new Set([
   'skill-name', 'skill-missing', 'skill-oversized', 'skill-encoding',
   'skill-frontmatter', 'skill-conflict', 'skill-digest-mismatch', 'skill-digest-missing',
   'skill-package-invalid', 'skill-package-digest-mismatch', 'skill-package-digest-missing',
   'signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied',
+  'signature-key-mismatch', 'signature-key-id-invalid',
   'skill-not-allowed', 'skill-denylisted',
   'secret', 'local-path', 'static-finding-blocked',
   'no-skill-md', 'oversized', 'not-utf8', 'bad-frontmatter',
@@ -346,15 +362,6 @@ function dedupeProblems(list: SkillTrustProblem[]): SkillTrustProblem[] {
     out.push(item)
   }
   return out
-}
-
-function readSignatureKeyId(root: string): string | null {
-  try {
-    const parsed = JSON.parse(fs.readFileSync(path.join(root, 'nebis-team.sig'), 'utf8')) as { keyId?: unknown }
-    return typeof parsed?.keyId === 'string' ? parsed.keyId : null
-  } catch {
-    return null
-  }
 }
 
 function skillNameFromProblem(item: ProblemLike, root: string): string | null {
@@ -647,7 +654,11 @@ export function diagnoseTeamSkills({
     }
   }
 
-  const signatureKeyId = readSignatureKeyId(absRoot)
+  // F-03: signer identity MUST come strictly from cryptographic signature
+  // verification against trusted keys — never from unverified envelope JSON.
+  let signatureKeyId: string | null = null
+  let signatureFingerprint: string | null = null
+  let signatureKeyIdStatus: SignatureKeyIdStatus | null = null
   const requireSignature = effectivePolicy?.skills?.requireSignature === true
   let sigStatus = 'unknown'
   let sigProblem: SignatureProblem | null = null
@@ -661,6 +672,11 @@ export function diagnoseTeamSkills({
     // not run twice over the same manifest.
     sigStatus = givenSignature.status
     sigProblem = givenSignature.problem ?? null
+    if (sigStatus === 'verified' && !sigProblem) {
+      signatureKeyId = typeof givenSignature.signerKeyId === 'string' ? givenSignature.signerKeyId : null
+      signatureFingerprint = typeof givenSignature.signerFingerprint === 'string' ? givenSignature.signerFingerprint : null
+      signatureKeyIdStatus = givenSignature.keyIdStatus ?? null
+    }
     if (sigProblem) {
       sourceProblems = dedupeProblems([
         ...sourceProblems,
@@ -674,19 +690,31 @@ export function diagnoseTeamSkills({
   } else if (!requireSignature) {
     sigStatus = 'not-required'
   } else {
-    sigProblem = verifyTeamNodeSignature(absRoot, manifest, effectivePolicy)
-    if (sigProblem) {
+    const sigResult = verifyTeamNodeSignatureResult(absRoot, manifest, effectivePolicy)
+    sigProblem = sigResult.problem
+    if (sigProblem || !sigResult.ok) {
       sigStatus = 'failed'
-      sourceProblems = dedupeProblems([
-        ...sourceProblems,
-        problemOf(sigProblem, absRoot),
-      ])
+      signatureKeyId = null
+      signatureFingerprint = null
+      signatureKeyIdStatus = null
+      if (sigProblem) {
+        sourceProblems = dedupeProblems([
+          ...sourceProblems,
+          problemOf(sigProblem, absRoot),
+        ])
+      }
     } else {
       sigStatus = 'verified'
+      signatureKeyId = sigResult.signerKeyId
+      signatureFingerprint = sigResult.signerFingerprint
+      signatureKeyIdStatus = sigResult.keyIdStatus ?? null
     }
   }
   if (inheritedSigProblem && sigStatus !== 'failed') {
     sigStatus = 'failed'
+    signatureKeyId = null
+    signatureFingerprint = null
+    signatureKeyIdStatus = null
     sigProblem = sigProblem ?? {
       kind: inheritedSigProblem.code,
       file: inheritedSigProblem.file,
@@ -1077,6 +1105,8 @@ export function diagnoseTeamSkills({
       policyHash: manifest && effectivePolicy ? teamPolicyHash(effectivePolicy) : null,
       usable,
       signatureKeyId,
+      ...(signatureFingerprint ? { signatureFingerprint } : {}),
+      ...(signatureKeyIdStatus ? { signatureKeyIdStatus } : {}),
       problems: dedupeProblems(sourceProblems),
     },
     summary,

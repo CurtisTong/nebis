@@ -51,9 +51,9 @@ nebis skills   # Precedence: project > team > personal > builtin
 
 ## Offline Ed25519 release signatures
 
-- `keygen --json` generates an Ed25519 keypair (`publicKeyPem`, `privateKeyPem`, `keyId`) with built-in `node:crypto`; no network or extra dependencies.
+- `keygen --json` generates an Ed25519 keypair (`publicKeyPem`, `privateKeyPem`, `keyId`) with built-in `node:crypto`; no network or extra dependencies. `keyId` is the first 16 lowercase hex chars of `SHA-256(SPKI DER)` (cross-platform invariant to PEM whitespace/line endings; full fingerprint is `sha256:<64-lowercase-hex>`).
 - `sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` verifies the release, signs its canonical digest into `nebis-team.sig` (`schema: 1`, algorithm `ed25519`, id/version/digest bound). `publisher`/`approver` are optional provenance metadata only — there is no RBAC or approval-identity gate in the registry; review remains a local digest-bound decision file (`--review`).
-- `verify --out <dir> --public-key <public-key.pem> [--json]` verifies the release and the signature against the supplied key; a missing/tampered manifest, signature, or mismatched key exits `3`.
+- `verify --out <dir> --public-key <public-key.pem> [--json]` verifies the release, Ed25519 signature, and `keyId` binding against the verified public key (`keyId` must be the canonical 16-char lowercase hex; full `sha256:` fingerprints are not accepted as `keyId`); a missing/tampered manifest, signature, invalid/mismatched `keyId`, or mismatched key exits `3`.
 - Consumers running in team mode enforce the signature when `nebis-team.json` `policy.skills.requireSignature` is `true`; the kernel recomputes the manifest release digest and trusts only `policy.skills.trustedPublicKeys` (never a local environment key). Policy `extends` inheritance keeps only parent+child intersection keys when both pin keys, so a child team cannot broaden parent trust anchors.
 
 ## Commands & flags

@@ -14,8 +14,19 @@ import { RegistryError } from './store.js'
 
 export const SIGNATURE_FILE = 'nebis-team.sig'
 
+const CANONICAL_KEY_ID = /^[a-f0-9]{16}$/
+
+export function publicKeyFingerprintOf(publicKeyPem: string): string {
+  const der = crypto.createPublicKey(publicKeyPem).export({ type: 'spki', format: 'der' })
+  return `sha256:${crypto.createHash('sha256').update(der).digest('hex')}`
+}
+
+/**
+ * Canonical cross-platform 16-hex key identifier derived from the SPKI DER
+ * SHA-256 fingerprint. Invariant to PEM whitespace and line endings.
+ */
 export function keyIdOf(publicKeyPem: string): string {
-  return crypto.createHash('sha256').update(String(publicKeyPem).trim(), 'utf8').digest('hex').slice(0, 16)
+  return publicKeyFingerprintOf(publicKeyPem).slice('sha256:'.length, 'sha256:'.length + 16)
 }
 
 export function generateSigningKeyPair() {
@@ -49,6 +60,9 @@ export function signRelease(
   const derivedPubPem =
     publicKeyPem ?? crypto.createPublicKey(privateKey).export({ type: 'spki', format: 'pem' })
   const resolvedKeyId = keyId ?? keyIdOf(String(derivedPubPem))
+  if (typeof resolvedKeyId !== 'string' || !CANONICAL_KEY_ID.test(resolvedKeyId)) {
+    throw new RegistryError('signRelease keyId must be a 16-char lowercase hex SPKI key id')
+  }
   const payload = Buffer.from(`nebis-team/v1:${verified.id}:${verified.version}:${verified.digest}`, 'utf8')
   const signature = crypto.sign(null, payload, privateKey).toString('base64')
   const envelope = {
@@ -111,6 +125,12 @@ export function verifyReleaseSignature(
   if (candidates.length === 0) {
     throw new RegistryError('no trusted public keys supplied for signature verification')
   }
+  const declaredKeyId = envelope.keyId
+  if (declaredKeyId !== undefined && declaredKeyId !== null) {
+    if (typeof declaredKeyId !== 'string' || !CANONICAL_KEY_ID.test(declaredKeyId)) {
+      throw new RegistryError('signature envelope keyId has invalid format (expected 16-char lowercase hex)')
+    }
+  }
   const payload = Buffer.from(`nebis-team/v1:${verified.id}:${verified.version}:${verified.digest}`, 'utf8')
   const sigBytes = Buffer.from(envelope.signature, 'base64')
   for (const pem of candidates) {
@@ -118,15 +138,24 @@ export function verifyReleaseSignature(
     try {
       const pubKey = crypto.createPublicKey(pem)
       if (crypto.verify(null, payload, pubKey, sigBytes)) {
+        const signerKeyId = keyIdOf(pem)
+        const signerFingerprint = publicKeyFingerprintOf(pem)
+        if (typeof declaredKeyId === 'string' && declaredKeyId !== signerKeyId) {
+          throw new RegistryError(
+            `signature envelope keyId (${declaredKeyId}) does not match verified signer (${signerKeyId})`,
+          )
+        }
         return {
           ok: true,
-          keyId: keyIdOf(pem),
+          keyId: signerKeyId,
+          fingerprint: signerFingerprint,
           digest: verified.digest,
           version: verified.version,
           provenance: envelope.provenance ?? {},
         }
       }
-    } catch {
+    } catch (err) {
+      if (err instanceof RegistryError) throw err
       /* try next key */
     }
   }

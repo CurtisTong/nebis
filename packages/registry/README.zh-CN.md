@@ -51,9 +51,9 @@ nebis skills   # 读取优先级：项目 > 团队 > 个人 > 内置
 
 ## 离线 Ed25519 发布签名
 
-- `keygen --json` 使用内置 `node:crypto` 生成 Ed25519 密钥对（`publicKeyPem`、`privateKeyPem`、`keyId`），不联网、不引入第三方依赖。
+- `keygen --json` 使用内置 `node:crypto` 生成 Ed25519 密钥对（`publicKeyPem`、`privateKeyPem`、`keyId`），不联网、不引入第三方依赖。`keyId` 取 `SHA-256(SPKI DER)` 的前 16 位小写十六进制（跨平台不受 PEM 空白/换行影响；完整指纹为 `sha256:<64位小写十六进制>`）。
 - `sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` 先校验发布目录，再把规范摘要签入 `nebis-team.sig`（`schema: 1`、`ed25519`，绑定 id/version/digest）。`publisher`/`approver` 只是可选来源元数据，registry 不内置账号/RBAC 或审批身份闸门；审阅仍是绑定 `manifest.digest` 的本地决定文件（`--review`）。
-- `verify --out <dir> --public-key <public-key.pem> [--json]` 校验发布目录与签名；清单/签名缺失或被篡改、公钥不匹配时退出 `3`。
+- `verify --out <dir> --public-key <public-key.pem> [--json]` 校验发布目录、Ed25519 签名及 `keyId` 与验签公钥的绑定关系（`keyId` 仅接受规范 16 位小写十六进制，完整 `sha256:` 指纹或旧 PEM 哈希不作为 `keyId`）；清单/签名缺失或被篡改、`keyId` 格式非法或不匹配、公钥不匹配时退出 `3`。
 - 团队模式下当 `nebis-team.json` 的 `policy.skills.requireSignature` 为 `true` 时，内核重算清单发布摘要并仅信任 `policy.skills.trustedPublicKeys`（不读取本机环境变量公钥）；`extends` 继承在父子双方都固定公钥时只保留交集，子团队不能扩大父级信任根。
 
 ## 命令与参数

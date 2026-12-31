@@ -64,7 +64,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 | --- | --- | --- |
 | `packages/cli/src/skill-trust.ts` | 唯一的团队/本地技能诊断实现；在 SPEC-15 的 `diagnoseTeamSkills` 中追加新策略字段评估、豁免状态和原因码；继续提供唯一结论函数 `reportBlocking(report)` | 不写文件、不读 ledger、不访问网络/模型、不构造第二套 `ok` 判定 |
 | `packages/cli/src/team-policy.ts` | 新策略字段的校验、规范化、规范摘要、继承合并与冲突记录 | 不改变旧字段规范顺序；不改变无新字段时的 `teamPolicyHash` |
-| `packages/cli/src/team-signature.ts` | 复用现有 `verifyManifest` / `verifyTeamNodeSignature`；增加签名者黑名单判定与 `signature-denied` 原因；可导出公钥指纹辅助函数（仅用于校验/去重，不作为信任来源） | 不引入新的签名算法/格式；不以信封 `keyId` 作为信任依据 |
+| `packages/cli/src/team-signature.ts` | 复用现有 `verifyManifest` / `verifyTeamNodeSignature`；增加签名者黑名单判定与 `signature-denied` 原因；可导出公钥指纹辅助函数（仅用于校验/去重，不作为信任来源） | 不引入新的签名算法/格式；不以信封 `keyId` 作为信任来源（SPEC-06 F-03 只将其作为与实际验签公钥的强绑定一致性校验） |
 | `packages/cli/src/team.ts` | 继续提供 `readManifest` / `loadTeamNode` / `teamForConfig` / `readTeamSkills`；透传已规范化的策略字段 | 不在读取层再做一次准入判断或静态扫描 |
 | `packages/cli/src/team-validate.ts` | 将 `doctor` 同源的 `skillTrust` 中的 `reasons[]` 映射为既有 `errors` / `warnings` 结构；输出 `skillTrust` | 不自行判断白/黑名单、豁免或签名，不调用二次规则 |
 | `packages/cli/src/commands-export.ts` | 使用 `reportBlocking` 判断 `export` 拒绝；继续执行 SPEC-15 的清理与退出码 3；改用共享的 `skill:admission` 记录构造器 | 不在导出层重算策略或豁免 |
@@ -128,7 +128,7 @@ RFC-0003 已 Accepted，阶段 0 文档切换完成，阶段 1 已通过 [SPEC-1
 
 #### 3.2.2 签名者白名单 / 黑名单
 
-- **白名单**继续复用既有 `policy.skills.trustedPublicKeys`：`requireSignature: true` 时，它是唯一信任锚来源；不新增 `allowedSigners` 这类重复字段。信封中的 `keyId` 仍只作为展示元数据，绝不作为选择密钥或判定信任的依据。
+- **白名单**继续复用既有 `policy.skills.trustedPublicKeys`：`requireSignature: true` 时，它是唯一信任锚来源；不新增 `allowedSigners` 这类重复字段。信封中的 `keyId` 不作为选择密钥或判定信任的来源；按 SPEC-06 F-03，`keyId` 若存在必须是规范 16 位小写十六进制并与实际验签公钥 keyId 一致（非法 `signature-key-id-invalid`、不匹配 `signature-key-mismatch`），省略时按 `missing-legacy` 兼容，报告字段来自验签结果。
 - 新增 `policy.skills.deniedPublicKeys`（可选，PEM 公钥字符串数组，校验方式与 `trustedPublicKeys` 相同：非空字符串且包含 `BEGIN PUBLIC KEY`；trim、去重、按字典序排序）。
 - 判定语义（仅在 `requireSignature: true` 时执行签名检查）：
 
@@ -556,7 +556,7 @@ nebis ops report --skill-admissions [--json]
 ### 7.2 诊断与准入（`skill-trust.ts`、`doctor --skills`）
 
 - 白/黑名单：名单内技能 `admitted`；白名单外 `skill-not-allowed` / `denied`；黑名单命中 `skill-denylisted` / `denied`；`revoked` 仍 `excluded` 且不被名单改写；本地 scope `policy: not-applicable`。
-- 签名者黑名单：仅 `deniedPublicKeys` 签发 → `releaseSignature: failed`、原因 `signature-denied`、`admission: denied`；同时在同一公钥在 `trustedPublicKeys` 与 `deniedPublicKeys` → 仍拒绝；受信且未被拒绝 → `verified`；`keyId` 篡改/缺失不改变结论；`requireSignature` 关闭时 `not-required`。
+- 签名者黑名单：仅 `deniedPublicKeys` 签发 → `releaseSignature: failed`、原因 `signature-denied`、`admission: denied`；同时在同一公钥在 `trustedPublicKeys` 与 `deniedPublicKeys` → 仍拒绝；受信且未被拒绝 → `verified`；按 SPEC-06 F-03，`keyId` 被篡改为其他规范值时拒绝为 `signature-key-mismatch`，格式非法为 `signature-key-id-invalid`，省略时为 `missing-legacy` 验证通过；`requireSignature` 关闭时 `not-required`。
 - 静态发现与豁免：`staticFindings: block` + 命中 `bypass-phrase` + active 豁免 → `admission: admitted`、`checks.staticFindings` 仍含该发现、无 `static-finding-blocked`、`exemptions[0].status = "applied"`；过期豁免 → 仍 `denied` + `status: "expired"`；`pending` 不生效；`staticFindings: warn` + 豁免 → `status: "active"`、仍 warning 不阻断；`secret` / `local-path` / 签名失败 / 摘要缺失或不匹配 / 结构错误 / `skill-frontmatter` 即使存在同名技能豁免也不可能被放行（或清单直接 fail-closed）。
 - 文本与 JSON 同源：`doctor --skills --json` 与文本均显示 `exemptions` 状态与新原因码；不出现禁止措辞。
 
@@ -606,7 +606,7 @@ nebis ops report --skill-admissions [--json]
 - **实施前检查**：确认 [§4](#4-采用门槛与试点验证) 的试点/反馈清单是否已提供 ≥3 个真实团队证据；若未提供，阶段 1→2 门槛仍未达成，先修阶段 1 可用性、误报与诊断一致性，不得对外宣称阶段 2 已采用或继续扩张策略面。若 RFC 维护者决定调整门槛，必须先修订 RFC-0003 §6 并记录理由，不能在本 SPEC 或实现中假造达标。
 - **本 SPEC 拍板事项（可被后续 RFC 修订覆盖）**：
   - 技能名单字段名：`allowedSkills` / `deniedSkills`；黑名单优先。
-  - 签名者字段：复用 `trustedPublicKeys` 为白名单，新增 `deniedPublicKeys` 为黑名单；拒绝优先；不以 `keyId` 作为信任。
+  - 签名者字段：复用 `trustedPublicKeys` 为白名单，新增 `deniedPublicKeys` 为黑名单；拒绝优先；不以 `keyId` 作为信任来源（`keyId` 仅按 SPEC-06 F-03 与验签公钥强绑定）。
   - 豁免字段：`exemptions` 仅允许两个可豁免启发式静态发现码；审批日期用 UTC 日；豁免不写自由文本 `reason` 到 ledger。
   - 审计导出入口：扩展现有 `report --skill-admissions`（`ops` 分组），不新增顶层命令。
   - 宿主预检：覆盖 `export` / `export --pack` 及自动导出路径；主导出命令拒绝退出码 `3`，非导出主命令阻断写入并显式标记拒绝。

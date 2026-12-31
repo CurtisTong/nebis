@@ -24,16 +24,23 @@ import {
   readTeamSkills,
   revocationUpdatedAt,
   teamPolicyHash,
-  verifyTeamNodeSignature,
   type TeamManifestData,
   type TeamNode,
   type TeamProblem,
   type TeamSkill,
 } from './team.js'
+import { verifyTeamNodeSignatureResult } from './team-signature.js'
 import type { CliFlags } from './types.js'
 import { oneLine } from './util.js'
 
-const SIGNATURE_CODES = new Set(['signature-missing', 'signature-invalid', 'signature-untrusted', 'signature-denied'])
+const SIGNATURE_CODES = new Set([
+  'signature-missing',
+  'signature-invalid',
+  'signature-untrusted',
+  'signature-denied',
+  'signature-key-mismatch',
+  'signature-key-id-invalid',
+])
 
 /** One validation finding, named by code, file and human detail. */
 export interface TeamValidationProblem {
@@ -428,7 +435,8 @@ export function validateTeamRepo({
       effectivePolicy = inheritedNode.effectivePolicy
     }
   }
-  const sigProblem = verifyTeamNodeSignature(root, manifest, effectivePolicy)
+  const sigResult = verifyTeamNodeSignatureResult(root, manifest, effectivePolicy)
+  const sigProblem = sigResult.problem
   if (sigProblem) {
     errors.push(err(sigProblem.kind, relFile(root, sigProblem.file), sigProblem.detail))
   }
@@ -560,9 +568,12 @@ export function validateTeamRepo({
     ...(inheritedNode ? { node: inheritedNode } : {}),
     signature: {
       status: effectivePolicy?.skills?.requireSignature === true
-        ? (sigProblem ? 'failed' : 'verified')
+        ? (sigProblem || !sigResult.ok ? 'failed' : 'verified')
         : 'not-required',
       problem: sigProblem,
+      signerKeyId: sigResult.ok ? sigResult.signerKeyId : null,
+      signerFingerprint: sigResult.ok ? sigResult.signerFingerprint : null,
+      keyIdStatus: sigResult.ok ? (sigResult.keyIdStatus ?? null) : null,
     },
   })
   const blocking = reportBlocking(skillTrust)

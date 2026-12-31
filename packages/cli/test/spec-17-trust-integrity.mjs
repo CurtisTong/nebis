@@ -11,7 +11,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { canonicalReleaseDigest } from '../dist/team-signature.js'
+import { canonicalReleaseDigest, publicKeyId } from '../dist/team-signature.js'
 import { diagnoseTeamSkills, reportBlocking } from '../dist/skill-trust.js'
 import { computeSkillPackage } from '../dist/skill-package.js'
 import { validateTeamRepo } from '../dist/team-validate.js'
@@ -59,7 +59,7 @@ function signManifest(dir, manifest, privateKey) {
   const signature = crypto.sign(null, payload, privateKey).toString('base64')
   fs.writeFileSync(path.join(dir, 'nebis-team.json'), JSON.stringify(manifest, null, 2) + '\n')
   fs.writeFileSync(path.join(dir, 'nebis-team.sig'), JSON.stringify({
-    schema: 1, algorithm: 'ed25519', id: manifest.id, version: manifest.version ?? '', digest, signature, keyId: 'test-key',
+    schema: 1, algorithm: 'ed25519', id: manifest.id, version: manifest.version ?? '', digest, signature, keyId: publicKeyId(crypto.createPublicKey(privateKey)),
   }, null, 2) + '\n')
 }
 
