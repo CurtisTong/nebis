@@ -558,9 +558,9 @@ Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lock
 |---|---|---|
 | `@nebis/nebis` | `0.6.9` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
 | `@nebis/cli` | `0.6.9` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
-| `@nebis/skill` | `0.6.7` | `nebis` skill for Agent Skills |
+| `@nebis/skill` | `0.6.8` | `nebis` skill for Agent Skills |
 | `@nebis/dsh` | `0.6.6` | DeepSeek Harness Cordis plugin |
-| `@nebis/opencode` | `0.6.3` | opencode plugin |
+| `@nebis/opencode` | `0.6.4` | opencode plugin |
 | `@nebis/registry` | `0.6.6` | Offline team knowledge registry |
 | `@nebis/provider-gbrain` | `0.6.6` | External gbrain remote provider (`remote-provider/v1`), not imported by the kernel |
 

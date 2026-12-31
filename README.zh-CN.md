@@ -559,9 +559,9 @@ nebis remote provider doctor
 |---|---|---|
 | `@nebis/nebis` | `0.6.9` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
 | `@nebis/cli` | `0.6.9` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
-| `@nebis/skill` | `0.6.7` | 面向 Agent Skills 生态的 `nebis` 技能 |
+| `@nebis/skill` | `0.6.8` | 面向 Agent Skills 生态的 `nebis` 技能 |
 | `@nebis/dsh` | `0.6.6` | DeepSeek Harness Cordis 插件 |
-| `@nebis/opencode` | `0.6.3` | opencode 插件 |
+| `@nebis/opencode` | `0.6.4` | opencode 插件 |
 | `@nebis/registry` | `0.6.6` | 离线团队知识分发与聚合工具 |
 | `@nebis/provider-gbrain` | `0.6.6` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
 

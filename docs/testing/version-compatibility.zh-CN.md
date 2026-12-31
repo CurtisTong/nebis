@@ -27,9 +27,9 @@
 | --- | --- | --- | --- | --- | --- |
 | `@nebis/cli` | `0.6.9` | 核心绑定（lockstep） | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖。 |
 | `@nebis/nebis` | `0.6.9` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2026-12-27` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装。 |
-| `@nebis/skill` | `0.6.7` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。当前工作树 0.6.7 与已发布 0.6.7 内容/摘要不同，发布 `v0.6.9` 前需升版（发布门禁会阻断同版本内容变化）。 |
+| `@nebis/skill` | `0.6.8` | 外围独立 SemVer | `>=20` | `2026-12-31` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。按 SPEC-27 门禁在 `v0.6.9` 前因内容变化从 0.6.7 升版到 0.6.8。 |
 | `@nebis/dsh` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。 |
-| `@nebis/opencode` | `0.6.3` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。当前工作树 0.6.3 与已发布 0.6.3 内容/摘要不同，发布 `v0.6.9` 前需升版。 |
+| `@nebis/opencode` | `0.6.4` | 外围独立 SemVer | `>=20` | `2026-12-31` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。按 SPEC-27 门禁在 `v0.6.9` 前因内容变化从 0.6.3 升版到 0.6.4。 |
 | `@nebis/registry` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。 |
 | `@nebis/provider-gbrain` | `0.6.6` | 外围独立 SemVer | `>=20` | `2026-12-27` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。 |
 
@@ -93,3 +93,4 @@
 - **2026-12-27（P0-09）**：补充 Windows 实机未验证、静态启发式与 `runtimeConformance: unobserved` 口径及[已知局限与能力边界](../product/known-limitations.zh-CN.md)链接，与 P0-06 验证记录和根 README 中英文保持一致；未新增或改写宿主实测证据。
 - **2026-12-28（P1-04）**：补充跨 Agent 知识复用验证链接与三宿主版本边界说明（Claude Code 2.1.358 / Codex CLI 0.179.0 / opencode 2.6.4，2026-12-28；opencode 2.x 仅手动召回），宿主矩阵行的支持等级、实测版本与验证日期保持 P0-06/P0-07 原记录不变。
 - **2026-12-30（SPEC-27）**：记录发布一致性门禁与历史异常（`v0.6.3` 无产物、`v0.6.4`/`v0.6.5` gitHead/tag 脱钩、`provider-gbrain@0.6.2` 无 gitHead）；更新发布流水线证据与 skill/opencode 待升版说明；历史产物不重写，GitHub 保护为维护者外部操作。
+- **2026-12-31（v0.6.9 发布准备）**：`@nebis/skill` 0.6.7 → 0.6.8、`@nebis/opencode` 0.6.3 → 0.6.4，同步 `package-lock.json`、中英文 README 包表与本矩阵；`@nebis/dsh`、`@nebis/registry`、`@nebis/provider-gbrain` 保持 0.6.6。
