@@ -9,7 +9,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { ReplayError, replayVerificationOf, resolveEffectiveReplayPolicy, resolveReplayPath, runReplay, validateReplayTask } from './replay.js'
-import { replayRunDigest, replayTaskDigest, replayTaskHash } from './replay-contract.js'
+import { evaluatorSummaryOf, replayRunDigest, replayTaskDigest, replayTaskHash } from './replay-contract.js'
 import { recomputeReplayVerdict } from './replay-stats.js'
 import { verificationBoundary } from './verification-contract.js'
 import { findProjectRoot } from './scope.js'
@@ -55,6 +55,9 @@ interface RecordedReplayRun {
     ok?: boolean
     reason?: string | null
     legacy?: boolean
+    evidenceLevel?: string
+    mode?: string
+    kernelExecuted?: boolean
     assertionCount?: number
     receipts?: { valid?: number; expected?: number }
   }
@@ -170,6 +173,7 @@ function projectReplayRun(
   }
   return {
     ...run,
+    evaluator: evaluatorSummaryOf(run),
     runDigest: recordedDigest,
     verification,
     integrity,
@@ -431,6 +435,7 @@ export function cmdReplay(flags: CliFlags, args: string[], cwd: string) {
     const shown = { ...record, verification: replayVerificationOf(record) }
     const evaluatorLine = record.evaluator
       ? `evaluator: ${record.evaluator.ok ? 'ok' : `rejected(${record.evaluator.reason ?? 'unknown'})`}` +
+        ` level=${record.evaluator.evidenceLevel ?? 'unknown'} kernel=${record.evaluator.kernelExecuted === true}` +
         `${record.evaluator.legacy ? ' legacy' : ''}` +
         ` assertions=${record.evaluator.assertionCount ?? 0} receipts=${record.evaluator.receipts?.valid ?? 0}/${record.evaluator.receipts?.expected ?? 0}`
       : 'evaluator: missing'

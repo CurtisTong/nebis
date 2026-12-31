@@ -252,8 +252,12 @@ export const REFUSAL_ADVICE: Record<string, BilingualText> = {
     zh: '没有产生合法的 nebis-evaluator-receipt/v1 回执（或回执内部不一致）',
   },
   'replay-evaluator-unbound': {
-    en: 'the receipt is missing or its evaluatorDigest does not bind the declared evaluator/command digest',
-    zh: '回执缺失，或其 evaluatorDigest 没有绑定声明的 evaluator/命令摘要',
+    en: 'the receipt is missing, its evaluatorDigest does not bind the declared evaluator snapshot, or the evaluator was not directly executed by the kernel',
+    zh: '回执缺失、其 evaluatorDigest 没有绑定声明的 evaluator 快照，或评估器未由内核直接执行',
+  },
+  'replay-evaluator-self-reported': {
+    en: 'the contract has no kernel-executed evaluatorPath; self-reported receipts are diagnostic only and cannot satisfy the independent L2 gate',
+    zh: '任务契约未配置由内核直接执行的 evaluatorPath；命令自报回执仅用于诊断，不能满足独立 L2 门禁',
   },
   'replay-input-changed': {
     en: 'the receipt inputDigest does not match the recorded evaluator input',
@@ -468,6 +472,7 @@ const RULES: ReadonlyArray<readonly [RegExp, string, string]> = [
   [/^replay-required-assertion-failed/i, 'replay-required-assertion-failed', 'evidence'],
   [/^replay-evaluator-invalid/i, 'replay-evaluator-invalid', 'evidence'],
   [/^replay-evaluator-unbound/i, 'replay-evaluator-unbound', 'evidence'],
+  [/^replay-evaluator-self-reported/i, 'replay-evaluator-self-reported', 'evidence'],
   [/^replay-state-contaminated/i, 'replay-state-contaminated', 'evidence'],
   [/^replay-baseline-unmeasured/i, 'replay-baseline-unmeasured', 'quality'],
   [/^replay-score-unparsed/i, 'replay-score-unparsed', 'quality'],

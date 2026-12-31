@@ -383,10 +383,11 @@ export function passesGate(
   if (Array.isArray(p.replay?.cardMismatch) && p.replay.cardMismatch.length > 0) {
     return { pass: false, reason: `replay-card-mismatch(${p.replay.cardMismatch.join(', ')})` }
   }
-  // SPEC-23: L2 requires an Evaluator Contract (assertions) and a receipt
-  // bound to the run's evaluator/input digests. A legacy card still runs and
-  // can be inspected, but it is not L2 evidence unless the operator explicitly
-  // opted in (`REPLAY_ALLOW_LEGACY_EVALUATOR`) or recorded that choice on the run.
+  // SPEC-23 / F-01: L2 requires an independent, kernel-executed Evaluator
+  // Contract and a receipt bound to the run's evaluator/input digests.
+  // Self-reported receipts never satisfy the independent gate. A legacy card
+  // still runs and can be inspected, but it is not L2 evidence unless the run
+  // recorded an explicit legacy opt-in (`REPLAY_ALLOW_LEGACY_EVALUATOR`).
   const evaluator = evaluatorSummaryOf(replayRun)
   // Legacy mode is a property the run recorded when it was executed
   // (`REPLAY_ALLOW_LEGACY_EVALUATOR` at run time). Reading the live config here
@@ -394,21 +395,23 @@ export function passesGate(
   // `show` (which reads the run) disagree with `accept`. A human who wants to
   // admit a legacy run after the fact uses `--force`, which records `overrode`.
   const legacyAllowed = evaluator.legacyAllowed === true
-  if (!evaluator.ok) {
-    if (!(evaluator.legacy && legacyAllowed)) {
-      const evaluatorReason = evaluator.reason ?? 'replay-evaluator-contract-missing'
-      // If the baseline also never produced a measurable score, name both
-      // facts: the receipt is missing/invalid *and* the baseline is unscored.
-      if (isBaselineUnscored(replayRun)) {
-        const baselineReason = `replay-baseline-unmeasured(${
-          replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'
-        })`
-        return { pass: false, reason: `${baselineReason}; ${evaluatorReason}` }
-      }
-      return { pass: false, reason: evaluatorReason }
+  const legacyMode = evaluator.evidenceLevel === 'legacy' && evaluator.legacy && legacyAllowed
+  const independentOk =
+    evaluator.ok === true &&
+    evaluator.evidenceLevel === 'independent' &&
+    evaluator.kernelExecuted === true
+  if (!independentOk && !legacyMode) {
+    const evaluatorReason = evaluator.reason ?? 'replay-evaluator-contract-missing'
+    // If the baseline also never produced a measurable score, name both
+    // facts: the receipt is missing/invalid *and* the baseline is unscored.
+    if (isBaselineUnscored(replayRun)) {
+      const baselineReason = `replay-baseline-unmeasured(${
+        replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'
+      })`
+      return { pass: false, reason: `${baselineReason}; ${evaluatorReason}` }
     }
+    return { pass: false, reason: evaluatorReason }
   }
-  const legacyMode = evaluator.legacy && legacyAllowed
   // The evaluator check comes first: a card with no contract/assertions is
   // refused as `replay-evaluator-contract-missing` even when its baseline also
   // scored 0/n. Explicit legacy mode falls through to the baseline check.

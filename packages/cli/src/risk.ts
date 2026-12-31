@@ -238,15 +238,20 @@ export function classify(
       if (Array.isArray(proposal.replay.cardMismatch) && proposal.replay.cardMismatch.length > 0) {
         escalate.push(`replay-card-mismatch(${proposal.replay.cardMismatch.join(', ')})`)
       }
-      // SPEC-23: an Evaluator Contract + receipt is what separates a measurement
-      // from two commands whose exit codes differ. Legacy cards stay visible
-      // (high risk) unless the operator explicitly allowed legacy evaluators.
+      // SPEC-23 / F-01: an independent kernel-executed Evaluator Contract +
+      // receipt is what separates a measurement from self-reported receipts or
+      // two commands whose exit codes differ. Legacy cards stay visible (high
+      // risk) unless the run recorded an explicit legacy opt-in.
       const evaluator = evaluatorSummaryOf(proposal.replay)
       // Only the run's recorded opt-in counts; a later config change cannot
       // relax an already-recorded decision (`--force` records `overrode`).
       const legacyAllowed = evaluator.legacyAllowed === true
-      const legacyMode = evaluator.legacy && legacyAllowed
-      if (!evaluator.ok && !legacyMode) {
+      const legacyMode = evaluator.evidenceLevel === 'legacy' && evaluator.legacy && legacyAllowed
+      const independentOk =
+        evaluator.ok === true &&
+        evaluator.evidenceLevel === 'independent' &&
+        evaluator.kernelExecuted === true
+      if (!independentOk && !legacyMode) {
         escalate.push(evaluator.reason ?? 'replay-evaluator-contract-missing')
       }
       if (proposal.replay.stateContaminated === true) {

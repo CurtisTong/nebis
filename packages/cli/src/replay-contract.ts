@@ -42,6 +42,9 @@ export interface ReplayExecutorDeclaration {
   [key: string]: unknown
 }
 
+export type ReplayEvaluatorEvidenceLevel = 'independent' | 'self-reported' | 'legacy'
+export type ReplayEvaluatorExecutionScope = 'both' | 'candidate-only'
+
 export interface ReplayContractSpec {
   fixturePaths?: unknown
   evaluatorPath?: unknown
@@ -52,6 +55,8 @@ export interface ReplayContractSpec {
   minAssertions?: unknown
   rejectEmptyAssertions?: unknown
   receipt?: unknown
+  mode?: unknown
+  executionScope?: unknown
   [key: string]: unknown
 }
 
@@ -78,6 +83,10 @@ export interface NormalizedReplayContract {
   receiptRequired: boolean
   /** No assertions (or no receipt) means the card only runs in legacy mode. */
   legacyEvaluator: boolean
+  hasEvaluatorPath: boolean
+  mode: ReplayEvaluatorEvidenceLevel | null
+  evidenceLevel: ReplayEvaluatorEvidenceLevel
+  executionScope: ReplayEvaluatorExecutionScope
   evaluatorDigestPin: string | null
   inputDigestPin: string | null
 }
@@ -120,6 +129,10 @@ export interface ReplayEvaluatorSummary {
   receiptRequired: boolean
   legacy: boolean
   legacyAllowed: boolean
+  evidenceLevel: ReplayEvaluatorEvidenceLevel
+  mode: ReplayEvaluatorEvidenceLevel
+  executionScope: ReplayEvaluatorExecutionScope
+  hasEvaluatorPath: boolean
   ok: boolean
   reason: string | null
   reasons: string[]
@@ -129,7 +142,9 @@ export interface ReplayEvaluatorSummary {
   failedRequired: string[]
   receipts: { baseline: number; candidate: number; valid: number; expected: number }
   /** True when the kernel directly spawned `evaluatorPath` without a shell (RPL-02). */
-  kernelExecuted?: boolean
+  kernelExecuted: boolean
+  snapshotVerified?: boolean
+  evaluatorSnapshotDigest?: string | null
   [key: string]: unknown
 }
 
@@ -178,6 +193,10 @@ export interface ReplayContractHashes {
   rejectEmptyAssertions?: boolean
   receipt?: ReplayReceiptSpec
   legacyEvaluator?: boolean
+  mode?: ReplayEvaluatorEvidenceLevel
+  evidenceLevel?: ReplayEvaluatorEvidenceLevel
+  executionScope?: ReplayEvaluatorExecutionScope
+  hasEvaluatorPath?: boolean
   requiredAssertions?: string[]
   evaluatorDigestPin?: string
   inputDigestPin?: string
@@ -197,6 +216,7 @@ export interface ReplayRecordedSample {
   error?: string | null
   receipt?: { total: number; failed: number; assertions?: Array<{ id: string; passed: boolean }> }
   evaluatorReason?: string | null
+  kernelExecuted?: boolean
   workdirBefore?: string | null
   workdirAfter?: string | null
   stateChanged?: boolean
@@ -478,9 +498,33 @@ export function parseContractSpec(contract: unknown): NormalizedReplayContract {
   if (spec.inputDigest !== undefined && !isHex64(spec.inputDigest)) {
     throw new ReplayError('task.contract.inputDigest must be a 64-character lowercase hex digest')
   }
+  let mode: ReplayEvaluatorEvidenceLevel | null = null
+  if (spec.mode !== undefined) {
+    if (spec.mode !== 'independent' && spec.mode !== 'self-reported' && spec.mode !== 'legacy') {
+      throw new ReplayError('task.contract.mode must be "independent", "self-reported", or "legacy"')
+    }
+    mode = spec.mode
+  }
+  let executionScope: ReplayEvaluatorExecutionScope = 'both'
+  if (spec.executionScope !== undefined) {
+    if (spec.executionScope !== 'both' && spec.executionScope !== 'candidate-only') {
+      throw new ReplayError('task.contract.executionScope must be "both" or "candidate-only"')
+    }
+    executionScope = spec.executionScope
+  }
+  const hasEvaluatorPath = typeof spec.evaluatorPath === 'string' && spec.evaluatorPath.trim() !== ''
+  if (mode === 'independent' && !hasEvaluatorPath) {
+    throw new ReplayError('task.contract.evaluatorPath is required when task.contract.mode is "independent"')
+  }
   const legacyEvaluator =
+    mode === 'legacy' ||
     receiptRequired === false ||
     (assertions.length === 0 && !(explicitAssertions && rejectEmptyAssertions))
+  const evidenceLevel: ReplayEvaluatorEvidenceLevel = legacyEvaluator
+    ? 'legacy'
+    : mode === 'self-reported' || !hasEvaluatorPath
+      ? 'self-reported'
+      : 'independent'
   return {
     assertions,
     explicitAssertions,
@@ -488,6 +532,10 @@ export function parseContractSpec(contract: unknown): NormalizedReplayContract {
     rejectEmptyAssertions,
     receiptRequired,
     legacyEvaluator,
+    hasEvaluatorPath,
+    mode,
+    evidenceLevel,
+    executionScope,
     evaluatorDigestPin: spec.evaluatorDigest ?? null,
     inputDigestPin: spec.inputDigest ?? null,
   }
@@ -642,15 +690,57 @@ export function checkEvaluatorReceipt(
  * derived from `run.contract`, so `passesGate`, `hydrateReplay` and
  * `replayVerificationOf` all reach the same conclusion about the same file.
  */
+function normalizeEvidenceLevel(value: unknown): ReplayEvaluatorEvidenceLevel | null {
+  if (value === 'independent' || value === 'self-reported' || value === 'legacy') return value
+  return null
+}
+
+function normalizeExecutionScope(value: unknown): ReplayEvaluatorExecutionScope {
+  return value === 'candidate-only' ? 'candidate-only' : 'both'
+}
+
 export function evaluatorSummaryOf(run: unknown): ReplayEvaluatorSummary {
   const record = (run ?? {}) as ReplayRunRecord
+  const contract = record.contract as ReplayContractHashes | null | undefined
   const recorded = record.evaluator
   if (recorded && typeof recorded === 'object' && !Array.isArray(recorded)) {
     const summary = recorded as ReplayEvaluatorSummary
     const assertions = Array.isArray(summary.assertions) ? summary.assertions : []
     const legacyAllowed = summary.legacyAllowed === true || record.legacyEvaluatorAllowed === true
-    const reasons = Array.isArray(summary.reasons) ? summary.reasons.filter((entry): entry is string => typeof entry === 'string') : []
-    const reason = typeof summary.reason === 'string' ? summary.reason : (reasons[0] ?? null)
+    const rawLevel = normalizeEvidenceLevel(summary.evidenceLevel) ?? normalizeEvidenceLevel(summary.mode)
+    const legacy = summary.legacy === true || rawLevel === 'legacy'
+    const kernelExecuted = summary.kernelExecuted === true
+    const snapshotOk = summary.snapshotVerified !== false
+    const hasEvaluatorPath =
+      typeof summary.hasEvaluatorPath === 'boolean'
+        ? summary.hasEvaluatorPath
+        : typeof contract?.evaluatorPath === 'string' && contract.evaluatorPath.trim() !== ''
+    const executionScope = normalizeExecutionScope(summary.executionScope ?? contract?.executionScope)
+    // Fail closed: historical JSON lacking explicit `evidenceLevel` or
+    // `kernelExecuted: true` must never default to `independent`.
+    const evidenceLevel: ReplayEvaluatorEvidenceLevel = legacy
+      ? 'legacy'
+      : rawLevel === 'independent' && kernelExecuted && snapshotOk
+        ? 'independent'
+        : 'self-reported'
+    const ok = evidenceLevel === 'independent' && kernelExecuted && snapshotOk && summary.ok === true
+    const recordedReasons = Array.isArray(summary.reasons)
+      ? summary.reasons.filter((entry): entry is string => typeof entry === 'string' && entry !== '')
+      : []
+    const fallbackReason = legacy
+      ? 'replay-evaluator-contract-missing'
+      : rawLevel === 'independent' && (!kernelExecuted || !snapshotOk)
+        ? 'replay-evaluator-unbound'
+        : 'replay-evaluator-self-reported'
+    const rawReason = typeof summary.reason === 'string' && summary.reason ? summary.reason : (recordedReasons[0] ?? null)
+    const reason = ok ? null : (rawReason ?? fallbackReason)
+    const reasons = ok
+      ? []
+      : recordedReasons.length > 0
+        ? recordedReasons
+        : reason
+          ? [reason]
+          : []
     return {
       ...summary,
       contractPresent: summary.contractPresent !== false,
@@ -659,11 +749,16 @@ export function evaluatorSummaryOf(run: unknown): ReplayEvaluatorSummary {
       minAssertions: typeof summary.minAssertions === 'number' ? summary.minAssertions : 0,
       rejectEmptyAssertions: summary.rejectEmptyAssertions !== false,
       receiptRequired: summary.receiptRequired !== false,
-      legacy: summary.legacy === true,
+      legacy,
       legacyAllowed,
-      ok: summary.ok === true,
-      reason: summary.ok === true ? null : reason,
-      reasons: summary.ok === true ? [] : (reasons.length > 0 ? reasons : reason ? [reason] : []),
+      evidenceLevel,
+      mode: evidenceLevel,
+      executionScope,
+      hasEvaluatorPath,
+      kernelExecuted,
+      ok,
+      reason,
+      reasons,
       evaluatorDigest: typeof summary.evaluatorDigest === 'string' ? summary.evaluatorDigest : null,
       inputDigest: typeof summary.inputDigest === 'string' ? summary.inputDigest : null,
       requiredAssertions: Array.isArray(summary.requiredAssertions)
@@ -677,15 +772,19 @@ export function evaluatorSummaryOf(run: unknown): ReplayEvaluatorSummary {
         : { baseline: 0, candidate: 0, valid: 0, expected: 0 },
     }
   }
-  const contract = record.contract as ReplayContractHashes | null | undefined
   const assertions = Array.isArray(contract?.assertions) ? (contract.assertions as ReplayAssertion[]) : []
   const explicitAssertions = contract?.explicitAssertions === true
   const rejectEmptyAssertions = contract?.rejectEmptyAssertions !== false
   const receiptRequired = contract?.receipt?.required !== false
   const legacy =
     !contract ||
+    contract.legacyEvaluator === true ||
+    contract.mode === 'legacy' ||
     receiptRequired === false ||
     (assertions.length === 0 && !(explicitAssertions && rejectEmptyAssertions))
+  const hasEvaluatorPath = typeof contract?.evaluatorPath === 'string' && contract.evaluatorPath.trim() !== ''
+  const executionScope = normalizeExecutionScope(contract?.executionScope)
+  const evidenceLevel: ReplayEvaluatorEvidenceLevel = legacy ? 'legacy' : 'self-reported'
   let reason: string
   if (!contract) reason = 'replay-evaluator-contract-missing'
   else if (assertions.length === 0 && explicitAssertions && rejectEmptyAssertions) reason = 'replay-empty-assertions'
@@ -701,6 +800,11 @@ export function evaluatorSummaryOf(run: unknown): ReplayEvaluatorSummary {
     receiptRequired,
     legacy,
     legacyAllowed,
+    evidenceLevel,
+    mode: evidenceLevel,
+    executionScope,
+    hasEvaluatorPath,
+    kernelExecuted: false,
     ok: false,
     reason,
     reasons: [reason],
@@ -778,6 +882,8 @@ export function computeContractHashes(contract: unknown, taskCwd: string, task: 
         minAssertions: normalized.minAssertions,
         rejectEmptyAssertions: normalized.rejectEmptyAssertions,
         receipt: { format: RECEIPT_SCHEMA, required: normalized.receiptRequired },
+        ...(normalized.mode ? { mode: normalized.mode } : {}),
+        ...(normalized.executionScope !== 'both' ? { executionScope: normalized.executionScope } : {}),
       }),
       'utf8',
     ),
@@ -796,6 +902,10 @@ export function computeContractHashes(contract: unknown, taskCwd: string, task: 
     rejectEmptyAssertions: normalized.rejectEmptyAssertions,
     receipt: { format: RECEIPT_SCHEMA, required: normalized.receiptRequired },
     legacyEvaluator: normalized.legacyEvaluator,
+    ...(normalized.mode ? { mode: normalized.mode } : {}),
+    evidenceLevel: normalized.evidenceLevel,
+    executionScope: normalized.executionScope,
+    hasEvaluatorPath: normalized.hasEvaluatorPath,
     requiredAssertions,
     ...(normalized.evaluatorDigestPin ? { evaluatorDigestPin: normalized.evaluatorDigestPin } : {}),
     ...(normalized.inputDigestPin ? { inputDigestPin: normalized.inputDigestPin } : {}),

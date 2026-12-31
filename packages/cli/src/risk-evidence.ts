@@ -79,10 +79,19 @@ export function isBaselineUnscored(run: unknown): boolean {
   if (record.input === 'artifact-stdin') return false
   const results = record.baseline?.results
   const evaluator = evaluatorSummaryOf(record)
-  // A valid receipt on every sample means the baseline executed and was
-  // measured, even when its recorded samples are not present (for example the
-  // replay metadata `passesGate` receives from `proposal show`).
-  if (evaluator.ok === true) return false
+  // A valid receipt from an independent, kernel-executed evaluator on both
+  // sides means the baseline executed and was measured, even when its recorded
+  // samples are not present (for example the replay metadata `passesGate`
+  // receives from `proposal show`). Candidate-only evaluators do not measure
+  // the baseline.
+  if (
+    evaluator.ok === true &&
+    evaluator.evidenceLevel === 'independent' &&
+    evaluator.kernelExecuted === true &&
+    evaluator.executionScope !== 'candidate-only'
+  ) {
+    return false
+  }
   if (Array.isArray(results) && results.length > 0) {
     if (results.every((entry) => entry?.runError || entry?.timedOut || entry?.spawnError)) return true
     if (results.every((entry) => entry?.score === 0)) return true

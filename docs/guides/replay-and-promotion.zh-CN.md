@@ -55,7 +55,7 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 ### L2 行为验证
 
 - 技能提案引用 `replay.runId`，并且该运行满足：`verdict === "improved"`、`candidateHash === sha256(patch.after)`、任务卡未变、contract 哈希未变、闸门通过等条件时，`verificationStatusOf` 返回 `status: "verified-replay"`、`level: "behavioral"`、`verificationLevel: "L2"`、`verified: true`。
-- L2 还要求 **Evaluator Contract**：`contract.assertions` 非空、evaluator 产出有效回执（`nebis-evaluator-receipt/v1`），且 `evaluatorDigest`/`inputDigest` 与记录一致；同时通过统计闸门（见下文）。
+- L2 还要求**独立且由内核直接执行的 Evaluator Contract**：`contract.assertions` 非空、必须声明 `contract.evaluatorPath` 且内核直接启动经摘要校验的 evaluator 快照（无 shell）、evaluator 产出有效回执（`nebis-evaluator-receipt/v1`），且 `evaluatorDigest`/`inputDigest` 与记录一致；没有 `evaluatorPath` 的命令自报回执只作诊断，L2 拒绝为 `replay-evaluator-self-reported`；同时通过统计闸门（见下文）。
 - 证据指针：`evidence: { kind: "replay", runId, taskId, verdict, candidateHash, taskHash }`。
 - `proposal show` 文本显示 `verification L2 (verified)`；`knowledgeState.verification.level` 为 `L2`。
 - 任何 replay 失败/过期/被选中/任务卡变更，都会让 `verified` 回到 `false`，等级降为 `unverified`（不会保留 L2）。
@@ -102,7 +102,7 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 | `baseline.cmd` | **基线/对照组**命令 |
 | `candidate.cmd` / `candidate.artifact` | **候选/处理组**命令；`artifact` 指定被测正文（闸门要求绑定 `sha256(patch.after)`） |
 | `input: "artifact-stdin"` | 把基线/候选正文分别从 stdin 送入同一命令，区分“真通过”和“缺文件” |
-| `contract` | `fixturePaths` / `evaluatorPath` / `evaluatorVersion` 锁定输入；`assertions` / `minAssertions` / `rejectEmptyAssertions` / `receipt` 构成 Evaluator Contract（L2 必需） |
+| `contract` | `fixturePaths` / `evaluatorPath` / `evaluatorVersion` 锁定输入；`assertions` / `minAssertions` / `rejectEmptyAssertions` / `receipt` 构成 Evaluator Contract；`mode`（`independent` / `self-reported` / `legacy`，显式 `independent` 需 `evaluatorPath`）与 `executionScope`（`both` 默认 / `candidate-only`）控制证据级别与评估范围；L2 必需独立内核执行（`evaluatorPath`） |
 | `min_pass_delta` | 可选，预注册最小通过率差（仅 exit / semantic binary）；默认走单侧 Fisher 精确检验 |
 | `executor` / `timeout_ms` / `env` / `env_allow` | 隔离执行器、超时与受限环境 |
 
@@ -133,6 +133,8 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
   "minAssertions": 1,
   "rejectEmptyAssertions": true,
   "receipt": { "format": "nebis-evaluator-receipt/v1", "required": true },
+  "mode": "independent",
+  "executionScope": "both",
   "evaluatorDigest": "<optional 64-hex pin>",
   "inputDigest": "<optional 64-hex pin for the baseline evaluator input>"
 }
@@ -148,9 +150,9 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 
 - `total === 0` 且 `rejectEmptyAssertions` → `replay-empty-assertions`；`total < minAssertions` → `replay-min-assertions`；
 - required 断言缺失，或样本声称成功但 required 断言失败 → `replay-required-assertion-failed`；
-- 回执 `evaluatorDigest` 不匹配，或声明了 `evaluatorPath` 却没有回执 → `replay-evaluator-unbound`；`inputDigest` 不匹配 → `replay-input-changed`；无回执/无法解析/`assertions` 与 `total`/`failed` 不一致 → `replay-evaluator-invalid`；
+- 回执 `evaluatorDigest` 不匹配、声明了 `evaluatorPath` 却没有回执、或 evaluator 快照摘要/直接执行绑定失败 → `replay-evaluator-unbound`；`inputDigest` 不匹配 → `replay-input-changed`；无回执/无法解析/`assertions` 与 `total`/`failed` 不一致 → `replay-evaluator-invalid`；契约没有 `evaluatorPath`（或显式 `mode: "self-reported"`）→ `replay-evaluator-self-reported`（仅诊断，不能满足 L2）；
 - 卡片没有 `assertions`/回执 → `replay-evaluator-contract-missing`。旧卡仍可 `replay run`/`show`，但默认不是 L2；只有运行前显式配置 `REPLAY_ALLOW_LEGACY_EVALUATOR: true`（run 记录 `evaluator.legacyAllowed`，之后修改配置不放宽已记录的判定）才按旧规则显示为 L2；`proposal accept --force` 可在合并时记录 `overrode` 放行，但 run 文件与 `replay show` 仍按记录显示 `unverified`（不伪造 L2）；
-- 回执现在必须绑定 evaluator/输入摘要（`evaluatorDigest`/`inputDigest`）；**边界**：内核通过环境变量把期望摘要交给命令，无法确认命令真的执行了 `evaluatorPath`——声明了断言并持续回显一致摘要/回执的空转 checker 仍可能通过。契约证明有断言、有回执、输入绑定，不证明断言本身选得对，也无法发现这类 checker（README 的边界保留）。
+- 回执必须绑定 evaluator/输入摘要（`evaluatorDigest`/`inputDigest`）；声明 `evaluatorPath` 时内核校验 evaluator 快照摘要并在无 shell 条件下直接执行它，命令自报回执不能作为独立证据（`evidenceLevel: independent 的前提是 kernelExecuted 与 snapshotVerified`）。**边界**：契约证明有断言、有回执、输入绑定且评估器由内核直接执行，仍不证明断言本身选得对，也无法发现始终回显一致摘要/回执的空转 checker（README 的边界保留）。缺少记录 `evidenceLevel`/`kernelExecuted` 的历史 run 不按独立 L2 处理，需重跑。
 
 **统计判定**（`test` 字段记录）：
 

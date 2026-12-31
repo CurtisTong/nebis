@@ -194,12 +194,18 @@ export function replayVerificationOf(run: unknown) {
   const digestOk = typeof r.runDigest === 'string' && r.runDigest === replayRunDigest(run)
   const inputChanged = Array.isArray(r.warnings) &&
     r.warnings.some((warning) => String(warning).startsWith('replay-input-changed-during-run'))
-  // SPEC-23: L2 also requires a valid Evaluator Contract/receipt and a
-  // statistically credible improvement, unless legacy evaluators were
-  // explicitly allowed (the same rule `passesGate` applies).
+  // SPEC-23 / F-01: L2 requires an independent, kernel-executed Evaluator
+  // Contract/receipt and a statistically credible improvement, unless legacy
+  // evaluators were explicitly allowed on a legacy run (the same rule
+  // `passesGate` applies).
   const evaluator = evaluatorSummaryOf(run)
   const legacyAllowed = evaluator.legacyAllowed === true
-  const evaluatorOk = evaluator.ok === true || (evaluator.legacy && legacyAllowed)
+  const legacyMode = evaluator.evidenceLevel === 'legacy' && evaluator.legacy && legacyAllowed
+  const independentOk =
+    evaluator.ok === true &&
+    evaluator.evidenceLevel === 'independent' &&
+    evaluator.kernelExecuted === true
+  const evaluatorOk = independentOk || legacyMode
   const recompute = recomputeReplayVerdict(run)
   const score = typeof r.score === 'string' ? r.score : null
   const isBinaryCard =
@@ -216,7 +222,7 @@ export function replayVerificationOf(run: unknown) {
     Number.isFinite(Number(r.sigmaMultiplier)) && Number(r.sigmaMultiplier) > 0 ? Number(r.sigmaMultiplier) : 2.0
   const legacyNoiseOk = isBinaryCard || (spread > 0 && delta > legacyMultiplier * spread)
   let significant = true
-  if (!legacyAllowed) {
+  if (!legacyMode) {
     if (recompute.ok && recompute.test) significant = recompute.test.significant === true
     else if (r.test && typeof r.test.significant === 'boolean') significant = r.test.significant
     else significant = false

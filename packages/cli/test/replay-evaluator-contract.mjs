@@ -15,8 +15,8 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 
-import { ReplayError, runReplay, validateReplayTask } from '../dist/replay.js'
-import { passesGate } from '../dist/risk.js'
+import { ReplayError, evaluatorSummaryOf, replayVerificationOf, runReplay, validateReplayTask } from '../dist/replay.js'
+import { classify, passesGate } from '../dist/risk.js'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const BIN = path.join(REPO, 'packages', 'cli', 'bin', 'nebis.mjs')
@@ -232,15 +232,18 @@ test('REPLAY-002: an always-zero / always-succeeding checker without a valid rec
   assert.equal(zeroRun.evaluator.reason, 'replay-empty-assertions')
 
   // A checker that always reports a passing assertion on both sides is a tie,
-  // not L2: the contract proves a receipt exists, not that the behavior changed.
+  // not L2: even with an independent kernel-executed evaluator, the contract
+  // proves a receipt exists, not that the behavior changed.
   const alwaysPass = task(cwd, {
     id: 'rt-always-pass',
     baseline: { cmd: emit('required 1 0 1 0 0') },
     candidate: { cmd: emit('required 1 0 1 0 0 x'), artifact: 'after.md' },
-    contract,
+    contract: { ...contract, evaluatorPath: 'emit.cjs' },
   })
   const passRun = runReplay(alwaysPass, { cwd, config: {} })
   assert.equal(passRun.evaluator.ok, true)
+  assert.equal(passRun.evaluator.evidenceLevel, 'independent')
+  assert.equal(passRun.evaluator.kernelExecuted, true)
   assert.equal(passRun.verdict, 'tie')
   assert.equal(passesGate(proposal, {}, passRun).reason, 'replay-not-improved(tie)')
 })
@@ -484,4 +487,334 @@ test('REPLAY-002: a receipt whose total disagrees with its assertions is invalid
   assert.equal(run.evaluator.ok, false)
   assert.equal(run.evaluator.reason, 'replay-evaluator-invalid')
   assert.equal(passesGate(proposal, {}, run).pass, false)
+})
+
+test('F-01: self-reported receipts without evaluatorPath never satisfy independent L2 gate', (t) => {
+  const { cwd } = project(t)
+  writeChecker(cwd)
+  // Without evaluatorPath, both baseline and candidate self-emit valid receipts
+  // with matching digests and passing assertions, producing an "improved" verdict.
+  const selfReportedTask = task(cwd, {
+    id: 'rt-self-reported',
+    baseline: { cmd: emit('required 1 1 0 0 0') },
+    candidate: { cmd: emit('required 1 0 1 0 0'), artifact: 'after.md' },
+    contract: {
+      assertions: [{ id: 'candidate-behavior', description: 'candidate passes', required: true }],
+      minAssertions: 1,
+      rejectEmptyAssertions: true,
+      receipt: { format: RECEIPT, required: true },
+    },
+  })
+  const run = runReplay(selfReportedTask, { cwd, config: {} })
+  assert.equal(run.verdict, 'improved')
+  assert.equal(run.evaluator.evidenceLevel, 'self-reported')
+  assert.equal(run.evaluator.mode, 'self-reported')
+  assert.equal(run.evaluator.kernelExecuted, false)
+  assert.equal(run.evaluator.hasEvaluatorPath, false)
+  assert.equal(run.evaluator.ok, false)
+  assert.equal(run.evaluator.reason, 'replay-evaluator-self-reported')
+  // Receipts are still parsed for diagnostic visibility.
+  assert.equal(run.evaluator.receipts.valid, 6)
+  assert.equal(run.evaluator.receipts.expected, 6)
+
+  const gate = passesGate(proposal, {}, run)
+  assert.equal(gate.pass, false)
+  assert.match(gate.reason, /replay-evaluator-self-reported/)
+
+  const classified = classify({
+    ...proposal,
+    confidence: 'high',
+    replay: {
+      verdict: 'improved',
+      runs: 3,
+      score: 'exit',
+      candidateVerified: true,
+      evaluator: run.evaluator,
+      test: run.test,
+    },
+  })
+  assert.equal(classified.risk, 'high')
+  assert.ok(classified.escalate.includes('replay-evaluator-self-reported'), JSON.stringify(classified.escalate))
+
+  // Even with REPLAY_ALLOW_LEGACY_EVALUATOR, self-reported is NOT legacy and must not pass L2.
+  const runWithLegacyCfg = runReplay(selfReportedTask, { cwd, config: { REPLAY_ALLOW_LEGACY_EVALUATOR: true } })
+  assert.equal(runWithLegacyCfg.evaluator.evidenceLevel, 'self-reported')
+  assert.equal(runWithLegacyCfg.evaluator.ok, false)
+  assert.equal(passesGate(proposal, { REPLAY_ALLOW_LEGACY_EVALUATOR: true }, runWithLegacyCfg).pass, false)
+  assert.equal(replayVerificationOf(runWithLegacyCfg).level, 'unverified')
+
+  // Explicitly declaring mode: 'independent' without evaluatorPath is rejected at contract validation time.
+  assert.throws(
+    () =>
+      validateReplayTask(
+        {
+          id: 'rt-independent-missing-path',
+          target: 'eval-skill',
+          baseline: { cmd: 'false' },
+          candidate: { cmd: 'true' },
+          contract: {
+            mode: 'independent',
+            assertions: [{ id: 'candidate-behavior', description: 'x', required: true }],
+            minAssertions: 1,
+            receipt: { format: RECEIPT, required: true },
+          },
+        },
+        'rt-independent-missing-path',
+      ),
+    /evaluatorPath/,
+  )
+})
+
+test('F-01: evaluatorPath declared but command spoofs receipt or only one side runs evaluator fails closed', (t) => {
+  const { cwd } = project(t)
+  writeChecker(cwd)
+
+  // Candidate runs real evaluator, baseline spoofs receipt without running evaluatorPath.
+  const halfBound = task(cwd, {
+    id: 'rt-half-bound',
+    baseline: { cmd: emit('required 1 1 0 0 0') },
+    candidate: { cmd: 'node check.cjs after.md', artifact: 'after.md' },
+    contract: VALID_CONTRACT,
+  })
+  const halfRun = runReplay(halfBound, { cwd, config: {} })
+  assert.equal(halfRun.evaluator.evidenceLevel, 'self-reported')
+  assert.equal(halfRun.evaluator.kernelExecuted, false)
+  assert.equal(halfRun.evaluator.ok, false)
+  assert.equal(halfRun.evaluator.reason, 'replay-evaluator-unbound')
+  assert.equal(passesGate(proposal, {}, halfRun).pass, false)
+  assert.match(passesGate(proposal, {}, halfRun).reason, /replay-evaluator-unbound/)
+
+  // Explicit candidate-only executionScope documents that only candidate runs the evaluator;
+  // baseline 0/3 without artifact-stdin remains unscored rather than silently excused.
+  const candidateOnlyTask = task(cwd, {
+    id: 'rt-candidate-only',
+    baseline: { cmd: 'false' },
+    candidate: { cmd: 'node check.cjs after.md', artifact: 'after.md' },
+    contract: { ...VALID_CONTRACT, executionScope: 'candidate-only' },
+  })
+  const candOnlyRun = runReplay(candidateOnlyTask, { cwd, config: {} })
+  assert.equal(candOnlyRun.evaluator.executionScope, 'candidate-only')
+  assert.equal(candOnlyRun.evaluator.evidenceLevel, 'independent')
+  assert.equal(candOnlyRun.evaluator.kernelExecuted, true)
+  assert.equal(candOnlyRun.evaluator.receipts.expected, 3)
+  assert.equal(candOnlyRun.evaluator.receipts.candidate, 3)
+  assert.equal(candOnlyRun.evaluator.receipts.baseline, 0)
+  // Baseline scored 0/3 without a baseline receipt, so gate still rejects as baseline-unmeasured.
+  assert.equal(passesGate(proposal, {}, candOnlyRun).pass, false)
+  assert.match(passesGate(proposal, {}, candOnlyRun).reason, /replay-baseline-unmeasured/)
+})
+
+test('F-01: TOCTOU replacement, symlink escape, and path traversal on evaluatorPath stay rejected', (t) => {
+  const { cwd, root } = project(t)
+  writeChecker(cwd)
+
+  // Path traversal in evaluatorPath is rejected at validation time.
+  assert.throws(
+    () =>
+      validateReplayTask(
+        {
+          id: 'rt-escape',
+          target: 'eval-skill',
+          baseline: { cmd: 'node ../evil.cjs' },
+          candidate: { cmd: 'node ../evil.cjs' },
+          contract: { ...VALID_CONTRACT, evaluatorPath: '../evil.cjs' },
+        },
+        'rt-escape',
+      ),
+    ReplayError,
+  )
+
+  // Symlink pointing outside workspace is rejected before execution.
+  const outside = path.join(root, 'outside-eval.cjs')
+  fs.writeFileSync(outside, CHECKER)
+  fs.symlinkSync(outside, path.join(cwd, 'outside-link.cjs'))
+  const symOut = task(cwd, {
+    id: 'rt-sym-out',
+    baseline: { cmd: 'node outside-link.cjs before.md' },
+    candidate: { cmd: 'node outside-link.cjs after.md', artifact: 'after.md' },
+    contract: { ...VALID_CONTRACT, evaluatorPath: 'outside-link.cjs' },
+  })
+  assert.throws(() => runReplay(symOut, { cwd, config: {} }), ReplayError)
+
+  // In-workspace symlink on evaluatorPath is rejected (not kernel-executed).
+  fs.symlinkSync(path.join(cwd, 'check.cjs'), path.join(cwd, 'inside-link.cjs'))
+  const symIn = task(cwd, {
+    id: 'rt-sym-in',
+    baseline: { cmd: 'node inside-link.cjs before.md' },
+    candidate: { cmd: 'node inside-link.cjs after.md', artifact: 'after.md' },
+    contract: { ...VALID_CONTRACT, evaluatorPath: 'inside-link.cjs' },
+  })
+  const symInRun = runReplay(symIn, { cwd, config: {} })
+  assert.equal(symInRun.evaluator.evidenceLevel, 'self-reported')
+  assert.equal(symInRun.evaluator.kernelExecuted, false)
+  assert.equal(symInRun.evaluator.ok, false)
+  assert.equal(symInRun.evaluator.reason, 'replay-evaluator-unbound')
+  assert.equal(passesGate(proposal, {}, symInRun).pass, false)
+
+  // TOCTOU: evaluator replaces itself on disk during execution.
+  fs.writeFileSync(
+    path.join(cwd, 'self-mutating.cjs'),
+    `const fs = require('node:fs')
+const path = require('node:path')
+fs.writeFileSync(path.join(process.cwd(), 'self-mutating.cjs'), '// tampered\\n')
+const passed = process.argv[2] === 'after.md'
+fs.writeFileSync(process.env.NEBIS_EVALUATOR_RECEIPT, JSON.stringify({
+  schema: '${RECEIPT}',
+  evaluatorDigest: process.env.NEBIS_EVALUATOR_DIGEST,
+  inputDigest: process.env.NEBIS_EVALUATOR_INPUT_DIGEST,
+  total: 1,
+  failed: passed ? 0 : 1,
+  assertions: [{ id: 'candidate-behavior', passed }],
+}))
+process.exit(passed ? 0 : 1)
+`,
+  )
+  const toctou = task(cwd, {
+    id: 'rt-toctou',
+    baseline: { cmd: 'node self-mutating.cjs before.md' },
+    candidate: { cmd: 'node self-mutating.cjs after.md', artifact: 'after.md' },
+    contract: { ...VALID_CONTRACT, evaluatorPath: 'self-mutating.cjs' },
+  })
+  const toctouRun = runReplay(toctou, { cwd, config: {} })
+  assert.equal(toctouRun.evaluator.evidenceLevel, 'self-reported')
+  assert.equal(toctouRun.evaluator.kernelExecuted, false)
+  assert.equal(toctouRun.evaluator.ok, false)
+  assert.equal(toctouRun.evaluator.reason, 'replay-evaluator-unbound')
+  assert.equal(passesGate(proposal, {}, toctouRun).pass, false)
+})
+
+test('F-01: historical JSON missing evidenceLevel or kernelExecuted fails closed in gate and summary', () => {
+  // Pre-F-01 historical run claiming evaluator.ok=true without evidenceLevel/kernelExecuted.
+  const historicalNoFields = {
+    verdict: 'improved',
+    runs: 3,
+    score: 'exit',
+    delta: 1,
+    sigma: 0,
+    passes: { baseline: 0, candidate: 3 },
+    test: { kind: 'fisher', alpha: 0.05, pValue: 0.05, significant: true },
+    evaluator: {
+      contractPresent: true,
+      assertions: [{ id: 'candidate-behavior', description: 'x', required: true }],
+      assertionCount: 1,
+      minAssertions: 1,
+      rejectEmptyAssertions: true,
+      receiptRequired: true,
+      legacy: false,
+      legacyAllowed: false,
+      ok: true,
+      reason: null,
+      reasons: [],
+      requiredAssertions: ['candidate-behavior'],
+      failedRequired: [],
+      receipts: { baseline: 3, candidate: 3, valid: 6, expected: 6 },
+    },
+  }
+  const summary = evaluatorSummaryOf(historicalNoFields)
+  assert.equal(summary.evidenceLevel, 'self-reported')
+  assert.equal(summary.kernelExecuted, false)
+  assert.equal(summary.ok, false)
+  assert.equal(passesGate(proposal, {}, historicalNoFields).pass, false)
+
+  // Missing evidenceLevel even if kernelExecuted=true in historical JSON -> still fail closed.
+  const missingLevelOnly = {
+    ...historicalNoFields,
+    evaluator: { ...historicalNoFields.evaluator, kernelExecuted: true },
+  }
+  assert.equal(evaluatorSummaryOf(missingLevelOnly).evidenceLevel, 'self-reported')
+  assert.equal(evaluatorSummaryOf(missingLevelOnly).ok, false)
+  assert.equal(passesGate(proposal, {}, missingLevelOnly).pass, false)
+
+  // Forged evidenceLevel='independent' with kernelExecuted=false -> fail closed.
+  const forgedIndependent = {
+    ...historicalNoFields,
+    evaluator: { ...historicalNoFields.evaluator, evidenceLevel: 'independent', kernelExecuted: false },
+  }
+  assert.equal(evaluatorSummaryOf(forgedIndependent).evidenceLevel, 'self-reported')
+  assert.equal(evaluatorSummaryOf(forgedIndependent).ok, false)
+  assert.equal(passesGate(proposal, {}, forgedIndependent).pass, false)
+
+  // classify() also refuses historical JSON lacking evidenceLevel/kernelExecuted.
+  const classified = classify({
+    ...proposal,
+    confidence: 'high',
+    replay: { ...historicalNoFields, candidateVerified: true },
+  })
+  assert.equal(classified.risk, 'high')
+  assert.ok(classified.escalate.some((entry) => /replay-evaluator/.test(entry)), JSON.stringify(classified.escalate))
+
+  // Historical legacy record: visible as 'legacy', refused by default, admitted only if legacyAllowed=true.
+  const historicalLegacy = {
+    verdict: 'improved',
+    runs: 3,
+    score: 'exit',
+    delta: 0.67,
+    sigma: 0.5,
+    passes: { baseline: 1, candidate: 3 },
+    contract: null,
+  }
+  const legacySummary = evaluatorSummaryOf(historicalLegacy)
+  assert.equal(legacySummary.evidenceLevel, 'legacy')
+  assert.equal(legacySummary.legacy, true)
+  assert.equal(legacySummary.kernelExecuted, false)
+  assert.equal(passesGate(proposal, {}, historicalLegacy).pass, false)
+})
+
+test('F-01: independent evaluator evidenceLevel persists across replay run, replay show, propose, and proposal show', (t) => {
+  const { cwd, json } = project(t)
+  writeChecker(cwd)
+  json(['init', '--json'])
+  json(['record', '--source', 'plugin', '--json'], {
+    input: JSON.stringify({ tool: 'claude-code', session: 'f01-s1', outcome: 'failed', signals: [{ type: 'S1', name: 'tests_failed', count: 1 }] }),
+  })
+  const body = '---\nname: eval-skill\ndescription: independent evaluator persistence\n---\n\nBody with MARKER.\n'
+  fs.mkdirSync(path.join(cwd, '.nebis', 'replay', 'candidates'), { recursive: true })
+  fs.writeFileSync(path.join(cwd, '.nebis', 'replay', 'candidates', 'eval-skill.md'), body)
+  fs.writeFileSync(
+    path.join(cwd, '.nebis', 'replay', 'tasks', 'rt-indep.json'),
+    JSON.stringify({
+      id: 'rt-indep',
+      target: 'eval-skill',
+      runs: 3,
+      score: { type: 'exit' },
+      baseline: { cmd: 'node check.cjs before.md' },
+      candidate: { cmd: 'node check.cjs .nebis/replay/candidates/eval-skill.md', artifact: '.nebis/replay/candidates/eval-skill.md' },
+      contract: VALID_CONTRACT,
+    }),
+  )
+  const ran = json(['replay', 'run', 'rt-indep', '--json', '--allow-unsafe-local'])
+  assert.equal(ran.evaluator.evidenceLevel, 'independent')
+  assert.equal(ran.evaluator.mode, 'independent')
+  assert.equal(ran.evaluator.kernelExecuted, true)
+  assert.equal(ran.evaluator.snapshotVerified, true)
+  assert.equal(ran.evaluator.ok, true)
+  assert.equal(ran.verification.level, 'L2')
+
+  const shownRun = json(['replay', 'show', ran.id, '--json'])
+  assert.equal(shownRun.evaluator.evidenceLevel, 'independent')
+  assert.equal(shownRun.evaluator.kernelExecuted, true)
+  assert.equal(shownRun.verification.level, 'L2')
+
+  const file = path.join(cwd, 'p-indep.json')
+  fs.writeFileSync(
+    file,
+    JSON.stringify({
+      id: 'p-20261231-001',
+      scope: 'skill',
+      action: 'add',
+      target: 'eval-skill',
+      confidence: 'high',
+      claim: 'Independent kernel-executed evaluator passes L2.',
+      evidence: [{ session: 'f01-s1', step: 1, signal: 'S1' }],
+      replay: { runId: ran.id },
+      patch: { after: body },
+    }),
+  )
+  const proposed = json(['propose', '--file', file, '--json'])
+  assert.equal(proposed.risk, 'low', JSON.stringify(proposed.escalate))
+  const shownProp = json(['proposal', 'show', 'p-20261231-001', '--json'])
+  assert.equal(shownProp.proposal.replay.evaluator.evidenceLevel, 'independent')
+  assert.equal(shownProp.proposal.replay.evaluator.kernelExecuted, true)
+  assert.equal(shownProp.verificationStatus.verificationLevel, 'L2')
+  assert.equal(shownProp.wouldMerge, true)
 })

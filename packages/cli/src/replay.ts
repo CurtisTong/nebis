@@ -260,6 +260,8 @@ export function validateReplayTask(input: unknown, id: unknown): NormalizedRepla
           'minAssertions',
           'rejectEmptyAssertions',
           'receipt',
+          'mode',
+          'executionScope',
         ].includes(key)
       ) {
         throw new ReplayError(`task.contract has unknown key ${JSON.stringify(key)}`)
@@ -813,6 +815,7 @@ const RECEIPT_REASON_PRIORITY = [
   'replay-min-assertions',
   'replay-required-assertion-failed',
   'replay-input-changed',
+  'replay-evaluator-self-reported',
 ]
 
 function pickReceiptReason(reasons: readonly string[]): string | null {
@@ -879,6 +882,8 @@ export function runReplay(
         rejectEmptyAssertions: rawContractBefore.rejectEmptyAssertions !== false,
         receiptRequired: rawContractBefore.receipt?.required !== false,
         legacy: rawContractBefore.legacyEvaluator === true,
+        mode: rawContractBefore.mode ?? null,
+        executionScope: (rawContractBefore.executionScope ?? 'both') as 'both' | 'candidate-only',
         requiredAssertions: rawContractBefore.requiredAssertions ?? [],
         evaluatorDigest: rawContractBefore.evaluatorDigest ?? null,
         evaluatorPath:
@@ -895,6 +900,8 @@ export function runReplay(
         rejectEmptyAssertions: true,
         receiptRequired: false,
         legacy: true,
+        mode: null,
+        executionScope: 'both' as const,
         requiredAssertions: [],
         evaluatorDigest: null,
         evaluatorPath: null,
@@ -908,15 +915,23 @@ export function runReplay(
   // workspace closes the TOCTOU window between digest verification and spawn
   // AND prevents Node/Python from resolving modules out of the untrusted cwd.
   let evaluatorFileDigestBefore: string | null = null
+  let evaluatorSnapshotDigest: string | null = null
   let evaluatorSnapshotRoot: string | null = null
   let evaluatorSnapshotFile: string | null = null
   let evaluatorPathClean = true
+  let snapshotDigestMatchesContract = false
   if (contractFlags.evaluatorPath) {
     const verifiedEvalPath = assertNoSymlinkEvaluator(taskCwd, contractFlags.evaluatorPath)
     if (verifiedEvalPath) {
       const evalStat = fs.lstatSync(verifiedEvalPath)
       const evalBytes = fs.readFileSync(verifiedEvalPath)
       evaluatorFileDigestBefore = sha256Bytes(evalBytes)
+      const scorePart = task.score?.type === 'semantic'
+        ? Buffer.from(`\0${canonicalJson(evaluatorScoreSpec(task.score))}`, 'utf8')
+        : Buffer.alloc(0)
+      const snapshotContractDigest = sha256Bytes(Buffer.concat([evalBytes, scorePart]))
+      snapshotDigestMatchesContract =
+        Boolean(contractFlags.evaluatorDigest) && snapshotContractDigest === contractFlags.evaluatorDigest
       if (receiptExpected && executor.type === 'local') {
         evaluatorSnapshotRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-eval-'))
         fs.chmodSync(evaluatorSnapshotRoot, 0o700)
@@ -932,9 +947,16 @@ export function runReplay(
         }
         fs.chmodSync(evaluatorSnapshotFile, snapshotMode)
         fs.chmodSync(evaluatorSnapshotRoot, 0o500)
+        evaluatorSnapshotDigest = sha256Bytes(fs.readFileSync(evaluatorSnapshotFile))
+        if (evaluatorSnapshotDigest !== evaluatorFileDigestBefore) {
+          snapshotDigestMatchesContract = false
+        }
+      } else {
+        evaluatorSnapshotDigest = evaluatorFileDigestBefore
       }
     } else {
       evaluatorPathClean = false
+      snapshotDigestMatchesContract = false
     }
   }
   const envFingerprint = environmentDigest(parentEnv, executor, {
@@ -1016,14 +1038,16 @@ export function runReplay(
       const sampleEnv: NodeJS.ProcessEnv = { ...env }
       let receiptFile: string | null = null
       let directExec: DirectEvaluatorExec | null = null
+      const sampleReceiptExpected =
+        receiptExpected && (contractFlags.executionScope === 'both' || side === 'candidate')
       let evaluatorBound = true
-      if (receiptExpected && contractFlags.evaluatorPath) {
+      if (sampleReceiptExpected && contractFlags.evaluatorPath) {
         // RPL-02 / RPL-03: when evaluatorPath is declared, the kernel resolves
         // and spawns the immutable evaluator snapshot directly without a shell.
         // Commands that try to spoof binding, escape via symlinks, modify the
         // evaluator between check and spawn (TOCTOU), or hijack the runtime via
         // PATH/NODE_OPTIONS/etc. are rejected and never receive the digest.
-        directExec = evaluatorPathClean
+        directExec = evaluatorPathClean && snapshotDigestMatchesContract
           ? resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath, sampleCwd, executor.type, parentEnv, base)
           : null
         const hasPathOverride = Object.keys(task.env ?? {}).some((key) => key.toUpperCase() === 'PATH')
@@ -1060,7 +1084,7 @@ export function runReplay(
           }
         }
       }
-      if (receiptExpected && evaluatorBound) {
+      if (sampleReceiptExpected && evaluatorBound) {
         // The evaluator learns the two digests it must echo; the receipt itself
         // goes to a per-sample file (or the last stdout line for exit cards).
         sampleEnv.NEBIS_EVALUATOR_DIGEST = contractFlags.evaluatorDigest ?? ''
@@ -1087,7 +1111,7 @@ export function runReplay(
         input: artifact?.bytes,
         ...(directExec && evaluatorBound ? { directArgv: directExec.argv } : {}),
       })
-      if (receiptExpected && evaluatorBound && directExec && evaluatorFileDigestBefore) {
+      if (sampleReceiptExpected && evaluatorBound && directExec && evaluatorFileDigestBefore) {
         try {
           const postLiveDigest = sha256Bytes(fs.readFileSync(directExec.resolvedPath))
           if (postLiveDigest !== evaluatorFileDigestBefore) {
@@ -1103,7 +1127,7 @@ export function runReplay(
       let evaluatorReason: string | null = null
       let failedRequired: string[] | undefined
       let score = scored.score
-      if (receiptExpected) {
+      if (sampleReceiptExpected) {
         let fileText: string | null = null
         if (receiptFile) {
           try {
@@ -1358,13 +1382,16 @@ export function runReplay(
   ).length
   const runsSkipped = Math.max(0, totalRuns * 2 - runsExecuted)
 
-  // Evaluator evidence: every sample must carry a valid receipt bound to this
-  // run's evaluator/input digests, and the contract must declare assertions.
+  // Evaluator evidence: every expected sample must be kernel-executed via a
+  // verified evaluator snapshot and carry a valid receipt bound to this run's
+  // evaluator/input digests. Self-reported receipts without a kernel-executed
+  // evaluator remain visible for diagnostics but never satisfy the L2 gate.
   const evaluatorSamples = [
     ...baselineResults.map((entry, index) => ({
       side: 'baseline',
       index,
       receiptOk: entry.receiptOk === true,
+      kernelExecuted: entry.kernelExecuted === true,
       reason: entry.evaluatorReason ?? null,
       failedRequired: entry.failedRequired ?? [],
       receipt: entry.receipt ?? null,
@@ -1373,18 +1400,35 @@ export function runReplay(
       side: 'candidate',
       index,
       receiptOk: entry.receiptOk === true,
+      kernelExecuted: entry.kernelExecuted === true,
       reason: entry.evaluatorReason ?? null,
       failedRequired: entry.failedRequired ?? [],
       receipt: entry.receipt ?? null,
     })),
   ]
+  const expectedSampleResults =
+    contractFlags.executionScope === 'candidate-only' ? candidateResults : allSampleResults
+  const expectedEvaluatorSamples =
+    contractFlags.executionScope === 'candidate-only'
+      ? evaluatorSamples.filter((entry) => entry.side === 'candidate')
+      : evaluatorSamples
   const evaluator: ReplayEvaluatorSummary = (() => {
     const receipts = {
       baseline: baselineResults.filter((entry) => entry.receiptOk === true).length,
       candidate: candidateResults.filter((entry) => entry.receiptOk === true).length,
-      valid: evaluatorSamples.filter((entry) => entry.receiptOk === true).length,
-      expected: receiptExpected ? totalRuns * 2 : 0,
+      valid: expectedEvaluatorSamples.filter((entry) => entry.receiptOk === true).length,
+      expected: receiptExpected ? expectedSampleResults.length : 0,
     }
+    const allKernelExecuted = Boolean(
+      contractFlags.hasEvaluatorPath &&
+        expectedSampleResults.length > 0 &&
+        expectedSampleResults.every((entry) => entry.kernelExecuted === true),
+    )
+    const snapshotVerified = Boolean(
+      contractFlags.hasEvaluatorPath &&
+        evaluatorPathClean &&
+        snapshotDigestMatchesContract,
+    )
     const base = {
       contractPresent: Boolean(rawContractBefore),
       assertions: contractFlags.assertions,
@@ -1392,14 +1436,14 @@ export function runReplay(
       minAssertions: contractFlags.minAssertions,
       rejectEmptyAssertions: contractFlags.rejectEmptyAssertions,
       receiptRequired: contractFlags.receiptRequired,
+      executionScope: contractFlags.executionScope,
+      hasEvaluatorPath: contractFlags.hasEvaluatorPath,
       evaluatorDigest: contractFlags.evaluatorDigest,
+      evaluatorSnapshotDigest: evaluatorSnapshotDigest ?? evaluatorFileDigestBefore,
       inputDigest: baselineInputDigest,
       requiredAssertions: contractFlags.requiredAssertions,
-      kernelExecuted: Boolean(
-        contractFlags.hasEvaluatorPath &&
-          allSampleResults.length > 0 &&
-          allSampleResults.every((entry) => entry.kernelExecuted === true),
-      ),
+      kernelExecuted: allKernelExecuted,
+      snapshotVerified,
       receipts,
       samples: evaluatorSamples,
     }
@@ -1409,6 +1453,8 @@ export function runReplay(
         ...base,
         legacy: true,
         legacyAllowed,
+        evidenceLevel: 'legacy',
+        mode: 'legacy',
         ok: false,
         reason: 'replay-evaluator-contract-missing',
         reasons: ['replay-evaluator-contract-missing'],
@@ -1420,10 +1466,15 @@ export function runReplay(
       contractFlags.explicitAssertions &&
       contractFlags.rejectEmptyAssertions
     ) {
+      const level = contractFlags.hasEvaluatorPath && allKernelExecuted && snapshotVerified
+        ? 'independent'
+        : 'self-reported'
       return {
         ...base,
         legacy: false,
         legacyAllowed: false,
+        evidenceLevel: level,
+        mode: level,
         ok: false,
         reason: 'replay-empty-assertions',
         reasons: ['replay-empty-assertions'],
@@ -1435,6 +1486,8 @@ export function runReplay(
         ...base,
         legacy: true,
         legacyAllowed,
+        evidenceLevel: 'legacy',
+        mode: 'legacy',
         ok: false,
         reason: 'replay-evaluator-contract-missing',
         reasons: ['replay-evaluator-contract-missing'],
@@ -1443,20 +1496,45 @@ export function runReplay(
     }
     const reasons = [
       ...new Set(
-        evaluatorSamples
+        expectedEvaluatorSamples
           .map((entry) => entry.reason)
           .filter((reason): reason is string => typeof reason === 'string' && reason !== ''),
       ),
     ]
-    const failedRequired = [...new Set(evaluatorSamples.flatMap((entry) => entry.failedRequired))]
-    const ok = reasons.length === 0 && evaluatorSamples.every((entry) => entry.receiptOk === true)
+    const failedRequired = [...new Set(expectedEvaluatorSamples.flatMap((entry) => entry.failedRequired))]
+    const receiptsValid =
+      expectedEvaluatorSamples.length > 0 && expectedEvaluatorSamples.every((entry) => entry.receiptOk === true)
+    const independentEligible =
+      contractFlags.hasEvaluatorPath &&
+      contractFlags.mode !== 'self-reported' &&
+      allKernelExecuted &&
+      snapshotVerified
+    const evidenceLevel = independentEligible ? 'independent' : 'self-reported'
+    if (!contractFlags.hasEvaluatorPath || contractFlags.mode === 'self-reported') {
+      if (!reasons.includes('replay-evaluator-self-reported')) {
+        reasons.push('replay-evaluator-self-reported')
+      }
+    } else if (!allKernelExecuted || !snapshotVerified) {
+      if (!reasons.includes('replay-evaluator-unbound')) {
+        reasons.unshift('replay-evaluator-unbound')
+      }
+    }
+    const ok =
+      evidenceLevel === 'independent' &&
+      contractFlags.hasEvaluatorPath &&
+      allKernelExecuted &&
+      snapshotVerified &&
+      reasons.length === 0 &&
+      receiptsValid
     return {
       ...base,
       legacy: false,
       legacyAllowed: false,
+      evidenceLevel,
+      mode: evidenceLevel,
       ok,
       reason: ok ? null : pickReceiptReason(reasons),
-      reasons,
+      reasons: ok ? [] : reasons,
       failedRequired,
     }
   })()
@@ -1570,6 +1648,7 @@ export function runReplay(
           semantic,
           receipt,
           evaluatorReason,
+          kernelExecuted,
           workdirBefore,
           workdirAfter,
           stateChanged: sampleStateChanged,
@@ -1579,6 +1658,7 @@ export function runReplay(
           ...(semantic ? { semantic } : {}),
           ...(receipt ? { receipt } : {}),
           ...(evaluatorReason ? { evaluatorReason } : {}),
+          ...(kernelExecuted !== undefined ? { kernelExecuted } : {}),
           exit,
           signal,
           timedOut,
@@ -1612,6 +1692,7 @@ export function runReplay(
           semantic,
           receipt,
           evaluatorReason,
+          kernelExecuted,
           workdirBefore,
           workdirAfter,
           stateChanged: sampleStateChanged,
@@ -1621,6 +1702,7 @@ export function runReplay(
           ...(semantic ? { semantic } : {}),
           ...(receipt ? { receipt } : {}),
           ...(evaluatorReason ? { evaluatorReason } : {}),
+          ...(kernelExecuted !== undefined ? { kernelExecuted } : {}),
           exit,
           signal,
           timedOut,

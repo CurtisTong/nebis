@@ -97,8 +97,13 @@ escalation from a serious one without opening the file.
   assertions, fewer than `minAssertions`, or a required assertion is missing
   (or a sample claims success while a required assertion failed).
 - `replay-evaluator-invalid` / `replay-evaluator-unbound`: no parseable receipt
-  (schema `nebis-evaluator-receipt/v1`), or the receipt's `evaluatorDigest`
-  does not match the recorded evaluator/command digest.
+  (schema `nebis-evaluator-receipt/v1`), the receipt's `evaluatorDigest`
+  does not match the recorded evaluator/command digest, or the declared
+  `evaluatorPath` was not executed by the kernel from its verified snapshot.
+- `replay-evaluator-self-reported`: the contract has no `evaluatorPath` (or
+  declares `mode: "self-reported"`), so the receipt was emitted by the command
+  itself. Self-reported receipts are diagnostic only and never satisfy the
+  independent L2 gate; declare `contract.evaluatorPath` and re-run.
 - `replay-input-changed`: the receipt's `inputDigest` does not match the
   recorded evaluator input (artifact digest for `artifact-stdin`, run input
   digest otherwise).
@@ -291,9 +296,13 @@ run cannot carry a skill proposal — there is nothing to compare the patch to.
 
 可选的 `input: "artifact-stdin"` 只用于 `exit` 卡。两侧使用同一命令和工作目录，分别声明 `baseline.artifact` 与 `candidate.artifact`。两份正文须非空且不同。已有技能的基线须匹配目标哈希。内核把预读快照逐轮送入标准输入，检查器只在 stdout 返回输入原始字节的 SHA-256 十六进制摘要。退出 0 表示通过，1 表示未通过。回执不符、其他退出码或执行异常都不能作为有效测量。只有各轮回执有效，才允许此模式的全零通过基线参与采纳。摘要证明收到的字节，检查器的判断逻辑仍需审阅。
 
-A gain means different things by card, and the gate also requires an Evaluator
-Contract (`contract.assertions` + a `nebis-evaluator-receipt/v1` receipt bound to
-the run's evaluator/input digests):
+A gain means different things by card, and the gate also requires an independent,
+kernel-executed Evaluator Contract (`contract.assertions` + `contract.evaluatorPath`
+executed by the kernel from a verified snapshot + a `nebis-evaluator-receipt/v1`
+receipt bound to the run's evaluator/input digests; `contract.mode` may declare
+`independent` / `self-reported` / `legacy` and `contract.executionScope` is
+`both` (default) or `candidate-only`; receipts without `evaluatorPath` are
+`replay-evaluator-self-reported` and never L2):
 
 - `score.type: "exit"` (and binary semantic) — a pass/fail card. The verdict is
   the pass counts: a candidate that passes every run against a baseline that did
@@ -361,8 +370,10 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-baseline-unmeasured(0/<runs> passes)`: the baseline never produced a
   measurable score (never ran, timed out, or had no valid evaluator receipt),
   so the comparison had nothing on one side. A non-stdin `0/3 -> 3/3` exit card
-  whose baseline executed and returned valid receipts is *measured* and passes
-  this check (SPEC-23 / REPLAY-014). Legacy cards without receipts still hit
+  whose baseline executed and returned valid independent receipts is *measured*
+  and passes this check (SPEC-23 / REPLAY-014). Candidate-only evaluators
+  (`executionScope: "candidate-only"`) do not measure the baseline. Legacy cards
+  without receipts still hit
   this refusal; measure against the real pre-change state, or `--force` and
   record that a human accepted a vacuous comparison.
 - `replay-evaluator-contract-missing`: the card has no assertions/receipt
@@ -375,11 +386,17 @@ one it overrode (`gate:replay-not-improved(tie)`):
 - `replay-evaluator-invalid` / `replay-evaluator-unbound`: the evaluator
   produced no parseable `nebis-evaluator-receipt/v1` receipt, reported duplicate
   or undeclared assertion IDs, or its `evaluatorDigest` does not bind the
-  declared evaluator/command digest (a missing receipt on a card that declared
+  declared evaluator snapshot digest (a missing receipt on a card that declared
   `evaluatorPath` is `unbound`). When `evaluatorPath` is declared, the kernel
-  resolves and spawns the evaluator directly without a shell (`evaluator.kernelExecuted`),
-  rejecting command-text spoofing, wrapper flags, workspace-local trojan
-  interpreters, and runtime-injection environment overrides.
+  resolves and spawns the evaluator directly without a shell from a verified
+  snapshot (`evaluator.kernelExecuted` + `snapshotVerified`), rejecting
+  command-text spoofing, wrapper flags, workspace-local trojan interpreters,
+  TOCTOU replacement and runtime-injection environment overrides.
+- `replay-evaluator-self-reported`: the contract has no `evaluatorPath` (or
+  explicitly declares `mode: "self-reported"`). The run and its receipts remain
+  visible for diagnostics, but self-reported receipts never satisfy the
+  independent L2 gate. Historical runs that do not record `evidenceLevel` /
+  `kernelExecuted: true` are treated the same way (fail closed); re-run them.
 - `replay-input-changed`: the receipt's `inputDigest` does not match the
   recorded input.
 - `replay-state-contaminated`: a sample wrote to the shared workspace; the

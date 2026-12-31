@@ -54,10 +54,18 @@ interface ReplayContractSpec {
   minAssertions?: number
   rejectEmptyAssertions?: boolean
   receipt?: { format: 'nebis-evaluator-receipt/v1'; required?: boolean }
+  mode?: 'independent' | 'self-reported' | 'legacy'
+  executionScope?: 'both' | 'candidate-only'
 }
 ```
 
-- 校验：`assertions` 非空 id/description、去重、上限（如 64）；`minAssertions` 非负整数且 ≤ assertions 长度；`rejectEmptyAssertions` 默认 true（L2 契约）；`evaluatorDigest` 由内核从 evaluatorPath 计算（用户提供必须匹配）；未知键拒绝。
+- 校验：`assertions` 非空 id/description、去重、上限（如 64）；`minAssertions` 非负整数且 ≤ assertions 长度；`rejectEmptyAssertions` 默认 true（L2 契约）；`evaluatorDigest` 由内核从 evaluatorPath 计算（用户提供必须匹配）；未知键拒绝（F-01 后允许键集合 additive 扩展 `mode`/`executionScope`，其余未知键仍拒绝）。
+- **F-01 独立评估器证据级别（2026-12-31 追加）**：
+  - `mode` 可选 `independent` / `self-reported` / `legacy`；显式 `mode: "independent"` 且无 `evaluatorPath` 在任务校验阶段拒绝。`executionScope` 可选 `both`（默认）或 `candidate-only`（仅候选侧执行评估器；baseline 未测仍按 `replay-baseline-unmeasured` 处理）。
+  - `evidenceLevel` 推导：`legacyEvaluator` 为 `legacy`；无 `evaluatorPath` 或 `mode: "self-reported"` 为 `self-reported`；仅当 `evaluatorPath` 存在、内核无 shell 直接执行经契约摘要校验的 evaluator 快照（`snapshotVerified`）且每个预期样本 `kernelExecuted` 时为 `independent`。
+  - run 的 `evaluator` 记录 `evidenceLevel`/`mode`/`executionScope`/`hasEvaluatorPath`/`kernelExecuted`/`snapshotVerified`/`evaluatorSnapshotDigest`，逐样本记录 `kernelExecuted`；`replay show` 投影同名字段。
+  - 无 `evaluatorPath` 的命令自报回执仍解析以作诊断，但 `ok:false`、原因 `replay-evaluator-self-reported`，`passesGate`/`classify`/`replayVerificationOf` 拒绝为 L2（`REPLAY_ALLOW_LEGACY_EVALUATOR` 也不能放行，因为不是 legacy）。
+  - **兼容性（fail-closed）**：历史 run 记录缺少 `evidenceLevel` 或 `kernelExecuted: true` 时，不静默升级为 `independent`，按 `self-reported` 拒绝 L2（需重跑）；旧的 legacy run（`legacy: true` 且记录 `legacyAllowed`）仍按既有 legacy 规则。
 - 兼容：旧卡片无 assertions → `legacyEvaluator`（`replay run` 可执行，但 L2 闸门拒绝 `replay-evaluator-contract-missing`；默认关闭 `allowLegacyEvaluator`；如允许需显式策略 + 记录 overrode）。更新 `replay --examples`/docs 为带 assertions/receipt 的卡片。
 - 回执协议：evaluator 输出一行 JSON（stdout 最后一行或 `NEBIS_EVALUATOR_RECEIPT` 文件）：
 
