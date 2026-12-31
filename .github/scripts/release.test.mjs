@@ -758,3 +758,67 @@ test('F-02: production loader resolves npm-bundled @sigstore/tuf from the Node p
     rmSync(root, { recursive: true, force: true })
   }
 })
+
+test('SECURITY-AUDIT: Sigstore DSSE rejects multi-signature splice, hashedrekord, and intoto without payloadHash', () => {
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const trustMaterial = getTestTrustMaterial()
+  const opts = {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+    trustMaterial,
+  }
+
+  // 1. Multi-signature DSSE splice: an expired leaf signs the payload, while a
+  //    second unverified signature from a legitimate older Rekor entry is
+  //    appended to dsseEnvelope.signatures to smuggle an old verified timestamp.
+  const oldTime = new Date(Date.now() - 48 * 3600_000)
+  const oldAtt = createSignedAttestation(pkg, {
+    commit: sha,
+    sha512Hex,
+    integratedTimeSec: Math.floor(oldTime.getTime() / 1000),
+    notBefore: new Date(oldTime.getTime() - 3600_000),
+    notAfter: new Date(oldTime.getTime() + 3600_000),
+  })
+  const forgedAtt = createSignedAttestation(pkg, {
+    commit: sha,
+    sha512Hex,
+    integratedTimeSec: Math.floor(Date.now() / 1000),
+    notBefore: new Date(oldTime.getTime() - 3600_000),
+    notAfter: new Date(oldTime.getTime() + 3600_000),
+  })
+  // Splice: keep forgedAtt's expired leaf + signature, append oldAtt's signature + oldAtt's tlogEntry.
+  const spliced = structuredClone(forgedAtt)
+  spliced.bundle.dsseEnvelope.signatures.push(oldAtt.bundle.dsseEnvelope.signatures[0])
+  spliced.bundle.verificationMaterial.tlogEntries = oldAtt.bundle.verificationMaterial.tlogEntries
+  const spliceRes = verifyProvenanceAttestations(pkg, [spliced], opts)
+  assert.equal(spliceRes.verified, false, 'multi-signature DSSE splice must be rejected')
+  assert.equal(spliceRes.reason, 'invalid-inclusion-proof')
+
+  // 2. hashedrekord entry in tlog must be rejected for DSSE bundles.
+  const validAtt = createSignedAttestation(pkg, { commit: sha, sha512Hex })
+  const rekor = getTestRekorLog()
+  const dsseSig = validAtt.bundle.dsseEnvelope.signatures[0].sig
+  const hashedRekordBody = Buffer.from(JSON.stringify({
+    apiVersion: '0.0.1',
+    kind: 'hashedrekord',
+    spec: { signature: { content: dsseSig } },
+  }), 'utf8')
+  const hashedAtt = structuredClone(validAtt)
+  hashedAtt.bundle.verificationMaterial.tlogEntries[0].canonicalizedBody = hashedRekordBody.toString('base64')
+  const hashedRes = verifyProvenanceAttestations(pkg, [hashedAtt], opts)
+  assert.equal(hashedRes.verified, false, 'hashedrekord must not satisfy DSSE attestation binding')
+
+  // 3. intoto entry omitting payloadHash.value must be rejected.
+  const intotoBody = Buffer.from(JSON.stringify({
+    apiVersion: '0.0.2',
+    kind: 'intoto',
+    spec: { content: { envelope: { signatures: [{ sig: dsseSig }] } } },
+  }), 'utf8')
+  const intotoAtt = structuredClone(validAtt)
+  intotoAtt.bundle.verificationMaterial.tlogEntries[0].canonicalizedBody = intotoBody.toString('base64')
+  const intotoRes = verifyProvenanceAttestations(pkg, [intotoAtt], opts)
+  assert.equal(intotoRes.verified, false, 'intoto entry without payloadHash must be rejected')
+  assert.ok(rekor.logId.length > 0)
+})

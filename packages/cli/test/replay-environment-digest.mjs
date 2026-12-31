@@ -8,6 +8,7 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { environmentDigest, environmentHash } from '../dist/replay.js'
+import { buildReplayEnv } from '../dist/replay-contract.js'
 
 test('REPLAY-013: changing HOME/NODE_PATH/JAVA_HOME values changes the environment hash', () => {
   const opts = {
@@ -25,6 +26,23 @@ test('REPLAY-013: changing HOME/NODE_PATH/JAVA_HOME values changes the environme
   assert.notEqual(a.envValuesHash, b.envValuesHash)
   assert.notEqual(environmentHash(a), environmentHash(b))
   assert.equal(a.envKeysHash, b.envKeysHash)
+})
+
+test('REPLAY-013: production path records inherited NODE_PATH without passing it to the child', () => {
+  const parentA = { PATH: '/bin', HOME: '/home/a', NODE_PATH: '/opt/node-a', JAVA_HOME: '/jdk/a' }
+  const parentB = { PATH: '/bin', HOME: '/home/a', NODE_PATH: '/opt/node-b', JAVA_HOME: '/jdk/a' }
+  const builtA = buildReplayEnv({}, parentA)
+  const builtB = buildReplayEnv({}, parentB)
+  assert.equal(builtA.env.NODE_PATH, undefined, 'NODE_PATH stays scrubbed from the child env')
+  assert.equal(builtB.env.NODE_PATH, undefined, 'NODE_PATH stays scrubbed from the child env')
+  const optsA = { cwd: null, passed: builtA.passed, explicit: builtA.explicit, envValues: builtA.env }
+  const optsB = { cwd: null, passed: builtB.passed, explicit: builtB.explicit, envValues: builtB.env }
+  const a = environmentDigest(parentA, { type: 'local' }, optsA)
+  const b = environmentDigest(parentB, { type: 'local' }, optsB)
+  assert.ok(a.inheritedEnvHash, 'inheritedEnvHash records scrubbed runtime variables')
+  assert.notEqual(a.inheritedEnvHash, b.inheritedEnvHash)
+  assert.equal(a.envValuesHash, b.envValuesHash, 'the child env itself is identical')
+  assert.notEqual(environmentHash(a), environmentHash(b))
 })
 
 test('REPLAY-013: a package.json change is reflected in the environment fingerprint', (t) => {

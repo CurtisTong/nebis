@@ -746,16 +746,22 @@ function cacheCoversPrefix(cache: LedgerChainCache | null, previousBytes: Buffer
 /** Locate a record by eventId in an already-validated byte prefix without parsing every line. */
 function findEventIdRow(bytes: Buffer, eventId: string): LedgerRecordInput | null {
   const needle = Buffer.from(`"eventId":${JSON.stringify(eventId)}`, 'utf8')
-  const index = bytes.indexOf(needle)
-  if (index === -1) return null
-  const start = bytes.lastIndexOf(10, index) + 1
-  let end = bytes.indexOf(10, index)
-  if (end === -1) end = bytes.length
-  try {
-    return JSON.parse(bytes.subarray(start, end).toString('utf8')) as LedgerRecordInput
-  } catch {
-    return null
+  let offset = 0
+  while (offset < bytes.length) {
+    const index = bytes.indexOf(needle, offset)
+    if (index === -1) return null
+    const start = bytes.lastIndexOf(10, index) + 1
+    let end = bytes.indexOf(10, index)
+    if (end === -1) end = bytes.length
+    try {
+      const parsed = JSON.parse(bytes.subarray(start, end).toString('utf8')) as LedgerRecordInput
+      if (parsed && parsed.eventId === eventId) return parsed
+    } catch {
+      /* ignore non-matching or malformed line */
+    }
+    offset = end + 1
   }
+  return null
 }
 
 function appendLedgerRecordLocked(

@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | VERSION-COMPATIBILITY |
 | **状态** | Active（2026-12-27 建立，对应 P0-07） |
-| **适用范围** | 工作区 7 个包的版本关系、7 个宿主的支持等级与实测版本、Node.js 基线、已知限制 |
+| **适用范围** | 工作区 7 个包的版本关系、6 个公开文档宿主（另含 1 个内部 preview 宿主 `cursor`）的支持等级与实测版本、Node.js 基线、已知限制 |
 | **单一事实源** | 包版本与 Node engines：`package.json`、`packages/*/package.json`、`package-lock.json`；宿主元数据：`packages/cli/src/adapters-catalog.ts`（经 `adapters.ts` 暴露）；本文档是集中可核对的矩阵视图，由测试校验不得漂移 |
 | **相关文档** | [产品验证与真实宿主 E2E](./product-validation.zh-CN.md) · [跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [RFC-0002](../rfc-0002-long-term-positioning-and-slimming.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
@@ -16,7 +16,7 @@
 
 - **核心绑定组（lockstep）**：`@nebis/cli`（内核）与 `@nebis/nebis`（`npx` 入口）必须保持同一版本；`@nebis/nebis` 对 `@nebis/cli` 使用精确版本依赖，不允许 `^` / `~` / `latest` 漂移；根工作区 `package.json` 与 `package-lock.json` 同步该版本。
 - **外围独立 SemVer（RFC-0002 V1）**：`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain` 各自独立发布与升版，版本号可以与 `@nebis/cli` 不同；它们通过稳定协议（`nebis-adapter/v1` 清单、CLI `--json` 契约、`nebis-data/v1`、`remote-provider/v1`）与内核解耦。
-- **插件不导入内核**：`@nebis/dsh` 与 `@nebis/opencode` 不声明对 `@nebis/cli` 的 peer dependency，只通过 `PATH` 或显式命令调用 `nebis`；DSH 在 CLI 版本低于插件版本时提示升级，opencode 不做版本协商。
+- **插件不导入内核**：`@nebis/dsh` 与 `@nebis/opencode` 不声明对 `@nebis/cli` 的 peer dependency，只通过 `PATH` 或显式命令调用 `nebis`；DSH 在 CLI 版本低于插件版本时提示升级，opencode 不做版本协商。`@nebis/dsh` 另行声明可选的 `react >= 18` peer dependency（由 DSH 宿主提供，不随包安装），这不构成对内核的依赖。
 - **Node.js 基线**：根工作区与全部 7 个包声明 `engines.node = ">=20"`；Node `<20` 明确不支持。CI 测试矩阵为 Node `20`、`22`；发布任务使用 Node `24`（OIDC 受信任发布要求 `node >=22.14.0`、`npm >=11.5.1`）。
 - **宿主支持等级**：与 [产品验证记录](./product-validation.zh-CN.md) 的四级口径一致：`committed` 正式承诺、`verified-auxiliary` 已验证辅助、`preview` 预览（仅配置生成）、`unverified` 未验证。能力层级（`T0` / `T0*` / `T1`）只描述宿主能力，不等于验证状态或版本承诺。
 - **发布一致性与历史异常（2026-12-30，SPEC-27）**：`release.yml` 要求 tag 指向 `HEAD` 且提交是 `origin/main` 祖先；`release.mjs` 直接校验 `package-lock.json`（根版本、7 个工作区版本、`@nebis/nebis` 精确依赖、`node_modules` 链接），`npm publish` 使用 `--ignore-scripts`，同版本但本地 tarball 摘要变化会报 `version-reused-with-changed-content` 并要求升版；`verify` 后产出 `release-manifest.json`（`tag`/`ref`/`gitSha`/包版本/`integrity`/`gitHead`/`provenance`/`files`/`packageDigest`）。历史 `v0.6.3` tag 因发布失败没有 cli/nebis/skill 产物；`v0.6.4`/`v0.6.5` 已发布 npm 产物的 `gitHead` 不在当前 `main`，其 tag 指向重写后的提交；这些历史产物不重写，修复路径是发布 `0.6.9+` 并由维护者配置 GitHub tag ruleset（禁止移动/删除 `v*`）、`main` 保护与可选的 `release` 环境审批（外部操作）。`@nebis/provider-gbrain@0.6.2` 历史上缺少 `gitHead`/provenance，仅在内容摘要一致时按 legacy 历史版本跳过。
@@ -69,7 +69,7 @@
 ## 5. 已知限制与未支持项
 
 1. **包版本不要求全等**：按 RFC-0002 V1，仅核心绑定组 `@nebis/cli` + `@nebis/nebis` 强制同版本；外围包版本不同不是故障，但跨版本组合未经逐一矩阵实测。
-2. **插件与 CLI 无自动版本协商**：`@nebis/dsh`、`@nebis/opencode` 通过 `PATH`/显式命令调用 CLI，未声明 peer dependency；CLI 过旧时可能缺少插件调用的命令。DSH 会在 CLI 版本低于插件版本时提示，opencode 没有此类提示。
+2. **插件与 CLI 无自动版本协商**：`@nebis/dsh`、`@nebis/opencode` 通过 `PATH`/显式命令调用 CLI，未声明对 `@nebis/cli` 的 peer dependency（`@nebis/dsh` 仅声明可选的 `react >= 18` 宿主 peer dependency）；CLI 过旧时可能缺少插件调用的命令。DSH 会在 CLI 版本低于插件版本时提示，opencode 没有此类提示。
 3. **技能包无版本绑定**：`@nebis/skill` 通过 Agent Skills 仓库分发，与特定 CLI 版本没有依赖约束；使用前应先确认 `nebis --version` 与文档一致。
 4. **宿主版本证据仅覆盖已验证版本**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 的正式承诺基于 2026-12-27 的隔离验证；更高或更低版本未验证，不得外推。Codex 新命令需在 `/hooks` 重新授信。
 5. **已验证辅助宿主状态区分**：ZCode、WorkBuddy 仍保持 2026-12-21 历史证据（未在 P0-06 复跑）；DeepSeek Harness 已于 2026-12-29 在隔离的 `0.4.0-rc.1` 桌面端复核 `autoRecall` 注入与 `turn/end` 采集（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`），仍保持 `verified-auxiliary` 不自动升级为正式承诺。

@@ -13,6 +13,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { discoverTestPlan } from '../../../scripts/run-tests.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const BIN = path.join(ROOT, 'packages/cli/bin/nebis.mjs')
@@ -69,7 +70,11 @@ test('P0-08: first-value guide, README quick start, docs index and plan stay lin
   assert.match(plan, /P0-08 首次闭环与 15 分钟验收 \| 已完成（2026-12-27/, 'plan marks P0-08 completed with evidence boundary')
   assert.match(plan, /P0-08 完成/, 'plan revision log records P0-08')
   assert.match(plan, /真实新用户.*未执行|未执行.*真实新用户|维护者隔离自动演练/, 'plan records the real-user trial boundary')
-  assert.ok(readJson('package.json').scripts.test.includes('packages/cli/test/first-value.mjs'), 'first-value test is wired into npm test')
+  assert.ok(
+    readJson('package.json').scripts.test.includes('scripts/run-tests.mjs') &&
+      discoverTestPlan().files.includes('packages/cli/test/first-value.mjs'),
+    'first-value test is wired into npm test',
+  )
 })
 
 test('P0-08: isolated first-value rehearsal reaches export, host-visible file, recall and doctor checks', (t) => {

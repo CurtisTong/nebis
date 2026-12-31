@@ -3701,8 +3701,11 @@ check('the adapter JSON names what the plugin does now', () => {
   assert(Array.isArray(pkg.dsh.client.inject) && pkg.dsh.client.inject.length > 0, 'no client activation order declared')
   assert(pkg.exports?.['./client'] === './client.js', 'the client half is not exported')
   assert(pkg.main === 'dist/index.js', 'the Node entry is not the built dist entry')
-  assert(pkg.exports?.['.'] === './dist/index.js', 'the Node export is not the built dist entry')
-  assert(pkg.exports?.['./panel'] === './dist/panel.js', 'the panel export is not the built dist entry')
+  const exportTarget = (entry) => (typeof entry === 'string' ? entry : entry?.default)
+  assert(exportTarget(pkg.exports?.['.']) === './dist/index.js', 'the Node export is not the built dist entry')
+  assert(pkg.exports?.['.']?.types === './dist/index.d.ts', 'the Node export is missing its TypeScript declaration')
+  assert(exportTarget(pkg.exports?.['./panel']) === './dist/panel.js', 'the panel export is not the built dist entry')
+  assert(pkg.exports?.['./panel']?.types === './dist/panel.d.ts', 'the panel export is missing its TypeScript declaration')
   assert((pkg.files ?? []).includes('dist'), 'dist would not be packaged')
   assert((pkg.files ?? []).includes('client.js'), 'client.js would not be packaged')
   for (const file of ['panel.js', 'reflection.js', 'assistant.js', 'shortcuts.js', 'receipts.js']) {

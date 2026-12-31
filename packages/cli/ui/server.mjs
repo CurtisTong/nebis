@@ -19,7 +19,7 @@
  */
 
 import { spawnSync } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto'
 import fs from 'node:fs'
 import http from 'node:http'
 import path from 'node:path'
@@ -145,12 +145,20 @@ function readBody(req) {
   })
 }
 
+function tokensMatch(provided, expected) {
+  if (typeof provided !== 'string' || typeof expected !== 'string') return false
+  const a = Buffer.from(provided, 'utf8')
+  const b = Buffer.from(expected, 'utf8')
+  return a.length === b.length && timingSafeEqual(a, b)
+}
+
 function sendJson(res, status, data) {
   const body = JSON.stringify(data)
   res.writeHead(status, {
     'content-type': 'application/json; charset=utf-8',
     'cache-control': 'no-store',
     'x-content-type-options': 'nosniff',
+    'cross-origin-resource-policy': 'same-origin',
   })
   res.end(body)
 }
@@ -251,13 +259,30 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
           "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src data:",
         )
         .replace('</body>', '<script src="/bridge.js"></script>\n</body>')
-      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' })
+      res.writeHead(200, {
+        'content-type': 'text/html; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'x-frame-options': 'DENY',
+        'cross-origin-resource-policy': 'same-origin',
+        'content-security-policy':
+          "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline' 'self'; connect-src 'self'; img-src data:; frame-ancestors 'none'",
+      })
       res.end(html)
       return
     }
 
     if (method === 'GET' && url === '/bridge.js') {
-      res.writeHead(200, { 'content-type': 'text/javascript; charset=utf-8', 'cache-control': 'no-store' })
+      const fetchSite = req.headers['sec-fetch-site']
+      if (typeof fetchSite === 'string' && fetchSite !== 'same-origin') {
+        return sendJson(res, 403, { error: 'cross-site bridge script request refused' })
+      }
+      res.writeHead(200, {
+        'content-type': 'text/javascript; charset=utf-8',
+        'cache-control': 'no-store',
+        'x-content-type-options': 'nosniff',
+        'cross-origin-resource-policy': 'same-origin',
+      })
       res.end(bridgeJs(uiToken))
       return
     }
@@ -265,7 +290,7 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     if (url.startsWith('/api/')) {
       const origin = req.headers.origin
       if (!isAllowedOrigin(origin)) return sendJson(res, 403, { error: 'cross-origin request refused' })
-      if (req.headers['x-nebis-ui-token'] !== uiToken) {
+      if (!tokensMatch(req.headers['x-nebis-ui-token'], uiToken)) {
         return sendJson(res, 403, { error: 'missing or invalid X-Nebis-UI-Token header' })
       }
       if (method === 'POST') {
@@ -308,7 +333,8 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
       try {
         const { id, reason } = JSON.parse((await readBody(req)) || '{}')
         if (typeof id !== 'string' || !PROPOSAL_ID.test(id)) return sendJson(res, 400, { error: 'invalid proposal id' })
-        const safeReason = typeof reason === 'string' && reason.trim() ? reason.trim().slice(0, 200) : 'dismissed in UI'
+        const cleaned = typeof reason === 'string' ? reason.replace(/[\x00-\x1f\x7f]/g, ' ').trim() : ''
+        const safeReason = cleaned ? cleaned.slice(0, 200) : 'dismissed in UI'
         const out = parseJsonResult(runCli(['proposal', 'reject', id, '--reason', safeReason, '--json', ...baseArgs()], { cwd }))
         return sendJson(res, out.status, out.data)
       } catch (err) {

@@ -110,7 +110,7 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
 
 ### 2.4 D4：`ui/server.mjs` 留在 `@nebis/cli/ui` 并暴露 `nebis-ui` bin
 
-- `packages/cli/ui/server.mjs`（242 行，零外部依赖）继续保留在 `@nebis/cli/ui/`（严禁进入 `src/`）。
+- `packages/cli/ui/server.mjs`（初始 242 行，后续扩展治理写回与安全响应头；零外部依赖）继续保留在 `@nebis/cli/ui/`（严禁进入 `src/`）。
 - 在 `packages/cli/package.json` 的 `bin` 中新增：
   ```json
   "nebis-ui": "./ui/server.mjs"

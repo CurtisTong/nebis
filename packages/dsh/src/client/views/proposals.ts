@@ -4,19 +4,8 @@ import { h } from '../host.js'
 import { failure, fill, formatters, ownElement, reveal, rowShown, shortcutRequest, slugOf, word } from '../store.js'
 import type { ActionKind, ActionState, Assistant, ButtonClick, Filter, KnowledgeView, OnChain, OpenKind, Page, PanelState, PendingRow, ProposalSummary, RefusalCodeRow, RejectedSummary, ShortcutControls, ShortcutState, Store, Trace, Translator, WhyState } from '../store.js'
 import { Drawer, RefButton, TracePanel, Verdict, Why } from './chains.js'
-import { reviewHistory } from './workspace.js'
-
-    export interface ButtonProps {
-      className?: string
-      disabled?: boolean
-      'aria-expanded'?: boolean | 'true' | 'false'
-      'aria-controls'?: string
-      'aria-describedby'?: string
-      'aria-pressed'?: boolean | 'true' | 'false'
-      key?: string
-      autoFocus?: boolean
-      title?: string
-    }
+import { reviewHistory, shortcutButton, type ButtonProps } from './shared.js'
+export { shortcutButton, type ButtonProps }
 
     export interface VerdictFilterProps {
       t: Translator
@@ -822,8 +811,4 @@ import { reviewHistory } from './workspace.js'
         return run('settings', { mode: 'manual' })
       }
       return { show, toggle, edit, close, run, navigate, pause, manual }
-    }
-
-    export function shortcutButton(label: ReactNode, onClick: ButtonClick, props: ButtonProps = {}) {
-      return h('button', { type: 'button', className: 'nb-btn', onClick, ...props }, label)
     }

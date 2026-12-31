@@ -175,7 +175,7 @@ export function verifyProvenanceAttestations(
       if (typeof subj?.name !== 'string' || !subj.name) return false
       let decodedName = subj.name
       try { decodedName = decodeURIComponent(subj.name) } catch { /* keep raw */ }
-      return decodedName === `pkg:npm/${pkg.name}@${pkg.version}` || decodedName.endsWith(`/${pkg.name}@${pkg.version}`)
+      return decodedName === `pkg:npm/${pkg.name}@${pkg.version}`
     })
     if (!matchedSubject) {
       lastReason = 'subject-digest-or-name-mismatch'

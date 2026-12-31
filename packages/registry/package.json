@@ -3,6 +3,14 @@
   "version": "0.6.6",
   "description": "Reference team knowledge registry for nebis: collect across stores, decide what is fit to publish, write the directory a team source is.",
   "type": "module",
+  "main": "./dist/cli.js",
+  "exports": {
+    ".": {
+      "types": "./dist/cli.d.ts",
+      "default": "./dist/cli.js"
+    },
+    "./package.json": "./package.json"
+  },
   "bin": {
     "nebis-registry": "./bin/nebis-registry.mjs"
   },

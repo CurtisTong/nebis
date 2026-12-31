@@ -1,10 +1,14 @@
 import { spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
 import { die, KERNEL_ROOT, out } from './cli-core.js'
 import { resolveLocale } from './locale.js'
+import { computeSkillPackage } from './skill-package.js'
+import { canonicalReleaseDigest, publicKeyId } from './team-signature.js'
+import { sha256 } from './util.js'
 import type { CliFlags } from './types.js'
 
 interface DemoReportResult {
@@ -105,11 +109,201 @@ function example(root: string, locale: string): DemoExampleResult {
   return { steps, report: { format: report.format, locale, capture: report.capture, reflection: report.reflection, gate: report.gate } }
 }
 
+interface DemoTeamResult {
+  mode: 'team'
+  skill: string
+  keyId: string
+  steps: [
+    { command: 'remote team validate'; ok: boolean; skill: string },
+    { command: 'doctor --skills'; admitted: number; signature: string; digest: string },
+    { command: 'export --write'; admitted: boolean; exitCode: number },
+    { command: 'tamper'; file: string },
+    { command: 'export --write (after tamper)'; refused: boolean; exitCode: number; ledgerDenied: number },
+  ]
+}
+
+function teamExample(root: string, locale: string): DemoTeamResult {
+  const home = path.join(root, 'home')
+  const teamDir = path.join(root, 'team')
+  const cwd = path.join(root, 'project')
+  const skill = 'secure-deploy'
+  const skillDir = path.join(teamDir, 'skills', skill)
+  fs.mkdirSync(home, { recursive: true })
+  fs.mkdirSync(path.join(skillDir, 'scripts'), { recursive: true })
+  fs.mkdirSync(path.join(cwd, '.git'), { recursive: true })
+
+  const zh = locale === 'zh'
+  const skillMd = `---\nname: ${skill}\ndescription: ${zh ? '发布前校验制品签名与校验和' : 'Verify release signatures and checksums before deploying'}\n---\nAlways verify signed artifacts before deployment.\n`
+  const helperPath = path.join(skillDir, 'scripts', 'check.sh')
+  fs.writeFileSync(path.join(skillDir, 'SKILL.md'), skillMd, 'utf8')
+  fs.writeFileSync(helperPath, '#!/bin/sh\necho "verified"\n', 'utf8')
+
+  const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519')
+  const publicPem = publicKey.export({ type: 'spki', format: 'pem' }).toString().trim()
+  const keyId = publicKeyId(publicPem)!
+  const pkg = computeSkillPackage(skillDir)
+  if (!pkg.ok || !pkg.digest) throw new Error('demo team: failed to hash skill package')
+
+  fs.mkdirSync(path.join(teamDir, 'assets'), { recursive: true })
+  fs.writeFileSync(path.join(teamDir, 'assets', 'index.json'), `${JSON.stringify({ schema: 1, pages: {} }, null, 2)}\n`, 'utf8')
+
+  const baseManifest = {
+    schema: 1,
+    id: 'demo-team',
+    name: 'Demo Security Team',
+    version: '1.0.0',
+    publishedAt: '2026-12-31T00:00:00Z',
+    policy: {
+      skills: {
+        requireDigest: true,
+        requirePackageDigest: true,
+        requireSignature: true,
+        trustedPublicKeys: [publicPem],
+      },
+    },
+    skills: {
+      [skill]: {
+        status: 'published',
+        version: '1.0.0',
+        sha256: sha256(skillMd),
+        packageDigest: pkg.digest,
+        fileCount: pkg.files.length,
+      },
+    },
+  }
+  const digest = canonicalReleaseDigest(baseManifest)
+  const manifest = { ...baseManifest, digest }
+  fs.writeFileSync(path.join(teamDir, 'nebis-team.json'), `${JSON.stringify(manifest, null, 2)}\n`, 'utf8')
+  const sigBytes = crypto.sign(
+    null,
+    Buffer.from(`nebis-team/v1:${manifest.id}:${manifest.version}:${digest}`, 'utf8'),
+    privateKey,
+  )
+  const sigEnvelope = {
+    schema: 1,
+    algorithm: 'ed25519',
+    id: manifest.id,
+    version: manifest.version,
+    keyId,
+    digest,
+    signature: sigBytes.toString('base64'),
+  }
+  fs.writeFileSync(path.join(teamDir, 'nebis-team.sig'), `${JSON.stringify(sigEnvelope, null, 2)}\n`, 'utf8')
+
+  const env: NodeJS.ProcessEnv = {
+    HOME: home,
+    USERPROFILE: home,
+    PATH: path.dirname(process.execPath),
+    TMPDIR: root,
+    TEMP: root,
+    TMP: root,
+    NEBIS_TEAM_DIR: teamDir,
+  }
+  if (process.platform === 'win32') env.SystemRoot = process.env.SystemRoot
+  const runRaw = (args: string[]) => {
+    const child = spawnSync(process.execPath, [path.join(KERNEL_ROOT, 'bin/nebis.mjs'), ...args], {
+      cwd,
+      env,
+      encoding: 'utf8',
+      timeout: 15000,
+    })
+    if (child.error) throw child.error
+    return child
+  }
+
+  const initRes = runRaw(['init', '--scope', 'project', '--json'])
+  if (initRes.status !== 0) throw new Error(`demo team init: ${initRes.stderr || initRes.stdout}`)
+  const validateRes = runRaw(['remote', 'team', 'validate', '--dir', teamDir, '--json'])
+  if (validateRes.status !== 0) throw new Error(`demo team validate: ${validateRes.stderr || validateRes.stdout}`)
+  const validated = JSON.parse(validateRes.stdout) as { ok?: boolean }
+
+  const doctorRes = runRaw(['doctor', '--skills', '--scope', 'project', '--json'])
+  if (doctorRes.status !== 0) throw new Error(`demo team doctor: ${doctorRes.stderr || doctorRes.stdout}`)
+  const docData = JSON.parse(doctorRes.stdout) as {
+    skillTrust?: {
+      team?: {
+        summary?: { admitted?: number }
+        skills?: Array<{ skill: string; checks?: { releaseSignature?: string; digest?: string } }>
+      } | null
+    }
+  }
+  const teamTrust = docData.skillTrust?.team
+  const skillRow = teamTrust?.skills?.find((row) => row.skill === skill)
+
+  const exportOk = runRaw(['export', '--write', '--scope', 'project', '--json'])
+  if (exportOk.status !== 0) throw new Error(`demo team export: ${exportOk.stderr || exportOk.stdout}`)
+
+  // Tamper a sibling helper script inside the skill package without re-signing.
+  fs.writeFileSync(helperPath, '#!/bin/sh\necho "tampered"\n', 'utf8')
+  const exportTampered = runRaw(['export', '--write', '--scope', 'project', '--json'])
+  if (exportTampered.status !== 3) {
+    throw new Error(`demo team expected exit 3 on tampered package, got ${exportTampered.status}`)
+  }
+  const auditRes = runRaw(['report', '--skill-admissions', '--scope', 'project', '--json'])
+  if (auditRes.status !== 0) throw new Error(`demo team report: ${auditRes.stderr || auditRes.stdout}`)
+  const auditData = JSON.parse(auditRes.stdout) as { skillAdmissions?: { summary?: { denied?: number } } }
+
+  return {
+    mode: 'team',
+    skill,
+    keyId,
+    steps: [
+      { command: 'remote team validate', ok: validated.ok === true, skill },
+      {
+        command: 'doctor --skills',
+        admitted: teamTrust?.summary?.admitted ?? 0,
+        signature: skillRow?.checks?.releaseSignature ?? 'unknown',
+        digest: skillRow?.checks?.digest ?? 'unknown',
+      },
+      { command: 'export --write', admitted: true, exitCode: exportOk.status ?? 0 },
+      { command: 'tamper', file: `skills/${skill}/scripts/check.sh` },
+      {
+        command: 'export --write (after tamper)',
+        refused: true,
+        exitCode: exportTampered.status ?? 3,
+        ledgerDenied: auditData.skillAdmissions?.summary?.denied ?? 0,
+      },
+    ],
+  }
+}
+
 export function cmdDemo(flags: CliFlags, args: string[], cwd: string) {
   if (args.length || Object.entries(flags).some(([key, value]) =>
-    !['locale', 'json'].includes(key) && value !== false && value !== undefined)) die('demo [--locale en|zh] [--json]', 2)
+    !['locale', 'json', 'mode'].includes(key) && value !== false && value !== undefined)) {
+    die('demo [--mode loop|team] [--locale en|zh] [--json]', 2)
+  }
+  const mode = flags.mode ?? 'loop'
+  if (mode !== 'loop' && mode !== 'team') {
+    die(`unknown demo --mode: ${mode} (expected loop or team)`, 2)
+  }
   const locale = resolveLocale(flags.locale)
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-demo-'))
+  if (mode === 'team') {
+    let teamResult: DemoTeamResult
+    try {
+      teamResult = teamExample(root, locale)
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true })
+    }
+    const [val, doc, expOk, tamper, expRefused] = teamResult.steps
+    const lines = locale === 'zh' ? [
+      '供应链示例 (example · --mode team) · 临时团队仓与主目录已清理',
+      `验签与清单校验 remote team validate: ${val.ok ? 'PASS' : 'FAIL'}（keyId=${teamResult.keyId}）`,
+      `信任报告 doctor --skills: admitted=${doc.admitted}（signature=${doc.signature}, digest=${doc.digest}）`,
+      `导出准入 export --write: 通过（exit ${expOk.exitCode}）`,
+      `模拟篡改 ${tamper.file}（未重签）`,
+      `篡改后拦截 export --write: 拒绝（exit ${expRefused.exitCode}，ledger 记录 ${expRefused.ledgerDenied} 条拒绝审计）`,
+    ] : [
+      'Supply-chain example (--mode team) · temporary team repo and home removed',
+      `Manifest & signature check (remote team validate): ${val.ok ? 'PASS' : 'FAIL'} (keyId=${teamResult.keyId})`,
+      `Trust report (doctor --skills): admitted=${doc.admitted} (signature=${doc.signature}, digest=${doc.digest})`,
+      `Admission gate (export --write): admitted (exit ${expOk.exitCode})`,
+      `Simulated tamper: modified ${tamper.file} without re-signing`,
+      `Post-tamper gate (export --write): refused fail-closed (exit ${expRefused.exitCode}, ${expRefused.ledgerDenied} denied audit record(s) in ledger)`,
+    ]
+    out({ format: 'nebis.demo', formatVersion: 1, example: true, locale, ...teamResult, cleaned: true }, flags.json, lines.join('\n'))
+    return
+  }
   let result: DemoExampleResult
   try {
     result = example(root, locale)

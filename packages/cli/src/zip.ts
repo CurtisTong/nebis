@@ -49,7 +49,7 @@ function assertEntryName(name: unknown): string {
   if (typeof name !== 'string' || name.length === 0 || name.length > 255) {
     throw new Error(`invalid zip entry name: ${JSON.stringify(name)}`)
   }
-  if (name.includes('\0') || name.includes('\\') || name.startsWith('/') || /^[A-Za-z]:/.test(name)) {
+  if (name.includes('\0') || name.includes('\r') || name.includes('\n') || name.includes('\\') || name.startsWith('/') || /^[A-Za-z]:/.test(name)) {
     throw new Error(`zip entry name must be a relative POSIX path: ${JSON.stringify(name)}`)
   }
   const segments = name.split('/')

@@ -9,7 +9,8 @@
   "main": "nebis.js",
   "exports": {
     ".": "./nebis.js",
-    "./plugin": "./nebis.js"
+    "./plugin": "./nebis.js",
+    "./package.json": "./package.json"
   },
   "files": [
     "nebis.js",

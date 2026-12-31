@@ -10,9 +10,28 @@
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
-> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 只是回放演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
+> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 提供两条临时目录演示（默认本地学习闭环；`--mode team` 签名团队技能供应链校验），它们都只是演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
 >
 > 本指南对应[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)中的**场景 1（个人首次闭环）**；团队 Git 知识库、多 Agent 跨宿主共享、回放/提升与保留/审计分别见该文档的场景 3–6。
+
+---
+
+## 0. 30 秒体验两条价值工作流（零副作用）
+
+两条演示都在隔离临时目录中运行并自动清理，不触达你的项目或 `~/.nebis`：
+
+```bash
+# Entry A — 签名团队技能供应链闸门（Ed25519 + packageDigest + 篡改拒绝退出码 3）
+npx @nebis/nebis demo --mode team --locale zh
+
+# Entry B — 本地学习闭环（record → recall → reflect → 0/3 → 3/3 回放 → 待审提案）
+npx @nebis/nebis demo --locale zh
+```
+
+**成功判定**：
+
+- `demo --mode team` 退出码 `0`，依次输出 `remote team validate: PASS`、`doctor --skills: admitted=1`、`export --write: 通过（exit 0）`、模拟篡改后 `export --write: 拒绝（exit 3）`，且临时团队仓与主目录已清理；它证明离线验签、整包摘要准入与篡改拦截，不证明真实宿主运行时合规。
+- `demo --locale zh` 退出码 `0`，输出 `0/3 → 3/3` 通过并生成一份待审提案，临时目录已清理。
 
 ---
 
@@ -275,6 +294,27 @@ test -L .claude/skills/nebis-memory
 
 ---
 
+### 6.4 团队技能目录验签与准入（Entry A，可选）
+
+如果你有小团队 Git 仓库（含 `nebis-team.json`、`nebis-team.sig` 与 `skills/<name>/`），可在同一隔离环境中验证第二条价值工作流：
+
+```bash
+export NEBIS_TEAM_DIR=/path/to/team-repo
+nebis remote team validate --dir "$NEBIS_TEAM_DIR" --json
+nebis doctor --skills --json
+nebis export --write --json
+nebis report --skill-admissions --json
+```
+
+**成功判定**：
+
+- `remote team validate --json` 返回 `ok: true`，逐项校验 Ed25519 签名、`packageDigest` 与撤销/策略；签名缺失或不可信时失败关闭。
+- `doctor --skills --json` 的 `skillTrust.team.summary.admitted` 与逐技能 `checks.releaseSignature`/`checks.digest` 给出信任报告；`runtimeConformance` 始终为 `unobserved`。
+- 任一文件被篡改而未重签、策略拒绝或版本已撤销时，`export --write` 以退出码 `3` 失败关闭（无 `--force` 绕过），并在 `ledger.jsonl` 写入 `skill:admission` 拒绝事件；`report --skill-admissions --json` 可核对拒绝计数。
+- 团队仓库格式、撤销语义与策略继承细节见[团队 Git 仓库契约](../team-git-repo.zh-CN.md)。
+
+---
+
 ## 7. Recall：验证可检索与可解释（约 2 分钟）
 
 ### 7.1 手动检索（`--json` 契约）
@@ -491,3 +531,4 @@ EOF
 - **2026-12-28（P1-03）**：在 Recall 成功判定中补充 `duplicate`/`paused` 提示与冲突/暂停/过期/非活跃过滤边界、`notWhen` 与目录型 `applicability.paths` 行为，以及离线合成基准不宣称真实宿主/L3 效果的说明；未新增命令或改变默认预算/自动合入策略。
 - **2026-12-28（P1-09）**：在入口链接[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)并注明本指南对应场景 1；既有命令与成功判定不变，真实新用户试用仍未执行。
 - **2026-12-28（P1-05/P1-08）**：Verify 行补充 L3 仅来自记录的基线/对照评估（当前无真实 L3 结果）并链接[Replay、验证等级与 Promotion 指南](./replay-and-promotion.zh-CN.md)；新增 §7.3 反馈回收（`health.feedback` 映射采用/拒绝/纠正/失败到稳定 `itemId` 与 `review`/`trace` 入口，只读、不自动改知识、不改变排序或自动合入）；真实新用户试用仍未执行。
+- **2026-12-31**：新增 §0 双工作流 30 秒演示与 §6.4 团队技能目录验签/准入可复制步骤，与英文版 `first-value.md` 的 `demo --mode team` 入口保持一致；两者仍明确为离线临时目录演示，不是真实宿主 E2E 或运行时合规证明。

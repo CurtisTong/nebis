@@ -30,15 +30,19 @@ It sits above coding agents without replacing them, makes **no model calls**, op
 
 ## Quick start
 
-Requires **Node.js 20+**. For a copy-pasteable 15-minute walkthrough with expected outputs and troubleshooting, see the [first-value guide](docs/guides/first-value.zh-CN.md).
+Requires **Node.js 20+**. For a copy-pasteable 15-minute walkthrough with expected outputs and troubleshooting, see the [first-value guide](docs/guides/first-value.md) ([中文](docs/guides/first-value.zh-CN.md)).
 
 **Try it in 30 seconds** (isolated temporary directory, leaves your project untouched):
 
 ```bash
+# Entry A — Signed team skill supply-chain gate (Ed25519 + packageDigest + tamper refusal exit 3)
+npx @nebis/nebis demo --mode team --locale en
+
+# Entry B — Local learning loop (record → recall → reflect → 0/3 → 3/3 replay → pending proposal)
 npx @nebis/nebis demo --locale en
 ```
 
-Expect a `0/3 → 3/3` replay result and one pending proposal; temporary files are cleaned up automatically.
+Both demos run completely offline and clean up temporary files automatically.
 
 **Use nebis in 5 steps:**
 
@@ -56,12 +60,12 @@ Expect a `0/3 → 3/3` replay result and one pending proposal; temporary files a
 ## Contents
 
 - **Start** — [Problem, audience and value](#problem-audience-and-value) · [Quick start](#quick-start) · [How it works](#how-it-works) · [Install](#install) · [Doctor states](#doctor-states)
-- **Daily use** — [Daily workflows](#daily-workflows) · [Adoption paths](#adoption-paths) · [Problem scenarios](docs/product/problem-scenarios.zh-CN.md) · [Commands](#commands)
+- **Daily use** — [Daily workflows](#daily-workflows) · [Adoption paths](#adoption-paths) · [Problem scenarios](docs/product/problem-scenarios.md) ([中文](docs/product/problem-scenarios.zh-CN.md)) · [Commands](#commands)
 - **Architecture & trust** — [Host support levels](#host-support-levels) · [Version compatibility](#version-compatibility) · [Knowledge levels](#knowledge-levels) · [What the kernel guarantees](#what-the-kernel-guarantees) · [What is untrusted](#what-is-untrusted)
 - **Safety & gating** — [What the gate proves, and what it does not](#what-the-gate-proves-and-what-it-does-not) · [Risk and the gate](#risk-and-the-gate)
 - **Operations** — [Promotion](#promotion) · [Retention](#retention) · [The audit trail](#the-audit-trail) · [Observability and funnel reports](#observability-and-funnel-reports) · [Concurrency and corrupt files](#concurrency-and-corrupt-files)
 - **Boundaries** — [Known limitations](#known-limitations) · [Verifying on a real host](#verifying-on-a-real-host) · [Open decisions](#open-decisions)
-- **Documentation** — [First-value guide](docs/guides/first-value.zh-CN.md) · [Problem scenarios](docs/product/problem-scenarios.zh-CN.md) · [Recovery manual](docs/guides/recovery.zh-CN.md) · [Backup & restore](docs/guides/backup-restore.zh-CN.md) · [Recall contract](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [Recall quality & offline gates](docs/testing/recall-quality.zh-CN.md) · [Host validation record](docs/testing/product-validation.zh-CN.md) · [Cross-agent reuse validation](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [Multi-team governance](docs/team-multi-team-governance.zh-CN.md) · [Version compatibility](docs/testing/version-compatibility.zh-CN.md) · [Known limitations](docs/product/known-limitations.zh-CN.md) · [Docs index](docs/README.md)
+- **Documentation** — [First-value guide](docs/guides/first-value.md) ([中文](docs/guides/first-value.zh-CN.md)) · [Problem scenarios](docs/product/problem-scenarios.md) ([中文](docs/product/problem-scenarios.zh-CN.md)) · [Recovery manual](docs/guides/recovery.zh-CN.md) · [Backup & restore](docs/guides/backup-restore.zh-CN.md) · [Recall contract](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [Recall quality & offline gates](docs/testing/recall-quality.zh-CN.md) · [Host validation record](docs/testing/product-validation.zh-CN.md) · [Cross-agent reuse validation](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [Multi-team governance](docs/team-multi-team-governance.zh-CN.md) · [Version compatibility](docs/testing/version-compatibility.zh-CN.md) · [Known limitations](docs/product/known-limitations.md) ([中文](docs/product/known-limitations.zh-CN.md)) · [Docs index](docs/README.md)
 - **Project** — [Packages](#packages) · [Releasing](#releasing) · [Development](#development) · [License](#license)
 
 ## Two value workflows and a shared foundation
@@ -74,9 +78,19 @@ Expect a `0/3 → 3/3` replay result and one pending proposal; temporary files a
 
 ## How it works
 
-It gates changes through two entry paths that share one admission policy, one diagnostic model, and one audit trail: a signed managed skill catalogue (release integrity and policy admission) and local capture-to-proposal changes (evidence and replay verification).
+It gates changes through two entry paths that share one admission policy, one diagnostic model, and one audit trail: a signed managed skill catalogue (Entry A: release integrity and policy admission) and local capture-to-proposal changes (Entry B: evidence and replay verification).
 
 ```text
+Entry A — Managed team skill supply-chain gate (offline)
+Team Git repo (nebis-team.json + nebis-team.sig + skills/<name>/)
+    ↓
+nebis remote team validate / doctor --skills   Verify Ed25519 signature, whole-package digest, revocations & policy
+    ↓
+nebis export --write / export --pack --write   Fail-closed admission gate (exit 3 on tamper/deny, no --force)
+    ↓
+ledger.jsonl + nebis report --skill-admissions Hash-chained audit trail & offline admission report
+
+Entry B — Local learning & adoption loop
 Host hook or plugin → local queue → reflection batch (batch.json)
     ↓
 nebis reflect --compact --json      Inspect failures (S1) and corrections (S2)

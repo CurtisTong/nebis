@@ -4,7 +4,7 @@ import { React, h } from '../host.js'
 import { fill, formatters, word } from '../store.js'
 import type { Assistant, CheckState, CorrectionDecision, CorrectionRule, CorrectionTask, ExportChange, GovernanceDecision, GovernanceItem, HistoryEntry, PanelState, Receipt, ShortcutControls, ShortcutState, ShortcutValue, TodayValue, Translator } from '../store.js'
 import { Drawer } from './chains.js'
-import { shortcutButton } from './proposals.js'
+import { shortcutButton } from './shared.js'
 
     export interface TurnReceiptProps {
       receipt?: Receipt | null

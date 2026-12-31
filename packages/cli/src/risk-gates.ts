@@ -404,7 +404,8 @@ export function passesGate(
     const evaluatorReason = evaluator.reason ?? 'replay-evaluator-contract-missing'
     // If the baseline also never produced a measurable score, name both
     // facts: the receipt is missing/invalid *and* the baseline is unscored.
-    if (isBaselineUnscored(replayRun)) {
+    // Skip when the kernel refused to run an unbound evaluator command at all.
+    if (evaluatorReason !== 'replay-evaluator-unbound' && isBaselineUnscored(replayRun)) {
       const baselineReason = `replay-baseline-unmeasured(${
         replayRun.score === 'exit' ? `0/${Number(replayRun.runs ?? 0)} passes` : 'no non-zero score'
       })`

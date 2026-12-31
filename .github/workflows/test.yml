@@ -8,6 +8,9 @@ on:
       DISCLOSURE_DENY:
         required: false
 
+permissions:
+  contents: read
+
 jobs:
   test:
     runs-on: ubuntu-latest

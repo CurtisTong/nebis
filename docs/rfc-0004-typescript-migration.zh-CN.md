@@ -40,8 +40,8 @@
 
 | 包目录 | 包名 | 源码文件数（不含 test） | 测试文件数 | 说明 |
 | --- | --- | --- | --- | --- |
-| `packages/cli` | `@nebis/cli` | **154** | 131（含 support） | 154 = `src/` 150 + `bin/` 2 + `ui/` 1 + `examples/` 1；`test/` 有 130 个顶层 `.mjs` + `support/remote-provider-stub.mjs`；根 `npm test` 实际执行其中 127 个（`json-contract`、`smoke-harness` 为 helper，`zcode-desktop` 为可选手动测试） |
-| `packages/dsh` | `@nebis/dsh` | **25** | 在 `cli/test/` 中覆盖 | 25 = 9 个 Node 根文件 + 13 个 `client-parts/*.js` + 2 个 `tools/*.mjs` + 1 个生成 `client.js` |
+| `packages/cli` | `@nebis/cli` | **160** | 181（含 support） | 160 = `src/` 156 + `bin/` 2 + `ui/` 1 + `examples/` 1；`test/` 有 179 个顶层 `.mjs` + `support/` 2 个 helper；根 `npm test` 实际执行其中 174 个（`json-contract`、`revocation-helpers`、`smoke-harness`、`spec24-helpers` 为 helper，`zcode-desktop` 为可选手动测试） |
+| `packages/dsh` | `@nebis/dsh` | **28** | 在 `cli/test/` 中覆盖 | 28 = 9 个 Node 根文件 + 17 个 `src/client/**/*.ts`（含 `views/`、`i18n/`）+ 2 个 `tools/*.mjs` + 1 个生成 `client.js` |
 | `packages/registry` | `@nebis/registry` | **8** | 3 | 8 = `src/` 7 + `bin/` 1；初稿的 11 实际是 8 + 3 个测试 |
 | `packages/provider-gbrain` | `@nebis/provider-gbrain` | **5** | 2 + support 1 | 5 = `src/` 4 + `bin/` 1；初稿的 8 实际包含 2 个测试 + 1 个 support |
 | `packages/nebis` | `@nebis/nebis` | **1** | 0 | `bin/nebis.mjs` 转发壳，不迁 TS |
@@ -52,7 +52,7 @@
 
 - 按 `scripts/quality-report.mjs` 口径（不含生成 `packages/dsh/client.js`、不含 `examples/`）：**192 个源码文件 / 62,063 行**。
 - 若把生成 `packages/dsh/client.js`（6,519 行）与 `examples/remote-provider-dir.mjs`（177 行）计入：**194 个文件 / 68,759 行**。初稿的“约 68.8k 行”属于此口径，不应与 quality-report 的 62.1k 混用。
-- 测试：`packages/*/test/` 共 **137 个文件 / 约 58.2k 行**（含 2 个 support 文件）；另有 `.github/scripts/release.test.mjs` 419 行。根 `npm test` 实际执行 **133 个测试文件**（127 个 cli + 2 个 provider-gbrain + 3 个 registry + 1 个 release），另有 `build-client.mjs --check`、`verify-install.mjs` 两个非测试入口。初稿“131 个测试文件”既不是测试目录文件数，也不是实际执行数。
+- 测试：`packages/*/test/` 共 **187 个文件**（cli 181 含 2 support + provider-gbrain 3 含 1 support + registry 3）；另有 `.github/scripts/release.test.mjs` 与 `scripts/check-actions-pinned.test.mjs`。根 `npm test` 由 `scripts/run-tests.mjs` 自动发现并执行 **181 个测试文件**（174 个 cli + 2 个 provider-gbrain + 3 个 registry + 2 个 release/CI），另有 `build-client.mjs --check`、`verify-install.mjs`、`scripts/check-actions-pinned.mjs` 三个非测试入口。（上文 §1.2 的 127/133 为 `456bb13` 基线数字；后续审计修复与安全硬化新增测试后已按当前工作区更新。）
 
 ### 1.3 必须守住的既有硬约束
 
@@ -409,7 +409,7 @@
   - 对外编程接口（`api.ts` 导出签名）
   - 若新增 `src/types/` 子目录，rfc-guards 递归扫描与 `KERNEL_ROOT` 假设同步验证。
 - **退出标准**：
-  - `npm run build && npm test` 全绿（根 `npm test` 执行的 127 个 cli 测试文件全部运行在 `dist/` 产物上）；
+  - `npm run build && npm test` 全绿（根 `npm test` 执行的 cli 测试文件全部运行在 `dist/` 产物上）；
   - `npm run eval:gate` 全绿（benchmarks 已切 dist）；
   - `npm run verify:install`、`packaged` job 全绿；
   - `docs-sync`、`rfc-guards`、`smoke-*`、`security-limits`、`pending-tx-contract` 不再有任何 `.mjs` 源路径假设或空转扫描。

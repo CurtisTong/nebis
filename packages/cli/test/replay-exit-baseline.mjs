@@ -110,11 +110,17 @@ test('REPLAY-014: no receipt, spawn error and timeout keep the baseline unscored
   assert.equal(noReceiptGate.pass, false)
   assert.match(noReceiptGate.reason, /replay-baseline-unmeasured\(0\/3 passes\)/)
 
+  const unboundContract = {
+    assertions: [{ id: 'candidate-behavior', description: 'x', required: true }],
+    minAssertions: 1,
+    receipt: { format: RECEIPT, required: true },
+  }
   // Spawn error: the baseline cwd does not exist.
   const spawnError = runReplay(
     card(cwd, {
       id: 'rt-spawn-error',
       baseline: { cmd: 'node check.cjs before.md', cwd: 'missing-dir' },
+      contract: unboundContract,
     }),
     { cwd, config: {} },
   )
@@ -131,6 +137,7 @@ test('REPLAY-014: no receipt, spawn error and timeout keep the baseline unscored
       id: 'rt-timeout',
       timeout_ms: 1000,
       baseline: { cmd: 'node -e "setTimeout(() => {}, 3000)"' },
+      contract: unboundContract,
     }),
     { cwd, config: {} },
   )

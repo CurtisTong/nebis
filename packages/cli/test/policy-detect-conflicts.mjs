@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 
-import { detectPolicyConflicts, mergeStrictTeamPolicy } from '../dist/team-policy.js'
+import { detectPolicyConflicts, mergeStrictTeamPolicy, teamPolicyHash } from '../dist/team-policy.js'
 
 const key = (name) => `-----BEGIN PUBLIC KEY-----\n${name}\n-----END PUBLIC KEY-----`
 const A = key('A')
@@ -44,6 +44,38 @@ test('POLICY-007: trustedPublicKeys and verificationRules survive the merge and 
   const strict = mergeStrictTeamPolicy(parent, child)
   assert.deepEqual(report.merged.skills.trustedPublicKeys, strict.skills.trustedPublicKeys)
   assert.deepEqual(report.merged.skills.verificationRules, strict.skills.verificationRules)
+})
+
+test('POLICY-007: both layers explicitly requiring replay keep only parent before-after exceptions in both paths', () => {
+  const parent = {
+    skills: {
+      verification: 'replay',
+      verificationRules: [{ match: { namePrefix: 'parent-' }, require: 'before-after' }],
+    },
+  }
+  const child = {
+    skills: {
+      verification: 'replay',
+      verificationRules: [
+        { match: { namePrefix: 'child-' }, require: 'before-after' },
+        { match: { namePrefix: 'strict-' }, require: 'replay' },
+      ],
+    },
+  }
+  const report = detectPolicyConflicts([
+    { source: 'org', policy: parent },
+    { source: 'team', policy: child },
+  ])
+  const strict = mergeStrictTeamPolicy(parent, child)
+  assert.deepEqual(report.merged.skills.verificationRules, strict.skills.verificationRules)
+  assert.deepEqual(strict.skills.verificationRules, [
+    { match: { namePrefix: 'strict-' }, require: 'replay' },
+    { match: { namePrefix: 'parent-' }, require: 'before-after' },
+  ])
+})
+
+test('POLICY-007: trustedPublicKeys empty array keeps the legacy canonical hash', () => {
+  assert.equal(teamPolicyHash({ skills: { trustedPublicKeys: [] } }), teamPolicyHash({}))
 })
 
 test('POLICY-007: disjoint pinned keys fail closed as a conflict', () => {

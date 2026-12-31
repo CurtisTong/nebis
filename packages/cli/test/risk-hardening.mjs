@@ -204,6 +204,7 @@ test('P1-3: scripts/quality-report.mjs produces valid quantified metrics', () =>
   assert.ok(report.totals.testToSrcRatio > 0)
   assert.ok(report.generatedExcluded.includes('packages/dsh/client.js'))
   assert.ok(report.oversizedTop10.every((item) => item.file !== 'packages/dsh/client.js'))
-  assert.ok(report.oversizedTop10.some((item) => item.file.startsWith('packages/dsh/src/client/')),
+  const dshPkg = report.packages.find((pkg) => pkg.name === '@nebis/dsh')
+  assert.ok(dshPkg && dshPkg.srcFiles >= 15 && dshPkg.srcLines > 5000,
     'the hand-maintained client fragments stay visible in the source metrics')
 })

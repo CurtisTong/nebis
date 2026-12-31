@@ -35,10 +35,14 @@ nebis 是一个本地、可审计的 **Agent Skills / Rules 安全供应链与�
 **30 秒无侵入体验**（在隔离临时目录运行，不改动当前项目）：
 
 ```bash
+# 入口 A — 团队技能供应链验签与防篡改准入（Ed25519 + 整包 packageDigest + 篡改退出码 3 拦截）
+npx @nebis/nebis demo --mode team --locale zh
+
+# 入口 B — 本地学习与回放闭环（采集 → 召回 → 复盘 → 0/3 → 3/3 回放 → 待审提案）
 npx @nebis/nebis demo --locale zh
 ```
 
-正常会看到 `0/3 → 3/3` 的回放结果与 1 份待审提案；演示结束后自动清理临时目录。
+两个演示均完全离线运行，结束后自动清理临时目录。
 
 **5 步接入项目：**
 
@@ -76,9 +80,19 @@ npx @nebis/nebis demo --locale zh
 
 ## 工作原理
 
-nebis 通过两条入口把住变更，并共享同一套准入策略、同一种诊断模型与同一条审计轨迹：管理员签名的托管技能目录（发布完整性与策略准入），以及本地从采集到提案的变更（证据与回放核验）。
+nebis 通过两条入口把住变更，并共享同一套准入策略、同一种诊断模型与同一条审计轨迹：管理员签名的托管技能目录（入口 A：发布完整性与策略准入），以及本地从采集到提案的变更（入口 B：证据与回放核验）。
 
 ```text
+入口 A — 托管团队技能供应链闸门（完全离线）
+团队 Git 仓库（nebis-team.json + nebis-team.sig + skills/<name>/）
+    ↓
+nebis remote team validate / doctor --skills   核验 Ed25519 签名、整包摘要、版本化撤销与团队策略
+    ↓
+nebis export --write / export --pack --write   强准入门禁（篡改/拒绝退出码 3，不可 --force 绕过）
+    ↓
+ledger.jsonl + nebis report --skill-admissions 哈希链审计账本与离线准入报告
+
+入口 B — 本地学习与提案采纳闭环
 宿主钩子或插件 → 本地队列 → 复盘批次（batch.json）
     ↓
 nebis reflect --compact --json      查看本批次的失败（S1）与纠正（S2）

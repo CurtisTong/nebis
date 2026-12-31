@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **编号** | SPEC-08（对应方案 Spec C） |
-| **状态** | 待实施 |
+| **状态** | 已完成 |
 | **优先级** | P0 |
 | **所属计划** | [SPEC-PLAN-2026-12-24](./spec-plan-2026-12-24.zh-CN.md) |
 | **依赖** | [SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)、[SPEC-07](./spec-07-team-publish-and-skill-gates.zh-CN.md) |

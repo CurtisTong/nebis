@@ -4,9 +4,9 @@ description: Use nebis to recall saved experience, open the offline AI asset lib
 license: MIT
 ---
 
-# nebis · reflect, gate, adopt, reuse
+# nebis · supply-chain gate, reflect, adopt, reuse
 
-面向 0.6.2+ 本地 CLI 内核（`nebis --help` 查看核心入口，`nebis --help --all` 查看全部命令与选项）。使用本仓库源码时，先在仓库根目录执行 `npm ci && npm run build`，再以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
+面向 0.6.9+ 本地 CLI 内核（`nebis --help` 查看核心入口，`nebis --help --all` 查看全部命令与选项）。使用本仓库源码时，先在仓库根目录执行 `npm ci && npm run build`，再以 `node /path/to/nebis/packages/cli/bin/nebis.mjs` 代替 `nebis`，工作目录保持在目标项目。
 
 ## 先判断用户要做什么
 
@@ -19,7 +19,10 @@ license: MIT
 | 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次；`lifecycle.stages` 按 Capture→Reflect→Propose→Verify→Review→Recall 给出阶段计数/状态，`nextActions` 给出下一步命令。 |
 | 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`（返回 `nextCommand`），提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（可零提案关闭；`AUTO_MERGE_MEMORY_ADD` 默认关闭，提案保留在待审队列；显式设为 `true` 时，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
-| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`（含 `knowledgeState` 七态投影与正交验证等级 L1/L2/L3）、`nebis explain <id> --json`。`nebis today --json` 在批次待处理或存在可学习记录时给出 `reflect` 动作。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`；回滚用 `proposal rollback <id>`。 |
+| 30 秒离线体验 | `nebis demo` 体验本地学习与回放闭环；`nebis demo --mode team` 体验签名团队技能包验签、整包摘要准入与篡改拦截（退出码 `3` + 账本审计），全程在临时目录运行并自动清理。 |
+| 团队技能供应链验签与准入 | 配置 `NEBIS_TEAM_DIR` 后运行 `nebis remote team validate --dir <repo> --json`（只读 CI/仓库校验）、`nebis doctor --skills --json`（逐技能信任报告）、`nebis export --write`（强准入门禁，失败退出码 `3` 且无 `--force` 绕过）与 `nebis report --skill-admissions --json`（离线准入审计报表）。 |
+| 审阅提案 / 解释卡点 | `nebis proposal list --json`、`nebis proposal show <id> --json`（含 `knowledgeState` 七态投影与正交验证等级 L1/L2/L3）、`nebis proposal verify <id> --json`（重算提案摘要核对账本）、`nebis explain <id> --json`。`nebis today --json` 在批次待处理或存在可学习记录时给出 `reflect` 动作。用户明确确认后才执行 `proposal accept <id>`（若已导出过会自动刷新 `nebis-memory`，加 `--no-export` 跳过）或 `proposal reject <id> --reason <text>`；回滚用 `proposal rollback <id>`。 |
+| 备份、恢复与账本锚点 | `nebis ops backup [--write]` / `nebis ops restore <dir> [--exact] [--write]` 备份与恢复存储；`nebis ops ledger checkpoint create\|sign\|verify` 在存储之外签发与验证外部 Ed25519 账本锚点。 |
 | 导出让宿主生效 | 先 `nebis export` 预览，确认后 `nebis export --write`（切勿直接编辑自动生成的 `nebis-memory`）。同一本地 store 可迁移/导出到多个宿主项目并保持一致（Claude Code / Codex CLI 自动召回；opencode 2.x 仅记录轮次、需手动 `nebis recall`）；真实宿主证据见仓库 `docs/testing/cross-agent-reuse-validation.zh-CN.md`。 |
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。账本外部 Ed25519 锚点用 `nebis ops ledger checkpoint create\|sign\|verify`（`--out` 须在所有 store 之外）。 |
 | 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |

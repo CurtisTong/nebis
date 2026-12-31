@@ -16,6 +16,7 @@ import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
+import { discoverTestPlan } from '../../../scripts/run-tests.mjs'
 
 const ROOT = path.resolve(fileURLToPath(new URL('../../..', import.meta.url)))
 const BIN = path.join(ROOT, 'packages/cli/bin/nebis.mjs')
@@ -522,7 +523,10 @@ test('P1-02: plan, guides, README and docs index record the lifecycle closure an
     assert.ok(text.includes('knowledgeState'), `${file} documents knowledgeState`)
     assert.ok(text.includes('lifecycle'), `${file} documents lifecycle stage visibility`)
   }
-  assert.ok(readJson('package.json').scripts.test.includes('packages/cli/test/knowledge-lifecycle.mjs'))
+  assert.ok(
+    readJson('package.json').scripts.test.includes('scripts/run-tests.mjs') &&
+      discoverTestPlan().files.includes('packages/cli/test/knowledge-lifecycle.mjs'),
+  )
 })
 
 test('audit --rollback forwards --reason to proposal rollbacks and standalone memory retirements', (t) => {

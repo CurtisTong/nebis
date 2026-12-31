@@ -213,6 +213,7 @@ try {
   fs.rmSync(path.join(cwd, '.parse-index'), { force: true })
   const unparsed = run({
     input: undefined,
+    contract: undefined,
     score: { type: 'number' },
     baseline: { cmd: "n=0; if [ -f .parse-index ]; then read n < .parse-index; fi; echo $((n+1)) > .parse-index; if [ $((n % 3)) -eq 1 ]; then echo oops; else echo 10; fi" },
     candidate: { cmd: 'echo 20' },

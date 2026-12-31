@@ -4,7 +4,66 @@
  */
 import { sha256 } from './util.js'
 import { DEFAULTS, skillVerificationRulesError } from './risk-config.js'
+import { publicKeyFingerprint } from './team-signature.js'
 import { SKILL_NAME } from './validate.js'
+
+function keyIdentity(pem: string): string {
+  return publicKeyFingerprint(pem) ?? pem.trim()
+}
+
+function mergeTrustedPublicKeys(lists: readonly (string[] | undefined)[]): string[] | undefined {
+  const present = lists.filter((list): list is string[] => Array.isArray(list))
+  if (present.length === 0) return undefined
+  if (present.some((list) => list.length === 0)) return []
+  const [first, ...rest] = present
+  const intersection = first.filter((key) => {
+    const id = keyIdentity(key)
+    return rest.every((other) => other.some((candidate) => keyIdentity(candidate) === id))
+  })
+  const deduped = new Map<string, string>()
+  for (const key of intersection) {
+    const trimmed = key.trim()
+    const id = keyIdentity(trimmed)
+    if (!deduped.has(id)) deduped.set(id, trimmed)
+  }
+  return [...deduped.values()].sort()
+}
+
+/**
+ * Keep verification rules monotonic when merging a parent policy into a child
+ * policy. Replay rules always run before `before-after` rules so a broader
+ * parent exception cannot shadow a stricter child rule. A parent that
+ * explicitly declared replay may keep its own `before-after` exceptions; a
+ * child may keep its own `before-after` exceptions only when the parent did
+ * NOT mandate replay. Shared by `detectPolicyConflicts` and
+ * `mergeStrictTeamPolicy` so both paths produce identical rules.
+ */
+function mergeVerificationRuleSelection(
+  parentVerification: string | undefined,
+  parentRules: TeamVerificationRule[],
+  childVerification: string | undefined,
+  childRules: TeamVerificationRule[],
+): { verification: string | undefined; verificationRules: TeamVerificationRule[] } {
+  const verification =
+    parentVerification === 'replay' || childVerification === 'replay'
+      ? 'replay'
+      : (parentVerification ?? childVerification)
+  const strictVerification = verification === 'replay'
+  const parentMandatesReplay = parentVerification === 'replay'
+  const keptRules = [
+    ...parentRules.filter((rule) => !strictVerification || parentMandatesReplay || rule.require === 'replay'),
+    ...childRules.filter(
+      (rule) =>
+        rule.require === 'replay' ||
+        (!parentMandatesReplay && (!strictVerification || childVerification === 'replay')),
+    ),
+  ]
+  const verificationRules = [
+    ...keptRules.filter((rule) => rule.require === 'replay'),
+    ...keptRules.filter((rule) => rule.require !== 'replay'),
+  ].slice(0, 32)
+  return { verification, verificationRules }
+}
 
 const WAIVABLE_STATIC_CODES = new Set(['bypass-phrase', 'second-control-layer'])
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
@@ -296,25 +355,24 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
   // and a layer that did not itself require replay cannot add a relaxing
   // `before-after` rule while any layer requires replay.
   const keyedLayers = normalized.filter(
-    (l) => Array.isArray(l.policy.skills?.trustedPublicKeys) && l.policy.skills.trustedPublicKeys.length > 0,
+    (l) => Array.isArray(l.policy.skills?.trustedPublicKeys),
   )
-  const trustedPublicKeys = keyedLayers.length > 0
-    ? keyedLayers
-        .map((l) => l.policy.skills?.trustedPublicKeys ?? [])
-        .reduce((acc, list) => acc.filter((key) => list.includes(key)))
-        .sort()
-    : undefined
-  const anyReplay = normalized.some((l) => l.policy.skills?.verification === 'replay')
-  const collectedRules = normalized.flatMap((l) => {
-    const rules = Array.isArray(l.policy.skills?.verificationRules) ? l.policy.skills.verificationRules : []
-    const explicit = l.policy.skills?.verification
-    return rules.filter((rule) => !anyReplay || explicit === 'replay' || (rule as { require?: unknown }).require === 'replay')
-  })
-  const orderedRules = [
-    ...collectedRules.filter((rule) => rule.require === 'replay'),
-    ...collectedRules.filter((rule) => rule.require !== 'replay'),
-  ].slice(0, 32)
-  const verificationRules = orderedRules.length > 0 ? orderedRules : undefined
+  const trustedPublicKeys = mergeTrustedPublicKeys(
+    keyedLayers.map((l) => l.policy.skills?.trustedPublicKeys),
+  )
+  let foldedVerification: string | undefined
+  let foldedRules: TeamVerificationRule[] = []
+  for (const layer of normalized) {
+    const next = mergeVerificationRuleSelection(
+      foldedVerification,
+      foldedRules,
+      layer.policy.skills?.verification,
+      Array.isArray(layer.policy.skills?.verificationRules) ? layer.policy.skills.verificationRules : [],
+    )
+    foldedVerification = next.verification
+    foldedRules = next.verificationRules
+  }
+  const verificationRules = foldedRules.length > 0 ? foldedRules : undefined
   if (keyedLayers.length > 0 && trustedPublicKeys && trustedPublicKeys.length === 0) {
     conflicts.push({
       kind: 'policy-field-conflict',
@@ -498,6 +556,9 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
   const requirePackageDigest = skills.requirePackageDigest === true
   const requireMandatoryDigest = skills.requireMandatoryDigest === true
   const requireSignature = skills.requireSignature === true
+  // Keep an explicit empty list (`[]`) distinct from `undefined` here so
+  // multi-parent strict inheritance cannot resurrect keys after a disjoint
+  // intersection. `teamPolicyHash` normalises `[]` back to the legacy digest.
   const trustedPublicKeys = Array.isArray(skills.trustedPublicKeys)
     ? [...new Set(skills.trustedPublicKeys.filter((k: unknown): k is string => typeof k === 'string' && k.includes('BEGIN PUBLIC KEY')).map((k) => k.trim()))].sort()
     : undefined
@@ -540,7 +601,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
     requirePackageDigest ||
     requireMandatoryDigest ||
     requireSignature ||
-    (trustedPublicKeys && trustedPublicKeys.length > 0) ||
+    trustedPublicKeys !== undefined ||
     verification !== undefined ||
     verificationRules !== undefined ||
     staticFindings !== undefined ||
@@ -554,7 +615,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
       ...(requirePackageDigest ? { requirePackageDigest: true } : {}),
       requireMandatoryDigest,
       ...(requireSignature ? { requireSignature: true } : {}),
-      ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
+      ...(trustedPublicKeys !== undefined ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules !== undefined ? { verificationRules } : {}),
       ...(staticFindings !== undefined ? { staticFindings } : {}),
@@ -569,7 +630,27 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
 
 /** The 64-hex SHA-256 of the canonical policy block. */
 export function teamPolicyHash(policy: unknown): string {
-  return sha256(JSON.stringify(canonicalTeamPolicy(policy)))
+  const canonical = canonicalTeamPolicy(policy)
+  if (canonical.skills) {
+    const skills = { ...canonical.skills }
+    // Legacy manifests that wrote `trustedPublicKeys: []` hashed the same as
+    // omitting the field; preserve that digest while keeping `[]` in memory
+    // for fail-closed inheritance.
+    if (Array.isArray(skills.trustedPublicKeys) && skills.trustedPublicKeys.length === 0) {
+      delete skills.trustedPublicKeys
+    }
+    const remaining = Object.keys(skills)
+    if (
+      remaining.every((key) => key === 'requireDigest' || key === 'requireMandatoryDigest') &&
+      skills.requireDigest === false &&
+      skills.requireMandatoryDigest === false
+    ) {
+      delete canonical.skills
+    } else {
+      canonical.skills = skills
+    }
+  }
+  return sha256(JSON.stringify(canonical))
 }
 
 /**
@@ -928,8 +1009,8 @@ export function applyTeamPolicy(
       // rule can tighten a skill even when a broader team before-after rule
       // would otherwise match first.
       return [
-        ...all.filter((rule: any) => rule?.require === 'replay'),
-        ...all.filter((rule: any) => rule?.require !== 'replay'),
+        ...all.filter((rule) => (rule as { require?: unknown } | null | undefined)?.require === 'replay'),
+        ...all.filter((rule) => (rule as { require?: unknown } | null | undefined)?.require !== 'replay'),
       ]
     })()
     const baseConfig = { ...config }
@@ -995,39 +1076,25 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
   const reqPackageDigest = Boolean(p.skills?.requirePackageDigest || c.skills?.requirePackageDigest)
   const reqMandatoryDigest = Boolean(p.skills?.requireMandatoryDigest || c.skills?.requireMandatoryDigest)
   const reqSignature = Boolean(p.skills?.requireSignature || c.skills?.requireSignature)
-  const parentKeys = Array.isArray(p.skills?.trustedPublicKeys) ? p.skills.trustedPublicKeys : []
-  const childKeys = Array.isArray(c.skills?.trustedPublicKeys) ? c.skills.trustedPublicKeys : []
   // A child team may not broaden the parent's trust anchors: when both sides
-  // pin keys, only keys trusted by both survive. A side without keys inherits
-  // the other side's list (the parent's list still applies when the child adds
-  // none).
-  const trustedPublicKeys = (parentKeys.length > 0 && childKeys.length > 0
-    ? parentKeys.filter((key) => childKeys.includes(key))
-    : parentKeys.length > 0
-      ? parentKeys
-      : childKeys
-  ).sort()
-  const verification =
-    p.skills?.verification === 'replay' || c.skills?.verification === 'replay'
-      ? 'replay'
-      : (p.skills?.verification ?? c.skills?.verification)
-  // Strictness: when the merged policy requires replay, a child cannot add a
-  // `before-after` rule to relax it, and replay rules always run before
-  // `before-after` rules so a broader parent exception cannot shadow a
-  // stricter child rule. A parent that explicitly declared replay may keep its
-  // own `before-after` exceptions; the same applies to a child that explicitly
-  // declared replay.
+  // pin keys, only keys trusted by both survive (matched by SPKI fingerprint).
+  // An empty intersection (`[]`) is preserved as a fail-closed empty set rather
+  // than dropped to `undefined`, so a second parent in multi-parent `extends`
+  // cannot resurrect keys that an earlier parent excluded.
+  const trustedPublicKeys = mergeTrustedPublicKeys([
+    p.skills?.trustedPublicKeys,
+    c.skills?.trustedPublicKeys,
+  ])
   const parentRules = Array.isArray(p.skills?.verificationRules) ? p.skills.verificationRules : []
   const childRules = Array.isArray(c.skills?.verificationRules) ? c.skills.verificationRules : []
-  const strictVerification = verification === 'replay'
-  const keptRules = [
-    ...parentRules.filter((rule) => !strictVerification || p.skills?.verification === 'replay' || rule.require === 'replay'),
-    ...childRules.filter((rule) => !strictVerification || c.skills?.verification === 'replay' || rule.require === 'replay'),
-  ]
-  const verificationRules = [
-    ...keptRules.filter((rule) => rule.require === 'replay'),
-    ...keptRules.filter((rule) => rule.require !== 'replay'),
-  ].slice(0, 32)
+  const selected = mergeVerificationRuleSelection(
+    p.skills?.verification,
+    parentRules,
+    c.skills?.verification,
+    childRules,
+  )
+  const verification = selected.verification
+  const verificationRules = selected.verificationRules
   const staticFindings =
     p.skills?.staticFindings === 'block' || c.skills?.staticFindings === 'block' ? 'block' : undefined
   const allowedSkills = mergeSkillAllowlists([p.skills?.allowedSkills, c.skills?.allowedSkills])
@@ -1042,7 +1109,7 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
     reqPackageDigest ||
     reqMandatoryDigest ||
     reqSignature ||
-    trustedPublicKeys.length > 0 ||
+    trustedPublicKeys !== undefined ||
     verification !== undefined ||
     verificationRules.length > 0 ||
     staticFindings !== undefined ||
@@ -1056,7 +1123,7 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
       ...(reqPackageDigest ? { requirePackageDigest: true } : {}),
       requireMandatoryDigest: reqMandatoryDigest,
       ...(reqSignature ? { requireSignature: true } : {}),
-      ...(trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
+      ...(trustedPublicKeys !== undefined ? { trustedPublicKeys } : {}),
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules.length > 0 ? { verificationRules } : {}),
       ...(staticFindings !== undefined ? { staticFindings } : {}),

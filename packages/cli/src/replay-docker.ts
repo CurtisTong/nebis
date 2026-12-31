@@ -16,6 +16,7 @@ export interface DockerExecutor {
   args: string[]
   snapshot: SnapshotSpec
   mountSource?: string
+  receiptMount?: { hostDir: string; containerDir: string } | null
 }
 
 export interface LocalExecutor {
@@ -159,6 +160,7 @@ export interface DockerArgsOptions {
   stdin?: boolean
   mount?: string
   mountSource?: string
+  receiptMount?: { hostDir: string; containerDir: string } | null
   containerName?: string | null
 }
 
@@ -173,6 +175,7 @@ export function dockerArgs({
   stdin = false,
   mount = 'rw',
   mountSource = cwd,
+  receiptMount = null,
   containerName = null,
 }: DockerArgsOptions): string[] {
   const args: string[] = ['run', '--rm']
@@ -189,6 +192,9 @@ export function dockerArgs({
   const source = mount === 'snapshot' ? mountSource : cwd
   const volume = mount === 'ro' ? `${source}:${cwd}:ro` : `${source}:${cwd}`
   args.push('--network', network, '-v', volume, '-w', cwd)
+  if (receiptMount && receiptMount.hostDir && receiptMount.containerDir) {
+    args.push('-v', `${receiptMount.hostDir}:${receiptMount.containerDir}:rw`)
+  }
   // Fixed security baseline. A card may override resource caps with allowlisted
   // extraArgs, but capability dropping and `no-new-privileges` are kernel-owned
   // and cannot be removed or relaxed. Even if a caller bypasses validation, any

@@ -653,6 +653,50 @@ function resolveDirectEvaluatorExec(
   return null
 }
 
+/**
+ * Whether `cmd` lexically references the declared `evaluatorPath`. Used for
+ * cards that do not expect a receipt (e.g. `receipt.required: false` or the
+ * baseline side of `candidate-only`): if the command still tries to invoke
+ * the evaluator it must be bound by the kernel and never fall back to a shell.
+ */
+function commandReferencesEvaluator(cmd: string, evaluatorPath: string, sampleCwd: string): boolean {
+  const normalize = (value: string): string => value.replaceAll('\\', '/').replace(/^\.\//, '')
+  const tokens = splitCommandStrict(cmd)
+  // A shell expression cannot be directly bound; if it still mentions the
+  // evaluator path, fail closed instead of handing it to `/bin/sh -c`.
+  if (!tokens) return normalize(cmd).includes(normalize(evaluatorPath))
+  const expected = path.resolve(sampleCwd, evaluatorPath)
+  let expectedReal: string | null = null
+  try {
+    expectedReal = fs.realpathSync(expected)
+  } catch {
+    /* the caller reports the missing/unreadable evaluator separately */
+  }
+  return tokens.some((token) => {
+    if (!token || token.startsWith('-')) return false
+    const candidate = path.isAbsolute(token) ? token : path.resolve(sampleCwd, token)
+    if (candidate === expected || normalize(token) === normalize(evaluatorPath)) return true
+    if (!expectedReal) return false
+    try {
+      return fs.realpathSync(candidate) === expectedReal
+    } catch {
+      return false
+    }
+  })
+}
+
+const MAX_RECEIPT_BYTES = 1024 * 1024
+
+function readReceiptFileSafe(filePath: string): string | null {
+  try {
+    const stat = fs.lstatSync(filePath)
+    if (stat.isSymbolicLink() || !stat.isFile() || stat.size > MAX_RECEIPT_BYTES) return null
+    return fs.readFileSync(filePath, 'utf8')
+  } catch {
+    return null
+  }
+}
+
 export function runCommand(
   cmd: string,
   { cwd, timeoutMs, env = process.env, executor = { type: 'local' }, input, directArgv }: RunCommandOptions,
@@ -676,6 +720,7 @@ export function runCommand(
             stdin: input !== undefined,
             mount: executor.mount ?? 'rw',
             mountSource: executor.mountSource ?? cwd,
+            receiptMount: executor.receiptMount ?? null,
             containerName,
             cmd,
             directArgv,
@@ -1040,15 +1085,18 @@ export function runReplay(
       let directExec: DirectEvaluatorExec | null = null
       const sampleReceiptExpected =
         receiptExpected && (contractFlags.executionScope === 'both' || side === 'candidate')
+      const evaluatorBindingAttempted =
+        Boolean(contractFlags.evaluatorPath) &&
+        (sampleReceiptExpected || commandReferencesEvaluator(cmd, contractFlags.evaluatorPath!, sampleCwd))
       let evaluatorBound = true
-      if (sampleReceiptExpected && contractFlags.evaluatorPath) {
+      if (evaluatorBindingAttempted) {
         // RPL-02 / RPL-03: when evaluatorPath is declared, the kernel resolves
         // and spawns the immutable evaluator snapshot directly without a shell.
         // Commands that try to spoof binding, escape via symlinks, modify the
         // evaluator between check and spawn (TOCTOU), or hijack the runtime via
         // PATH/NODE_OPTIONS/etc. are rejected and never receive the digest.
         directExec = evaluatorPathClean && snapshotDigestMatchesContract
-          ? resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath, sampleCwd, executor.type, parentEnv, base)
+          ? resolveDirectEvaluatorExec(cmd, contractFlags.evaluatorPath!, sampleCwd, executor.type, parentEnv, base)
           : null
         const hasPathOverride = Object.keys(task.env ?? {}).some((key) => key.toUpperCase() === 'PATH')
         if (!directExec) {
@@ -1089,28 +1137,44 @@ export function runReplay(
         // goes to a per-sample file (or the last stdout line for exit cards).
         sampleEnv.NEBIS_EVALUATOR_DIGEST = contractFlags.evaluatorDigest ?? ''
         sampleEnv.NEBIS_EVALUATOR_INPUT_DIGEST = side === 'baseline' ? baselineInputDigest : candidateInputDigest
+        receiptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-receipt-'))
+        const receiptName = `receipt-${side}-${pairIndex}.json`
+        receiptFile = path.join(receiptRoot, receiptName)
         if (executor.type !== 'docker') {
-          receiptRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-replay-receipt-'))
-          receiptFile = path.join(receiptRoot, `receipt-${side}-${pairIndex}.json`)
           sampleEnv.NEBIS_EVALUATOR_RECEIPT = receiptFile
         } else {
-          // In a container the host temp directory is not visible. Point the
-          // evaluator at a relative file inside the mounted workspace; the
-          // runner reads it after the sample and removes it before the
-          // workdir digest, so it is not mistaken for task state.
-          const receiptName = `.nebis-evaluator-receipt-${side}-${pairIndex}.json`
-          receiptFile = path.join(sampleCwd, receiptName)
-          sampleEnv.NEBIS_EVALUATOR_RECEIPT = receiptName
+          // Mount a dedicated per-sample receipt directory so even read-only
+          // workspace mounts can record receipts without touching the project.
+          effectiveExecutor = {
+            ...effectiveExecutor,
+            type: 'docker',
+            receiptMount: { hostDir: receiptRoot, containerDir: '/nebis-receipt' },
+          } as ResolvedExecutor
+          sampleEnv.NEBIS_EVALUATOR_RECEIPT = `/nebis-receipt/${receiptName}`
         }
       }
-      const command = runCommand(cmd, {
-        cwd: sampleCwd,
-        timeoutMs,
-        env: sampleEnv,
-        executor: effectiveExecutor,
-        input: artifact?.bytes,
-        ...(directExec && evaluatorBound ? { directArgv: directExec.argv } : {}),
-      })
+      // Fail closed when evaluator binding failed: never fall back to spawning
+      // an untrusted or tampered command via `/bin/sh -c`. Keep `spawnError: null`
+      // so the gate surfaces `replay-evaluator-unbound` as the primary reason.
+      const command: ReplayCommandResult =
+        evaluatorBindingAttempted && !evaluatorBound
+          ? {
+              exit: 1,
+              signal: null,
+              timedOut: false,
+              spawnError: null,
+              error: 'refused to execute unbound evaluator command via shell',
+              durationMs: 0,
+              stdout: '',
+            }
+          : runCommand(cmd, {
+              cwd: sampleCwd,
+              timeoutMs,
+              env: sampleEnv,
+              executor: effectiveExecutor,
+              input: artifact?.bytes,
+              ...(directExec && evaluatorBound ? { directArgv: directExec.argv } : {}),
+            })
       if (sampleReceiptExpected && evaluatorBound && directExec && evaluatorFileDigestBefore) {
         try {
           const postLiveDigest = sha256Bytes(fs.readFileSync(directExec.resolvedPath))
@@ -1130,13 +1194,7 @@ export function runReplay(
       if (sampleReceiptExpected) {
         let fileText: string | null = null
         if (receiptFile) {
-          try {
-            fileText = fs.readFileSync(receiptFile, 'utf8')
-          } catch {
-            fileText = null
-          }
-          // A container receipt lives in the workspace; remove it before the
-          // post-run digest. (Local receipts are in a private temp directory.)
+          fileText = readReceiptFileSafe(receiptFile)
           try { fs.rmSync(receiptFile, { force: true }) } catch { /* best-effort */ }
         }
         const parsed = parseEvaluatorReceipt(command.stdout, fileText)

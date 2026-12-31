@@ -6,9 +6,9 @@
 
 | 文档 | 适合谁 / 解决什么问题 |
 | --- | --- |
-| [首次使用闭环与 15 分钟验收指南](./guides/first-value.zh-CN.md) | **第一次上手**：安装 → 采集 → 提案 → 审阅 → 导出 → 召回的可复制步骤、每步成功判定与排错 |
-| [问题场景与采用路径](./product/problem-scenarios.zh-CN.md) | **选哪条路径**：个人、多 Agent、团队 Git 仓库、Replay/Promotion、审计保留 6 个可复现场景与适用边界 |
-| [已知局限与能力边界](./product/known-limitations.zh-CN.md) | **看清边界**：集中说明 C1–C4、静态启发式与运行时未观测、宿主支持等级、本地账本/备份与发布限制 |
+| [首次使用闭环与 15 分钟验收指南](./guides/first-value.zh-CN.md) · [English](./guides/first-value.md) | **第一次上手**：安装 → 采集 → 提案 → 审阅 → 导出 → 召回与团队验签演示的可复制步骤、成功判定与排错 |
+| [问题场景与采用路径](./product/problem-scenarios.zh-CN.md) · [English](./product/problem-scenarios.md) | **选哪条路径**：个人、多 Agent、团队 Git 仓库、Replay/Promotion、审计保留 6 个可复现场景与适用边界 |
+| [已知局限与能力边界](./product/known-limitations.zh-CN.md) · [English](./product/known-limitations.md) | **看清边界**：集中说明 C1–C4、静态启发式与运行时未观测、宿主支持等级、本地账本/备份与发布限制 |
 
 ## 2. 团队落地、运维与进阶指南
 

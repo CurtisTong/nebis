@@ -51,12 +51,12 @@ Core commands:
   export [--write]        export active rules and skills into host directories
   setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
   mcp [--scope|--host|--list|--examples] run the stdio MCP server (recall, capture, list_assets)
-  demo                    try the full loop in an isolated temp directory
+  demo [--mode loop|team] try the learning loop or signed team supply-chain gate in a temp dir
 
 Command groups:
   asset <cmd>             skills, knowledge, proposal, replay, versions, gaps, health
-  remote <cmd>            provider, publish, pull, promote
-  ops <cmd>               init, adapters, doctor, gc, audit, schedule, trace, explain, report, hook
+  remote <cmd>            provider, publish, pull, promote, team
+  ops <cmd>               init, adapters, doctor, gc, backup, restore, ledger, audit, schedule, trace, explain, report, hook
 
 Run \`nebis --help --all\` to list all top-level commands and every flag.
 `
@@ -90,7 +90,7 @@ Usage: nebis <command> [options]
 
   asset <cmd>             group: skills, knowledge, proposal, replay, quality checks
   remote <cmd>            group: provider, publish, pull, promote, team
-  ops <cmd>               group: init, adapters, doctor, gc, audit, schedule, report, hook
+  ops <cmd>               group: init, adapters, doctor, gc, backup, restore, ledger, audit, schedule, report, hook
 
   init                    create the store for a scope (default: project)
   ops backup [dir]        preview or create a store backup outside the store (--write)
@@ -186,6 +186,7 @@ Options:
   --command <cmd>         override the hook command (default: nebis hook --tool ...);
                           taken verbatim, so a path with spaces must be quoted
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness, workbuddy)
+  --mode <loop|team>      with demo: run the learning loop (default) or signed team supply-chain gate demo
   --host <id>             with mcp: default source host for capture (default mcp; workbuddy recommended for WorkBuddy)
   --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
   --out <dir>             with export --pack: output directory (default <store>/exports/<host>);
@@ -328,6 +329,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         source: { type: 'string' },
         days: { type: 'string' },
         locale: { type: 'string' },
+        mode: { type: 'string' },
         kind: { type: 'string' },
         file: { type: 'string' },
         reason: { type: 'string' },
@@ -465,7 +467,11 @@ async function dispatch(command: string, flags: CliFlags, args: string[], cwd: s
       die(`unknown ${command} subcommand: ${oneLine(sub)} (known: ${group.commands.join(', ')})`, 2)
     }
     if (command === 'remote' && sub === 'team') return (await import('./team-validate.js')).cmdRemoteTeam(flags, rest, cwd)
-    if (command === 'ops' && sub === 'ledger') return cmdLedger(flags, rest, cwd)
+    if (command === 'ops' && sub === 'ledger') {
+      const error = commandFlagError('ledger', flags, rest)
+      if (error) die(error, 2)
+      return cmdLedger(flags, rest, cwd)
+    }
     if (command === 'ops' && (sub === 'backup' || sub === 'restore')) {
       const error = commandFlagError(sub, flags, rest)
       if (error) die(error, 2)
@@ -479,6 +485,8 @@ async function dispatch(command: string, flags: CliFlags, args: string[], cwd: s
     die(error, 2)
   }
   switch (command) {
+    // Group names are intercepted by COMMAND_GROUPS above; kept here for static
+    // command discovery in contract tests.
     case 'asset':
     case 'remote':
     case 'ops':

@@ -9,12 +9,11 @@
     "declaration": true,
     "declarationMap": false,
     "sourceMap": false,
-    "allowJs": true,
     "erasableSyntaxOnly": true,
     "verbatimModuleSyntax": true,
     "forceConsistentCasingInFileNames": true,
     "skipLibCheck": true,
     "noEmitOnError": true,
-    "strict": false
+    "strict": true
   }
 }

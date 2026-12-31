@@ -17,7 +17,7 @@ import { discoverProjectRoot } from './scope.js'
 import { revocationTimeOf, revocationUpdatedAt, teamForConfig, writeTeamStateCache } from './team.js'
 import type { TeamRevoked } from './team.js'
 import { preflightTeamHostExport, teamSkillContentDigest } from './skill-admission.js'
-import { computeSkillPackage, packageDigestFromFiles } from './skill-package.js'
+import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, computeSkillPackage, packageDigestFromFiles } from './skill-package.js'
 import type { PackageFileInput } from './skill-package.js'
 import type { AdapterPack } from './adapters-catalog.js'
 import type { ZipEntryInput } from './zip.js'
@@ -241,14 +241,17 @@ function collectSkillEntries(
   name: string,
   { transform = true, descriptor, expectedPackageDigest = null }: { transform?: boolean; descriptor: AdapterPack; expectedPackageDigest?: string | null },
 ): ZipEntryInput[] {
-  let root = skillRoot
-  try {
-    if (fs.lstatSync(skillRoot).isSymbolicLink()) root = fs.realpathSync(skillRoot)
-  } catch {
-    /* the read below reports the missing path */
+  const rootStat = fs.lstatSync(skillRoot)
+  if (rootStat.isSymbolicLink()) {
+    throw new Error(`symlinked skill directory is not allowed in a skill pack: ${name}`)
   }
+  if (!rootStat.isDirectory()) {
+    throw new Error(`skill path is not a directory: ${name}`)
+  }
+  const root = skillRoot
   const entries: ZipEntryInput[] = []
   const originalFiles: PackageFileInput[] = []
+  let totalBytes = 0
   const walk = (dir: string, rel: string): void => {
     const names = fs.readdirSync(dir).sort()
     for (const entryName of names) {
@@ -259,6 +262,13 @@ function collectSkillEntries(
       if (stat.isDirectory()) {
         walk(full, relName)
       } else if (stat.isFile()) {
+        if (entries.length >= MAX_PACKAGE_FILES) {
+          throw new Error(`skill pack exceeds file limit (${MAX_PACKAGE_FILES} files)`)
+        }
+        totalBytes += stat.size
+        if (totalBytes > MAX_PACKAGE_BYTES) {
+          throw new Error(`skill pack exceeds byte limit (${MAX_PACKAGE_BYTES} bytes)`)
+        }
         let data = fs.readFileSync(full)
         originalFiles.push({ path: relName, data })
         if (transform && relName === 'SKILL.md') {

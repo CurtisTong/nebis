@@ -10,6 +10,7 @@ Requires **Node.js 20+**. Install globally and run the isolated demo (or run `np
 npm i -g @nebis/cli
 nebis --version
 nebis demo --locale en
+nebis demo --mode team --locale en
 ```
 
 | Goal | Start here |
@@ -62,7 +63,7 @@ hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
 setup [--tool <id>]      preview host wiring and local versions, add --write to apply
 setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
-demo                     try the full workflow in a temporary store
+demo [--mode loop|team]  try the learning loop or signed team supply-chain gate in a temporary store
 today                     show pending proposals, repeated corrections and knowledge review actions
 knowledge [--days <n>]    review guidance versions, recurring issues, retire suggestions and skill changes
 stale [--file baseline.json] [--days 30]  flag guidance for review

@@ -568,7 +568,7 @@ function verifyRekorCheckpoint(checkpointEnvelope, expectedTreeSize, expectedRoo
  * DSSE envelope's payload digest and signature (preventing proof replay from
  * an unrelated transparency log entry).
  */
-function canonicalBodyBindsAttestation(bodyBytes, dsseEnvelope, payloadBytes) {
+function canonicalBodyBindsAttestation(bodyBytes, verifiedDsseSigs, payloadBytes) {
   let entry
   try {
     entry = JSON.parse(bodyBytes.toString('utf8'))
@@ -578,45 +578,35 @@ function canonicalBodyBindsAttestation(bodyBytes, dsseEnvelope, payloadBytes) {
   const kind = entry?.kind
   const spec = entry?.spec
   if (!spec || typeof spec !== 'object') return false
+  if (!(verifiedDsseSigs instanceof Set) || verifiedDsseSigs.size === 0) return false
   const payloadSha256 = createHash('sha256').update(payloadBytes).digest('hex')
-  const dsseSigs = new Set(
-    (Array.isArray(dsseEnvelope?.signatures) ? dsseEnvelope.signatures : [])
-      .map((s) => (typeof s?.sig === 'string' ? s.sig.trim() : ''))
-      .filter(Boolean),
-  )
   if (kind === 'dsse') {
     const hashVal = typeof spec?.payloadHash?.value === 'string' ? spec.payloadHash.value.toLowerCase() : null
     if (hashVal !== payloadSha256) return false
     const sigs = Array.isArray(spec?.signatures) ? spec.signatures : []
-    return sigs.some((s) => typeof s?.signature === 'string' && dsseSigs.has(s.signature.trim()))
+    return sigs.some((s) => typeof s?.signature === 'string' && verifiedDsseSigs.has(s.signature.trim()))
   }
   if (kind === 'intoto') {
     const hashVal = typeof spec?.content?.payloadHash?.value === 'string'
       ? spec.content.payloadHash.value.toLowerCase()
       : null
-    if (hashVal && hashVal !== payloadSha256) return false
+    if (hashVal !== payloadSha256) return false
     const envSigs = Array.isArray(spec?.content?.envelope?.signatures)
       ? spec.content.envelope.signatures
       : []
-    if (envSigs.length > 0) {
-      return envSigs.some((s) => {
-        if (typeof s?.sig !== 'string') return false
-        const raw = s.sig.trim()
-        if (dsseSigs.has(raw)) return true
-        // Rekor intoto v0.0.2 double-base64 encodes DSSE signatures in some records.
-        try {
-          const decoded = Buffer.from(raw, 'base64').toString('utf8').trim()
-          return dsseSigs.has(decoded)
-        } catch {
-          return false
-        }
-      })
-    }
-    return hashVal === payloadSha256
-  }
-  if (kind === 'hashedrekord') {
-    const sig = typeof spec?.signature?.content === 'string' ? spec.signature.content.trim() : ''
-    return dsseSigs.has(sig)
+    if (envSigs.length === 0) return false
+    return envSigs.some((s) => {
+      if (typeof s?.sig !== 'string') return false
+      const raw = s.sig.trim()
+      if (verifiedDsseSigs.has(raw)) return true
+      // Rekor intoto v0.0.2 double-base64 encodes DSSE signatures in some records.
+      try {
+        const decoded = Buffer.from(raw, 'base64').toString('utf8').trim()
+        return verifiedDsseSigs.has(decoded)
+      } catch {
+        return false
+      }
+    })
   }
   return false
 }
@@ -645,7 +635,7 @@ function verifyRekorSet(entry, tlogKey) {
   return verifyKeySignature(canonicalPayload, tlogKey.publicKey, sigBytes)
 }
 
-function verifyTlogEntry(entry, dsseEnvelope, payloadBytes, material) {
+function verifyTlogEntry(entry, verifiedDsseSigs, payloadBytes, material) {
   if (!entry || typeof entry !== 'object') {
     return { ok: false, reason: 'invalid-inclusion-proof' }
   }
@@ -680,7 +670,7 @@ function verifyTlogEntry(entry, dsseEnvelope, payloadBytes, material) {
     return { ok: false, reason: 'invalid-inclusion-proof' }
   }
   const bodyBytes = Buffer.from(entry.canonicalizedBody, 'base64')
-  if (bodyBytes.length === 0 || !canonicalBodyBindsAttestation(bodyBytes, dsseEnvelope, payloadBytes)) {
+  if (bodyBytes.length === 0 || !canonicalBodyBindsAttestation(bodyBytes, verifiedDsseSigs, payloadBytes)) {
     return { ok: false, reason: 'invalid-inclusion-proof' }
   }
 
@@ -941,16 +931,37 @@ export function verifySigstoreDsseBundle(
     }
   }
 
-  // 4. Verify Rekor transparency log entry (inclusion proof + checkpoint + SET)
-  //    to obtain a cryptographically verified timestamp. Never trust raw
-  //    unverified `integratedTime`.
+  // 4. Verify DSSE PAE cryptographic signature using the leaf certificate key
+  //    FIRST, so Rekor transparency-log binding can only match signatures that
+  //    genuinely verified under `leaf.publicKey` (preventing multi-signature
+  //    envelope splice attacks).
+  const payloadType = typeof dsseEnvelope?.payloadType === 'string' && dsseEnvelope.payloadType
+    ? dsseEnvelope.payloadType
+    : 'application/vnd.in-toto+json'
+  const pae = dssePae(payloadType, payloadBytes)
+  const verifiedDsseSigs = new Set()
+  for (const sigEntry of sigs) {
+    if (typeof sigEntry?.sig !== 'string' || !sigEntry.sig.trim()) continue
+    const trimmed = sigEntry.sig.trim()
+    const sigBytes = Buffer.from(trimmed, 'base64')
+    if (verifyKeySignature(pae, leaf.publicKey, sigBytes)) {
+      verifiedDsseSigs.add(trimmed)
+    }
+  }
+  if (verifiedDsseSigs.size === 0) {
+    return { ok: false, reason: 'invalid-dsse-signature' }
+  }
+
+  // 5. Verify Rekor transparency log entry (inclusion proof + checkpoint + SET)
+  //    against the verified DSSE signature(s) to obtain a cryptographically
+  //    verified timestamp. Never trust raw unverified `integratedTime`.
   const tlogEntries = Array.isArray(vm.tlogEntries) ? vm.tlogEntries : []
   let checkTimeMs = nowMs
   let tlogVerified = false
   if (tlogEntries.length > 0) {
     let tlogOk = null
     for (const entry of tlogEntries) {
-      const res = verifyTlogEntry(entry, dsseEnvelope, payloadBytes, material)
+      const res = verifyTlogEntry(entry, verifiedDsseSigs, payloadBytes, material)
       if (res.ok) {
         tlogOk = res
         break
@@ -965,7 +976,7 @@ export function verifySigstoreDsseBundle(
     return { ok: false, reason: 'invalid-inclusion-proof' }
   }
 
-  // 5. Verify validity windows of every cert in the chain + CA `validFor`
+  // 6. Verify validity windows of every cert in the chain + CA `validFor`
   //    against the verified timestamp.
   if (caEntry.validFor?.startMs !== null && checkTimeMs < caEntry.validFor.startMs) {
     return { ok: false, reason: 'expired-or-not-yet-valid-certificate' }
@@ -982,24 +993,6 @@ export function verifySigstoreDsseBundle(
     if (checkTimeMs < validFrom || checkTimeMs > validTo) {
       return { ok: false, reason: 'expired-or-not-yet-valid-certificate' }
     }
-  }
-
-  // 6. Verify DSSE PAE cryptographic signature using the leaf certificate key.
-  const payloadType = typeof dsseEnvelope?.payloadType === 'string' && dsseEnvelope.payloadType
-    ? dsseEnvelope.payloadType
-    : 'application/vnd.in-toto+json'
-  const pae = dssePae(payloadType, payloadBytes)
-  let sigValid = false
-  for (const sigEntry of sigs) {
-    if (typeof sigEntry?.sig !== 'string' || !sigEntry.sig.trim()) continue
-    const sigBytes = Buffer.from(sigEntry.sig, 'base64')
-    if (verifyKeySignature(pae, leaf.publicKey, sigBytes)) {
-      sigValid = true
-      break
-    }
-  }
-  if (!sigValid) {
-    return { ok: false, reason: 'invalid-dsse-signature' }
   }
 
   // 7. Verify GitHub Actions workflow signer identity from certificate SAN URI.

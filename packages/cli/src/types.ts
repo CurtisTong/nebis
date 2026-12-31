@@ -29,6 +29,7 @@ export interface CliFlags {
   source?: string
   days?: string
   locale?: string
+  mode?: string
   kind?: string
   file?: string
   reason?: string

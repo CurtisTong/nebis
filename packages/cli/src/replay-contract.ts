@@ -992,15 +992,37 @@ const SAFE_ENV = [
   'LANG', 'LC_ALL', 'LC_CTYPE',
   // Common toolchains: a build that cannot find its JDK is a broken replay, not
   // a secure one.
-  'JAVA_HOME', 'MAVEN_OPTS', 'M2_HOME', 'MAVEN_HOME', 'GRADLE_USER_HOME', 'GRADLE_OPTS',
-  'GOROOT', 'GOPATH', 'GOBIN', 'GOFLAGS', 'NODE_PATH', 'NVM_DIR', 'NVM_BIN',
-  'CARGO_HOME', 'RUSTUP_HOME', 'PYTHONPATH', 'VIRTUAL_ENV', 'PIP_CACHE_DIR',
+  'JAVA_HOME', 'M2_HOME', 'MAVEN_HOME', 'GRADLE_USER_HOME',
+  'GOROOT', 'GOPATH', 'GOBIN', 'GOFLAGS', 'NVM_DIR', 'NVM_BIN',
+  'CARGO_HOME', 'RUSTUP_HOME', 'VIRTUAL_ENV', 'PIP_CACHE_DIR',
   // Windows needs these to start most programs at all.
   'SystemRoot', 'SystemDrive', 'ComSpec', 'PATHEXT', 'USERPROFILE', 'APPDATA',
   'LOCALAPPDATA', 'ProgramData', 'ProgramFiles', 'ProgramFiles(x86)', 'WINDIR',
 ]
 
 const LOOKS_SECRET = /(TOKEN|SECRET|PASSWORD|PASSWD|APIKEY|API_KEY|PRIVATE_KEY|CREDENTIAL|AUTH|SESSION|COOKIE)/i
+
+/**
+ * Sensitive runtime variables excluded from the child environment (injection
+ * hardening) but still part of the recorded environment fingerprint, so
+ * changing the inherited value changes `environmentHash`/`inputDigest`.
+ */
+const INHERITED_ENV_WATCH = [
+  'NODE_PATH',
+  'NODE_OPTIONS',
+  'PYTHONPATH',
+  'PYTHONHOME',
+  'MAVEN_OPTS',
+  'GOFLAGS',
+  'LD_PRELOAD',
+  'LD_LIBRARY_PATH',
+  'DYLD_INSERT_LIBRARIES',
+  'DYLD_LIBRARY_PATH',
+  'RUBYOPT',
+  'PERL5OPT',
+  'BASH_ENV',
+  'ZDOTDIR',
+]
 
 export function isSecretName(name: unknown): boolean {
   return typeof name === 'string' && LOOKS_SECRET.test(name)
@@ -1155,6 +1177,16 @@ export function environmentDigest(
           ),
         ).slice(0, 12)
       : null
+  const inheritedValues = Object.fromEntries(
+    INHERITED_ENV_WATCH
+      .filter((name) => typeof env[name] === 'string')
+      .sort((a, b) => a.localeCompare(b))
+      .map((name) => [name, env[name] as string]),
+  )
+  const inheritedEnvHash =
+    Object.keys(inheritedValues).length > 0
+      ? sha256Bytes(Buffer.from(canonicalJson(inheritedValues), 'utf8')).slice(0, 16)
+      : null
   return {
     node: process.version,
     platform: process.platform,
@@ -1166,6 +1198,7 @@ export function environmentDigest(
     ...(manifestHash ? { manifestHash } : {}),
     ...(envKeysHash ? { envKeysHash } : {}),
     ...(envValuesHash ? { envValuesHash } : {}),
+    ...(inheritedEnvHash ? { inheritedEnvHash } : {}),
   }
 }
 

@@ -3,8 +3,9 @@ import { h } from '../host.js'
 import { fill, formatters, num, rowShown, word } from '../store.js'
 import type { Assistant, HistoryEntry, KnowledgeView, Page, PanelState, PendingRow, ShortcutControls, Translator } from '../store.js'
 import { facts } from './chains.js'
-import { shortcutButton } from './proposals.js'
+import { reviewHistory, shortcutButton } from './shared.js'
 import { ShortcutPanel, eventText } from './shortcuts.js'
+export { reviewHistory }
 
     export interface GlyphProps {
       name: string
@@ -63,12 +64,6 @@ import { ShortcutPanel, eventText } from './shortcuts.js'
           disabled: !!(shortcut?.writing || action?.busy), onClick: () => controls.navigate(key),
         }, t(`nav.${key}`), h(Glyph, { name: key }))),
       )
-    }
-
-    export function reviewHistory(assistant: Assistant): HistoryEntry[] {
-      const history = assistant.history ?? []
-      const visible = new Set(history.filter((row) => row.kind === 'merged').map((row) => row.id))
-      return [...history, ...(assistant.reversible ?? []).filter((row) => !visible.has(row.id))]
     }
 
     export function Workspace({ state, t, controls, scopeLabel }: WorkspaceProps) {

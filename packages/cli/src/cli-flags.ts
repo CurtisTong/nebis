@@ -6,11 +6,11 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
   const owners = {
     delivery: 'usage', check: 'reflect-submit',
     title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add',
-    runs: 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote',
+    runs: 'replay', 'allow-unsafe-local': 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote', mode: 'demo',
     'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish', 'trusted-policy-hash': 'team', changed: 'team',
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',
     'task-type': 'recall', path: 'recall', 'auto-recall': 'adapters', command: 'adapters',
-    html: 'ui', preview: 'recall', host: 'mcp', pack: 'export', out: 'export',
+    html: 'ui', preview: 'recall', host: 'mcp', pack: 'export',
     'recover-tx': 'doctor',
     'repair-ledger': 'doctor',
     abandon: 'doctor',

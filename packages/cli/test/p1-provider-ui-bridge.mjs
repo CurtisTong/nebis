@@ -171,14 +171,20 @@ test('local UI write-back bridge server enforces origin/header checks and writes
   }
 
   try {
-    // 1. HTML includes bridge script
+    // 1. HTML includes bridge script + clickjacking / CORP headers
     const htmlRes = await fetch(`${info.url}/`)
     assert.equal(htmlRes.status, 200)
+    assert.equal(htmlRes.headers.get('x-frame-options'), 'DENY')
+    assert.equal(htmlRes.headers.get('cross-origin-resource-policy'), 'same-origin')
+    assert.match(String(htmlRes.headers.get('content-security-policy') ?? ''), /frame-ancestors 'none'/)
     const html = await htmlRes.text()
     assert.ok(html.includes('/bridge.js'))
     assert.ok(html.includes('id="modal-export"'))
-    const bridgeRes = await fetch(`${info.url}/bridge.js`)
+    const crossSiteBridge = await fetch(`${info.url}/bridge.js`, { headers: { 'sec-fetch-site': 'cross-site' } })
+    assert.equal(crossSiteBridge.status, 403)
+    const bridgeRes = await fetch(`${info.url}/bridge.js`, { headers: { 'sec-fetch-site': 'same-origin' } })
     assert.equal(bridgeRes.status, 200)
+    assert.equal(bridgeRes.headers.get('cross-origin-resource-policy'), 'same-origin')
     const bridgeJs = await bridgeRes.text()
     assert.match(bridgeJs, /exportPlan: function/)
     assert.match(bridgeJs, /exportNow: function \(\) \{ return post\('\/api\/export', \{ write: true \}\); \}/)
