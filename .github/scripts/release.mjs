@@ -1,11 +1,16 @@
 import { execFile } from 'node:child_process'
-import { createHash, verify as cryptoVerify, X509Certificate } from 'node:crypto'
+import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { setTimeout as sleep } from 'node:timers/promises'
 import { pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
+import {
+  loadProductionTrustMaterial,
+  normalizeTrustMaterial,
+  verifySigstoreDsseBundle,
+} from './sigstore-verify.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const interval = 15_000
@@ -97,163 +102,14 @@ function normalizeWorkflowPath(value) {
   return value.trim().replace(/^\.\//, '')
 }
 
-function dssePae(payloadType, payloadBytes) {
-  const typeBytes = Buffer.from(String(payloadType), 'utf8')
-  const header = Buffer.from(`DSSEv1 ${typeBytes.length} `, 'utf8')
-  const mid = Buffer.from(` ${payloadBytes.length} `, 'utf8')
-  return Buffer.concat([header, typeBytes, mid, payloadBytes])
-}
-
-function parseSanUris(subjectAltName) {
-  if (typeof subjectAltName !== 'string' || !subjectAltName.trim()) return []
-  return subjectAltName
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.startsWith('URI:'))
-    .map((part) => part.slice('URI:'.length).trim())
-    .filter(Boolean)
-}
-
-function normalizeSignerUri(uri) {
-  if (typeof uri !== 'string' || !uri.trim()) return null
-  const at = uri.lastIndexOf('@')
-  if (at <= 0 || at === uri.length - 1) return null
-  const base = uri.slice(0, at).trim().replace(/\/+$/, '').toLowerCase()
-  const ref = uri.slice(at + 1).trim()
-  if (!base || !ref) return null
-  return { base, ref, raw: uri.trim() }
-}
-
 /**
- * REL-03: Mandatory cryptographic verification of SLSA DSSE provenance.
+ * REL-02 / REL-03 / F-02: Verify SLSA provenance attestations against the
+ * expected package tarball sha512, source repository, commit SHA, workflow
+ * path, mandatory DSSE signature, full Fulcio X.509 PKI chain to trusted
+ * Sigstore roots, and Rekor transparency log inclusion proof + checkpoint.
  *
- * Requires:
- *  1. `bundle.verificationMaterial` with an X.509 signing certificate (or chain)
- *  2. Valid certificate chain (when multiple certs or trustedRoots are supplied)
- *  3. Certificate validity window covering the verification timestamp
- *  4. Non-empty `dsseEnvelope.signatures` with a valid signature over DSSE PAE
- *  5. Certificate SAN URI matching the expected GitHub Actions workflow identity
- */
-function verifyDsseSignatureAndCertificate(
-  bundle,
-  dsseEnvelope,
-  payloadBytes,
-  { expectedRepo, expectedWf, expectedRef, nowMs = Date.now(), trustedRoots = null },
-) {
-  const vm = bundle?.verificationMaterial
-  if (!vm || typeof vm !== 'object') {
-    return { ok: false, reason: 'missing-verification-material' }
-  }
-  const chainRaw = Array.isArray(vm?.x509CertificateChain?.certificates)
-    ? vm.x509CertificateChain.certificates
-        .map((entry) => entry?.rawBytes)
-        .filter((raw) => typeof raw === 'string' && raw.trim() !== '')
-    : []
-  const singleRaw = typeof vm?.certificate?.rawBytes === 'string' && vm.certificate.rawBytes.trim() !== ''
-    ? vm.certificate.rawBytes.trim()
-    : null
-  const certB64List = chainRaw.length > 0 ? chainRaw : singleRaw ? [singleRaw] : []
-  if (certB64List.length === 0) {
-    return { ok: false, reason: 'missing-signing-certificate' }
-  }
-  const sigs = Array.isArray(dsseEnvelope?.signatures) ? dsseEnvelope.signatures : []
-  if (sigs.length === 0) {
-    return { ok: false, reason: 'missing-dsse-signature' }
-  }
-  const certs = []
-  for (const certB64 of certB64List) {
-    try {
-      certs.push(new X509Certificate(Buffer.from(certB64, 'base64')))
-    } catch {
-      return { ok: false, reason: 'invalid-signing-certificate' }
-    }
-  }
-  // Verify X.509 chain links when a certificate chain is present.
-  for (let i = 0; i < certs.length - 1; i += 1) {
-    try {
-      if (!certs[i].verify(certs[i + 1].publicKey)) {
-        return { ok: false, reason: 'invalid-certificate-chain' }
-      }
-    } catch {
-      return { ok: false, reason: 'invalid-certificate-chain' }
-    }
-  }
-  if (Array.isArray(trustedRoots) && trustedRoots.length > 0) {
-    const top = certs[certs.length - 1]
-    const roots = trustedRoots.map((root) => (root instanceof X509Certificate ? root : new X509Certificate(root)))
-    const trusted = roots.some((root) => {
-      if (top.fingerprint256 === root.fingerprint256) return true
-      try {
-        return top.verify(root.publicKey)
-      } catch {
-        return false
-      }
-    })
-    if (!trusted) {
-      return { ok: false, reason: 'untrusted-certificate-chain' }
-    }
-  }
-
-  const leaf = certs[0]
-  // Check certificate validity window against transparency log integratedTime (when present) or current time.
-  const tlogIntegratedSec = Number(vm?.tlogEntries?.[0]?.integratedTime)
-  const checkTimeMs =
-    Number.isFinite(tlogIntegratedSec) && tlogIntegratedSec > 0 ? tlogIntegratedSec * 1000 : nowMs
-  for (const cert of certs) {
-    const validFrom = Date.parse(cert.validFrom)
-    const validTo = Date.parse(cert.validTo)
-    if (!Number.isFinite(validFrom) || !Number.isFinite(validTo) || validFrom > validTo) {
-      return { ok: false, reason: 'invalid-certificate-validity' }
-    }
-    if (checkTimeMs < validFrom || checkTimeMs > validTo) {
-      return { ok: false, reason: 'expired-or-not-yet-valid-certificate' }
-    }
-  }
-
-  // Verify DSSE PAE cryptographic signature using leaf certificate public key.
-  const payloadType = typeof dsseEnvelope?.payloadType === 'string' && dsseEnvelope.payloadType
-    ? dsseEnvelope.payloadType
-    : 'application/vnd.in-toto+json'
-  const pae = dssePae(payloadType, payloadBytes)
-  let sigValid = false
-  for (const sigEntry of sigs) {
-    if (typeof sigEntry?.sig !== 'string' || !sigEntry.sig.trim()) continue
-    const sigBytes = Buffer.from(sigEntry.sig, 'base64')
-    try {
-      if (cryptoVerify('sha256', pae, leaf.publicKey, sigBytes) || cryptoVerify(null, pae, leaf.publicKey, sigBytes)) {
-        sigValid = true
-        break
-      }
-    } catch {
-      /* try next signature */
-    }
-  }
-  if (!sigValid) {
-    return { ok: false, reason: 'invalid-dsse-signature' }
-  }
-
-  // Verify GitHub Actions workflow signer identity from certificate SAN URI.
-  const sanUris = parseSanUris(leaf.subjectAltName).map(normalizeSignerUri).filter(Boolean)
-  if (sanUris.length === 0) {
-    return { ok: false, reason: 'missing-certificate-identity' }
-  }
-  const expectedIdentityBase =
-    expectedRepo && expectedWf ? `${expectedRepo}/${expectedWf}`.toLowerCase() : null
-  const matchedIdentity = sanUris.find((entry) => {
-    if (expectedIdentityBase && entry.base !== expectedIdentityBase) return false
-    if (expectedRef && entry.ref !== expectedRef) return false
-    return true
-  })
-  if (!matchedIdentity) {
-    return { ok: false, reason: 'certificate-identity-mismatch' }
-  }
-  return { ok: true, signatureVerified: true, signerIdentity: matchedIdentity.raw }
-}
-
-/**
- * REL-02 / REL-03: Verify SLSA provenance attestations against the expected
- * package tarball sha512, source repository, commit SHA, workflow path, and
- * mandatory DSSE signature + X.509 certificate identity.
+ * Fails closed (`missing-trust-root`) whenever trust material is absent,
+ * empty, or unparseable — never skips trust-root verification.
  */
 export function verifyProvenanceAttestations(
   pkg,
@@ -263,9 +119,18 @@ export function verifyProvenanceAttestations(
     expectedWorkflow = '.github/workflows/release.yml',
     expectedRef = null,
     nowMs = Date.now(),
+    trustMaterial = null,
     trustedRoots = null,
+    tlogKeys = null,
+    requireTlog = true,
   } = {},
 ) {
+  const normalizedTrust = normalizeTrustMaterial(
+    trustMaterial ?? (trustedRoots ? { trustedRoots, ...(tlogKeys ? { tlogKeys } : {}) } : null),
+  )
+  if (!normalizedTrust.ok) {
+    return { verified: false, reason: 'missing-trust-root' }
+  }
   const list = Array.isArray(attestations) ? attestations : []
   if (list.length === 0) {
     return { verified: false, reason: 'no-attestations' }
@@ -372,12 +237,13 @@ export function verifyProvenanceAttestations(
       lastReason = `ref-mismatch(${ref ?? 'missing'})`
       continue
     }
-    const sigCheck = verifyDsseSignatureAndCertificate(item?.bundle, dsseEnvelope, payloadBytes, {
+    const sigCheck = verifySigstoreDsseBundle(item?.bundle, dsseEnvelope, payloadBytes, {
       expectedRepo: expectedRepo ?? repoNorm,
       expectedWf: expectedWf ?? wfNorm,
       expectedRef: expectedRef ?? ref,
       nowMs,
-      trustedRoots,
+      trustMaterial: normalizedTrust.material,
+      requireTlog,
     })
     if (!sigCheck.ok) {
       lastReason = sigCheck.reason
@@ -386,6 +252,7 @@ export function verifyProvenanceAttestations(
     return {
       verified: true,
       signatureVerified: true,
+      tlogVerified: sigCheck.tlogVerified === true,
       signerIdentity: sigCheck.signerIdentity,
       subjectDigest: expectedSha512,
       repository: repoNorm,
@@ -1034,6 +901,24 @@ function registryChecks({ get, now, wait }, pending, phase, fallback) {
   return { remaining, waitForRetry, read }
 }
 
+async function resolveProvenanceTrustMaterial(io) {
+  if (io.trustMaterial !== undefined) return io.trustMaterial
+  if (io.trustedRoots !== undefined) {
+    return {
+      trustedRoots: io.trustedRoots,
+      ...(Array.isArray(io.tlogKeys) ? { tlogKeys: io.tlogKeys } : {}),
+    }
+  }
+  if (process.env.SIGSTORE_TRUSTED_ROOT_PATH) {
+    try {
+      return await loadProductionTrustMaterial({ env: process.env, allowTufFetch: false })
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
 async function readProvenance(pkg, io) {
   const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
   if (io.getProvenance) return io.getProvenance(pkg, url)
@@ -1049,18 +934,20 @@ async function readProvenance(pkg, io) {
       : 'https://github.com/CurtisTong/nebis')
   const expectedWorkflow = io.expectedWorkflow ?? '.github/workflows/release.yml'
   const expectedRef = io.ref ?? process.env.GITHUB_REF ?? process.env.RELEASE_REF ?? null
+  const trustMaterial = await resolveProvenanceTrustMaterial(io)
   const check = verifyProvenanceAttestations(pkg, attestations, {
     expectedRepository,
     expectedWorkflow,
     expectedRef: typeof expectedRef === 'string' && expectedRef.startsWith('refs/tags/') ? expectedRef : null,
     ...(typeof io.certNowMs === 'number' ? { nowMs: io.certNowMs } : {}),
-    ...(Array.isArray(io.trustedRoots) ? { trustedRoots: io.trustedRoots } : {}),
+    trustMaterial,
   })
   return {
     url,
     present: attestations.length > 0,
     verified: check.verified,
     signatureVerified: check.signatureVerified === true,
+    tlogVerified: check.tlogVerified === true,
     count: attestations.length,
     predicateTypes,
     ...(check.verified
@@ -1207,7 +1094,19 @@ async function main() {
     writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
     log(`发布清单已写入 ${manifestPath}`)
   }
-  await release(mode, { get: fetch, run, now: Date.now, wait: sleep, log, filter, writeManifest })
+  const trustMaterial = mode === 'verify'
+    ? await loadProductionTrustMaterial({ env: process.env, allowTufFetch: true })
+    : undefined
+  await release(mode, {
+    get: fetch,
+    run,
+    now: Date.now,
+    wait: sleep,
+    log,
+    filter,
+    writeManifest,
+    ...(trustMaterial ? { trustMaterial } : {}),
+  })
 }
 
 if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) {

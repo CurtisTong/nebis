@@ -1,10 +1,19 @@
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import test from 'node:test'
-import { release, WORKSPACE_PACKAGES } from './release.mjs'
-import { createSignedAttestation } from '../../packages/cli/test/support/slsa-attestation.mjs'
+import { release, verifyProvenanceAttestations, WORKSPACE_PACKAGES } from './release.mjs'
+import { loadProductionTrustMaterial } from './sigstore-verify.mjs'
+import {
+  createSignedAttestation,
+  getTestFulcioCa,
+  getTestFulcioIntermediate,
+  getTestRekorLog,
+  getTestTrustedRootJson,
+  getTestTrustMaterial,
+} from '../../packages/cli/test/support/slsa-attestation.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const version = '1.2.3'
@@ -43,7 +52,7 @@ function makeProvenanceResponse(pkg, { commit = sha, repository = 'https://githu
 }
 
 // 所有外部调用均由替身提供。时钟只在显式等待时向前推进。
-function fixture({ versions = {}, filter = null } = {}) {
+function fixture({ versions = {}, filter = null, trustMaterial = getTestTrustMaterial() } = {}) {
   const packages = makePackages(versions)
   const cliVersion = packages.find((p) => p.dir === 'cli').version
   let time = 0
@@ -64,6 +73,7 @@ function fixture({ versions = {}, filter = null } = {}) {
   }
   const io = {
     filter,
+    ...(trustMaterial !== undefined ? { trustMaterial } : {}),
     readJson,
     readManifest: () => ({ dependencies: { '@nebis/cli': cliVersion } }),
     tag: 'v1.2.3',
@@ -469,4 +479,282 @@ test('prerelease versions publish under next and do not take the latest dist-tag
   await release('publish', io)
   assert.deepEqual(writes, ['packages/cli', 'packages/nebis'])
   assert.ok(tags.every(([, tag]) => tag === 'next'), JSON.stringify(tags))
+})
+
+test('F-02: provenance verification requires non-empty trusted roots and rejects self-signed/untrusted chains', () => {
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const baseOpts = {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+  }
+  const att = createSignedAttestation(pkg, { commit: sha, sha512Hex })
+
+  // 1. No trustedRoots / no trustMaterial -> missing-trust-root (never bypasses)
+  const noRoots = verifyProvenanceAttestations(pkg, [att], baseOpts)
+  assert.equal(noRoots.verified, false)
+  assert.equal(noRoots.reason, 'missing-trust-root')
+
+  // 2. Empty trustedRoots array -> missing-trust-root
+  const emptyRoots = verifyProvenanceAttestations(pkg, [att], { ...baseOpts, trustedRoots: [] })
+  assert.equal(emptyRoots.verified, false)
+  assert.equal(emptyRoots.reason, 'missing-trust-root')
+
+  // 3. Attacker self-signed leaf with exact SAN, valid DSSE sig, valid package digest -> untrusted-certificate-chain
+  const selfSigned = createSignedAttestation(pkg, { commit: sha, sha512Hex, selfSignedLeaf: true })
+  const selfSignedRes = verifyProvenanceAttestations(pkg, [selfSigned], {
+    ...baseOpts,
+    trustMaterial: getTestTrustMaterial(),
+  })
+  assert.equal(selfSignedRes.verified, false)
+  assert.equal(selfSignedRes.reason, 'untrusted-certificate-chain')
+
+  // 4. Valid trusted chain (root -> leaf and root -> intermediate -> leaf) via Sigstore TrustedRoot JSON -> verified
+  const validDirect = verifyProvenanceAttestations(pkg, [att], {
+    ...baseOpts,
+    trustMaterial: getTestTrustedRootJson(),
+  })
+  assert.equal(validDirect.verified, true, JSON.stringify(validDirect))
+  assert.equal(validDirect.signatureVerified, true)
+  assert.equal(validDirect.tlogVerified, true)
+
+  const attWithInt = createSignedAttestation(pkg, { commit: sha, sha512Hex, useIntermediate: true })
+  const validInt = verifyProvenanceAttestations(pkg, [attWithInt], {
+    ...baseOpts,
+    trustMaterial: getTestTrustedRootJson({ intermediate: getTestFulcioIntermediate() }),
+  })
+  assert.equal(validInt.verified, true, JSON.stringify(validInt))
+
+  // 5. Replaced intermediate / broken chain -> rejected
+  const broken = createSignedAttestation(pkg, { commit: sha, sha512Hex, brokenChain: true })
+  const brokenRes = verifyProvenanceAttestations(pkg, [broken], {
+    ...baseOpts,
+    trustMaterial: getTestTrustMaterial(),
+  })
+  assert.equal(brokenRes.verified, false)
+  assert.equal(brokenRes.reason, 'invalid-certificate-chain')
+})
+
+test('F-02: PKI constraints reject expired, not-yet-valid, CA-leaf, wrong EKU, and wrong KeyUsage certs', () => {
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const opts = {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+    trustMaterial: getTestTrustMaterial(),
+  }
+
+  const expired = createSignedAttestation(pkg, { commit: sha, sha512Hex, expired: true })
+  assert.equal(verifyProvenanceAttestations(pkg, [expired], opts).reason, 'expired-or-not-yet-valid-certificate')
+
+  const notYetValid = createSignedAttestation(pkg, { commit: sha, sha512Hex, notYetValid: true })
+  assert.equal(verifyProvenanceAttestations(pkg, [notYetValid], opts).reason, 'expired-or-not-yet-valid-certificate')
+
+  // Leaf with BasicConstraints cA=true -> rejected
+  const leafCa = createSignedAttestation(pkg, { commit: sha, sha512Hex, leafIsCa: true })
+  assert.equal(verifyProvenanceAttestations(pkg, [leafCa], opts).reason, 'invalid-certificate-constraints')
+
+  // Leaf with serverAuth EKU instead of codeSigning -> rejected
+  const wrongEku = createSignedAttestation(pkg, {
+    commit: sha,
+    sha512Hex,
+    leafEkuOids: ['1.3.6.1.5.5.7.3.1'],
+  })
+  assert.equal(verifyProvenanceAttestations(pkg, [wrongEku], opts).reason, 'invalid-certificate-eku')
+
+  // Leaf with no EKU -> rejected
+  const missingEku = createSignedAttestation(pkg, { commit: sha, sha512Hex, leafEkuOids: [] })
+  assert.equal(verifyProvenanceAttestations(pkg, [missingEku], opts).reason, 'invalid-certificate-eku')
+
+  // Leaf with KeyUsage lacking digitalSignature (only keyEncipherment bit 2) -> rejected
+  const wrongKu = createSignedAttestation(pkg, { commit: sha, sha512Hex, leafKeyUsageBits: [2] })
+  assert.equal(verifyProvenanceAttestations(pkg, [wrongKu], opts).reason, 'invalid-certificate-key-usage')
+
+  // Revoked CA/leaf fingerprint in trust material -> rejected
+  const revokedRes = verifyProvenanceAttestations(pkg, [createSignedAttestation(pkg, { commit: sha, sha512Hex })], {
+    ...opts,
+    trustMaterial: {
+      ...getTestTrustMaterial(),
+      revokedFingerprints: [getTestFulcioCa().cert.fingerprint256],
+    },
+  })
+  assert.equal(revokedRes.verified, false)
+  assert.equal(revokedRes.reason, 'revoked-certificate')
+})
+
+test('F-02: Rekor transparency log verification rejects forged integratedTime, tampered inclusion proofs, checkpoints, treeSize, and rootHash', () => {
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const opts = {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+    trustMaterial: getTestTrustMaterial(),
+  }
+
+  // Forged integratedTime on an expired cert without inclusion proof -> MUST reject (cannot bypass expiry!)
+  const expiredWithFakeTime = createSignedAttestation(pkg, {
+    commit: sha,
+    sha512Hex,
+    expired: true,
+    tlogIntegratedTimeSec: Math.floor((Date.now() - 5400_000) / 1000),
+    tlogOptions: { omitInclusionProof: true },
+  })
+  const fakeTimeRes = verifyProvenanceAttestations(pkg, [expiredWithFakeTime], opts)
+  assert.equal(fakeTimeRes.verified, false)
+  assert.equal(fakeTimeRes.reason, 'invalid-inclusion-proof')
+
+  // Valid inclusion proof + checkpoint, but attacker mutates integratedTime (breaking SET) -> rejected
+  const validBase = createSignedAttestation(pkg, { commit: sha, sha512Hex })
+  const mutatedTime = structuredClone(validBase)
+  mutatedTime.bundle.verificationMaterial.tlogEntries[0].integratedTime = String(Math.floor(Date.now() / 1000) - 60)
+  const mutatedTimeRes = verifyProvenanceAttestations(pkg, [mutatedTime], opts)
+  assert.equal(mutatedTimeRes.verified, false)
+  assert.equal(mutatedTimeRes.reason, 'invalid-inclusion-proof')
+
+  // Missing SET (unauthenticated integratedTime) -> rejected
+  const missingSet = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { omitSet: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [missingSet], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered Merkle proof sibling hash -> rejected
+  const badHash = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { tamperProofHash: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [badHash], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered rootHash -> rejected
+  const badRoot = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { tamperRootHash: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [badRoot], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered treeSize -> rejected
+  const badTreeSize = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { tamperTreeSize: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [badTreeSize], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered checkpoint signature -> rejected
+  const badCheckpoint = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { tamperCheckpointSig: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [badCheckpoint], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered checkpoint body (treeSize altered in envelope without re-signing) -> rejected
+  const badCheckpointBody = structuredClone(validBase)
+  badCheckpointBody.bundle.verificationMaterial.tlogEntries[0].inclusionProof.treeSize = '4'
+  badCheckpointBody.bundle.verificationMaterial.tlogEntries[0].inclusionProof.checkpoint.envelope =
+    badCheckpointBody.bundle.verificationMaterial.tlogEntries[0].inclusionProof.checkpoint.envelope.replace('\n3\n', '\n4\n')
+  assert.equal(verifyProvenanceAttestations(pkg, [badCheckpointBody], opts).reason, 'invalid-inclusion-proof')
+
+  // Tampered SET signature -> rejected
+  const badSet = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { tamperSet: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [badSet], opts).reason, 'invalid-inclusion-proof')
+
+  // Rekor entry canonicalizedBody does not bind this attestation -> rejected
+  const unbound = createSignedAttestation(pkg, { commit: sha, sha512Hex, tlogOptions: { unboundBody: true } })
+  assert.equal(verifyProvenanceAttestations(pkg, [unbound], opts).reason, 'invalid-inclusion-proof')
+
+  // Missing tlogEntries altogether -> rejected by default
+  const noTlog = createSignedAttestation(pkg, { commit: sha, sha512Hex, omitTlog: true })
+  assert.equal(verifyProvenanceAttestations(pkg, [noTlog], opts).reason, 'invalid-inclusion-proof')
+
+  // Wrong Rekor log public key -> rejected
+  const wrongRekor = createSignedAttestation(pkg, { commit: sha, sha512Hex })
+  const wrongRekorRes = verifyProvenanceAttestations(pkg, [wrongRekor], {
+    ...opts,
+    trustMaterial: { trustedRoots: [getTestFulcioCa().cert], tlogKeys: [] },
+  })
+  assert.equal(wrongRekorRes.verified, false)
+  assert.equal(wrongRekorRes.reason, 'invalid-inclusion-proof')
+
+  // Genuine valid proof with expired leaf BUT authenticated integratedTime inside leaf window -> passes
+  const historicalTimeSec = Math.floor((Date.now() - 5400_000) / 1000)
+  const validHistorical = createSignedAttestation(pkg, {
+    commit: sha,
+    sha512Hex,
+    expired: true,
+    tlogIntegratedTimeSec: historicalTimeSec,
+  })
+  const histRes = verifyProvenanceAttestations(pkg, [validHistorical], opts)
+  assert.equal(histRes.verified, true, JSON.stringify(histRes))
+  assert.equal(histRes.tlogVerified, true)
+  assert.ok(getTestRekorLog().logIdHex.length === 64)
+})
+
+test('F-02: production readProvenance fails closed when no trust material is configured and accepts SIGSTORE_TRUSTED_ROOT_PATH / protobuf TrustedRoot', async () => {
+  const { io } = fixture({ trustMaterial: undefined })
+  delete io.trustMaterial
+  const prevEnv = process.env.SIGSTORE_TRUSTED_ROOT_PATH
+  delete process.env.SIGSTORE_TRUSTED_ROOT_PATH
+  try {
+    await assert.rejects(release('verify', io), /missing-trust-root/)
+
+    // Invalid SIGSTORE_TRUSTED_ROOT_PATH fails closed with missing-trust-root
+    process.env.SIGSTORE_TRUSTED_ROOT_PATH = '/nonexistent/trusted_root.json'
+    await assert.rejects(release('verify', io), /missing-trust-root/)
+  } finally {
+    if (prevEnv !== undefined) process.env.SIGSTORE_TRUSTED_ROOT_PATH = prevEnv
+    else delete process.env.SIGSTORE_TRUSTED_ROOT_PATH
+  }
+
+  // Protobuf-decoded Sigstore TrustedRoot shape (Buffer rawBytes + Date validFor, matching @sigstore/tuf)
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const ca = getTestFulcioCa()
+  const rekor = getTestRekorLog()
+  const protobufTrustedRoot = {
+    certificateAuthorities: [
+      {
+        certChain: { certificates: [{ rawBytes: ca.der }] },
+        validFor: { start: new Date(Date.now() - 86400_000), end: new Date(Date.now() + 86400_000) },
+      },
+    ],
+    tlogs: [
+      {
+        logId: { keyId: rekor.logId },
+        publicKey: { rawBytes: rekor.spkiDer, validFor: { start: new Date(Date.now() - 86400_000) } },
+      },
+    ],
+  }
+  const verified = verifyProvenanceAttestations(
+    pkg,
+    [createSignedAttestation(pkg, { commit: sha, sha512Hex })],
+    {
+      expectedRepository: 'https://github.com/CurtisTong/nebis',
+      expectedWorkflow: '.github/workflows/release.yml',
+      expectedRef: 'refs/tags/v1.2.3',
+      trustMaterial: protobufTrustedRoot,
+    },
+  )
+  assert.equal(verified.verified, true, JSON.stringify(verified))
+  assert.equal(verified.tlogVerified, true)
+})
+
+test('F-02: production loader resolves npm-bundled @sigstore/tuf from the Node prefix and fails closed when missing', async () => {
+  const root = mkdtempSync(join(tmpdir(), 'nebis-sigstore-tuf-'))
+  try {
+    const fakeExec = join(root, 'bin', 'node')
+    const tufDir = join(root, 'lib', 'node_modules', 'npm', 'node_modules', '@sigstore', 'tuf', 'dist')
+    mkdirSync(join(root, 'bin'), { recursive: true })
+    mkdirSync(tufDir, { recursive: true })
+    writeFileSync(fakeExec, '')
+    const trustedRoot = getTestTrustedRootJson()
+    writeFileSync(
+      join(tufDir, 'index.js'),
+      `export async function getTrustedRoot() { return ${JSON.stringify(trustedRoot)} }\n`,
+    )
+    const material = await loadProductionTrustMaterial({
+      env: {},
+      allowTufFetch: true,
+      execPath: fakeExec,
+    })
+    assert.equal(material.__normalized, true)
+    assert.ok(material.trustedRoots.length > 0)
+
+    await assert.rejects(
+      () => loadProductionTrustMaterial({ env: {}, allowTufFetch: false, execPath: fakeExec }),
+      /missing-trust-root/,
+    )
+    await assert.rejects(
+      () => loadProductionTrustMaterial({ env: {}, allowTufFetch: true, execPath: join(root, 'absent', 'prefix', 'bin', 'node') }),
+      /missing-trust-root/,
+    )
+  } finally {
+    rmSync(root, { recursive: true, force: true })
+  }
 })

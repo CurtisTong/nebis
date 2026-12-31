@@ -19,7 +19,7 @@ import {
   verifyProvenanceAttestations,
   WORKSPACE_PACKAGES,
 } from '../../../.github/scripts/release.mjs'
-import { createSignedAttestation, getTestFulcioCa } from './support/slsa-attestation.mjs'
+import { createSignedAttestation, getTestTrustMaterial } from './support/slsa-attestation.mjs'
 
 const registry = 'https://registry.npmjs.org'
 const names = WORKSPACE_PACKAGES
@@ -74,6 +74,7 @@ function fixture({ versions = {}, filter = null } = {}) {
   const manifestsWritten = []
   const io = {
     filter,
+    trustMaterial: getTestTrustMaterial(),
     tag: 'v1.2.3',
     ref: 'refs/tags/v1.2.3',
     generatedAt: '2026-01-01T00:00:00.000Z',
@@ -405,7 +406,7 @@ test('REL-03: SLSA provenance rejects missing signature, forged signature, wrong
     expectedRepository: defaultRepo,
     expectedWorkflow: defaultWorkflow,
     expectedRef: 'refs/tags/v1.2.3',
-    trustedRoots: [getTestFulcioCa().cert],
+    trustMaterial: getTestTrustMaterial(),
   }
 
   // 1. Valid signature + certificate chain + workflow identity + payload -> verified

@@ -25,7 +25,7 @@ import {
   verifyProvenanceAttestations,
   WORKSPACE_PACKAGES,
 } from '../../../.github/scripts/release.mjs'
-import { createSignedAttestation } from './support/slsa-attestation.mjs'
+import { createSignedAttestation, getTestTrustMaterial } from './support/slsa-attestation.mjs'
 import { makeTeamRepo, skillBody } from './revocation-helpers.mjs'
 
 const REPO = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
@@ -523,13 +523,15 @@ test('REL-01 & REL-02: manifest packageDigest/gitHead consistency and SLSA prove
     createSignedAttestation(cliPkg, { sha512Hex: sha512, repository, commit, workflow, ref: 'refs/tags/v1.2.3', ...extra }),
   ]
 
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle(), { expectedRepository: repo, expectedWorkflow: wf }).verified, true)
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ omitSignature: true, omitVerificationMaterial: true }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  assert.equal(verifyProvenanceAttestations(cliPkg, [{ predicateType: 'https://slsa.dev/provenance/v1' }], { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ sha512: '0'.repeat(128) }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ repository: 'https://github.com/attacker/nebis' }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ commit: wrongSha }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
-  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ workflow: '.github/workflows/evil.yml' }), { expectedRepository: repo, expectedWorkflow: wf }).verified, false)
+  const trustMaterial = getTestTrustMaterial()
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle(), { expectedRepository: repo, expectedWorkflow: wf }).reason, 'missing-trust-root')
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle(), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, true)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ omitSignature: true, omitVerificationMaterial: true }), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
+  assert.equal(verifyProvenanceAttestations(cliPkg, [{ predicateType: 'https://slsa.dev/provenance/v1' }], { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ sha512: '0'.repeat(128) }), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ repository: 'https://github.com/attacker/nebis' }), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ commit: wrongSha }), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
+  assert.equal(verifyProvenanceAttestations(cliPkg, makeBundle({ workflow: '.github/workflows/evil.yml' }), { expectedRepository: repo, expectedWorkflow: wf, trustMaterial }).verified, false)
   // Missing provenance.commit or signatureVerified in manifest must be rejected (never silently skipped).
   const missingCommit = structuredClone(manifest)
   delete missingCommit.packages['@nebis/cli'].provenance.commit
