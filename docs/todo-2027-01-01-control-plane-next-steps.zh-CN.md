@@ -1,0 +1,88 @@
+# nebis 后续待办任务清单（RFC-0005 落地后）
+
+| 字段 | 内容 |
+| --- | --- |
+| **文档编号** | TODO-2027-01-01 |
+| **状态** | Active（按优先级跟踪） |
+| **基线提交** | `c18d1be`（`v0.6.9` + `RFC-0005` / `SPEC-29` ~ `SPEC-37` 已合入 `main`） |
+| **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
+
+> **口径说明**：`SPEC-29` ~ `SPEC-37` 的离线控制平面代码、测试、CI 模板、试点采集脚本与文档均已完成并推送至 `main`。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
+
+---
+
+## 0. 已完成基线（无需重复建设）
+
+- [x] **SPEC-29**：分级策略预设（`strict` / `balanced` / `permissive`）、`init --preset`、`remote team validate --explain`、账本 `policyDecisionChain` 与 `report --skill-admissions --provenance`
+- [x] **SPEC-30**：确定性依赖图与启发式扫描、能力声明 `nebis-skill-cap/v1`、本地 `skills.lock.json`（`skills pin|unpin|verify`）与导出篡改退出码 `3`
+- [x] **SPEC-31**：零依赖多目标策略编译器（`claude-code`、`codex`、`openshell`、`mcp-gateway`、`ahp`）
+- [x] **SPEC-32**：运行时证据导入（SARIF `advisory` + JSONL Declared vs Observed）、`skills quarantine|unquarantine|ingest`、`revoked-tokens.json` 与 `enforcementTier`
+- [x] **SPEC-33**：传递依赖闭包校验（环/缺失/隔离/拒绝/锁漂移）、损坏隔离记录 fail-closed、`export --pack`/`recall`/`skills` 一致隐藏与 `doctor --strict` / `status` 可观测性
+- [x] **SPEC-34 / SPEC-35**：Tier 1 宿主原生策略受控接线（`export --apply-host-policy` + `.bak` + `--uninstall`）与 Tier 2 后端回环验证脚本（`scripts/verify-runtime-backends.mjs`）
+- [x] **SPEC-36 / SPEC-37**：`nebis ui` / `nebis-ui` 控制面面板与两步隔离写回桥接、Windows 路径与 junction 加固、`windows-e2e` CI 矩阵扩展、30 秒控制面演示（`demo --mode control-plane`）、5 分钟 CI 模板与试点证据采集脚本（`scripts/collect-pilot-evidence.mjs`）
+
+---
+
+## 1. P0：近期必须完成（发版准备与真实环境验证）
+
+### 1.1 补齐真机三宿主与 Windows CI 实跑核对
+- [ ] **GitHub Actions `test.yml` 全绿确认**：在远端仓库确认本次推送（`c18d1be` 及之后）触发的 `test`（Node 20/22）、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）** 全部绿灯，记录首个真实的 Windows 控制面 CI 运行链接。
+- [ ] **补跑 Claude Code 真机 E2E**：本机已完成 Codex CLI `0.179.0` 与 opencode `2.6.4`（2027-01-01）回归；需在装有 Claude Code CLI 的机器补跑：
+  ```bash
+  node scripts/verify-host-e2e.mjs claude-code --json
+  node scripts/verify-cross-agent-reuse.mjs all --json
+  ```
+  并将脱敏结果同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
+
+### 1.2 `v0.7.0` 发版准备（按 SPEC-27 门禁执行）
+- [ ] **版本升版与兼容矩阵同步**：确认发版范围后，同步提升核心锁步组（`@nebis/cli`、`@nebis/nebis` 至 `0.7.0`）及有内容变更的外围包（`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode` 按独立 SemVer 检查），同步更新 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md) 与中英文 README。
+- [ ] **发布前本地演练**：运行 `npm run verify:install`、`npm test`、`npm run test:governance`、`npm run eval:gate` 及 `.github/workflows/release.yml` 的 `dry_run=true` 试运行，确认 `release-manifest.json` 校验通过后再打 tag 发布。
+- [ ] **仓库治理外部设置核对**（GitHub 网页端，代码不会自动修改）：确认 `main` 分支保护、`v*` / `@nebis/*@*` tag ruleset 与 `release` 环境人工审批已启用。
+
+### 1.3 阶段 1→2 真实团队试点与采用门槛验收（承接 PLAN-2026-12-26 轨道 A）
+- [ ] **招募并接入 ≥3 个独立真实团队仓库**：各团队按 [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) 启用 `balanced` 或 `strict` 预设（含 `requireSignature` / `requirePackageDigest` 或本地锁定）。
+- [ ] **采集真实拒绝与误报证据**：由各试点团队执行：
+  ```bash
+  node scripts/collect-pilot-evidence.mjs --team-dir <team-repo> --team-alias <alias> --json
+  ```
+  汇总至少 1 次真实不合规拒绝（退出码 `1` 或 `3`），核对 `validate` / `doctor --skills` / `export` 三入口无漂移。
+- [ ] **填写反馈表并更新门槛结论**：将脱敏行填入 [试点反馈表](./pilot-feedback-template.zh-CN.md)，由维护者核对原始产物并在 [RFC-0003](./rfc-0003-agent-skills-trust-positioning.zh-CN.md) 修订记录中更新阶段 1→2 门槛状态。
+
+---
+
+## 2. P1：中期演进（真机外部执行面联调与体验深化）
+
+### 2.1 真实 Tier 2 外部运行时端到端联调（`--real`）
+- [ ] **OpenShell 真机验证**：在安装 OpenShell（Linux / 容器环境）的机器上执行：
+  ```bash
+  node scripts/verify-runtime-backends.mjs --backend openshell --real --json
+  ```
+  验证 `<store>/policies/openshell.yaml` 可被真实 OpenShell 直接加载，并将真实沙箱 trace 回流至 `nebis skills ingest --file <trace> --write`，根据真实格式差异微调 `policy-compiler.ts` 与 `runtime-evidence.ts`。
+- [ ] **Conduit Gateway / MCP 网关真机验证**：在安装 Conduit Gateway（或兼容 MCP 网关）的环境执行：
+  ```bash
+  node scripts/verify-runtime-backends.mjs --backend conduit --real --json
+  ```
+  验证 `<store>/policies/mcp-gateway.json` 与 `<store>/policies/revoked-tokens.json` 的真实工具策略执行、污点阻断与会话冻结。
+- [ ] **外部扫描器 SARIF 真机样例回归**：使用真实 Cisco Skill Scanner / Snyk Agent Scan 产出的脱敏 SARIF 2.1.0 文件，验证 `nebis skills ingest` 的规则映射、技能路径提取与 `advisory` 展示准确性。
+
+### 2.2 宿主策略接线与多宿主扩展
+- [ ] **验证 Claude Code / Codex 真机读取编译策略**：在真机运行 `nebis export --tool claude-code --policy-target claude-code --apply-host-policy --write` 后，实际触发 Claude Code 验证 `.claude/settings.local.json` 的 `permissions.allow` / `deny` 生效情况，并根据最新宿主 schema 校正规则语法。
+- [ ] **opencode / 其他宿主原生策略映射评估**：在 opencode 2.x 提供稳定工具权限配置 schema 后，评估将 `opencode` 纳入 Tier 1 `--apply-host-policy` 目标。
+
+### 2.3 真实用户首次体验与效果评估（L3）
+- [ ] **真实新用户 15 分钟首次闭环测试**：按 [首次使用闭环指南](./guides/first-value.zh-CN.md) 与 `nebis demo --mode control-plane` 收集外部新用户的耗时、概念负担与报错清晰度反馈，精简冗余提示。
+- [ ] **按需收集真实 L3 基线对照数据**：在有真实团队场景时，按 [Replay、验证等级与 Promotion 指南](./guides/replay-and-promotion.zh-CN.md) 记录至少 1 组可复核的真实任务对照数据（不以合成 `eval:gate` 替代 L3）。
+
+---
+
+## 3. P2：条件触发任务（须先满足 P0/P1 前置门槛）
+
+> **铁律**：以下事项均不得破坏 `@nebis/cli` 零运行时依赖、零网络、零模型调用、零常驻进程与 12 核心命令 + 3 分组约束（`packages/cli/test/rfc-guards.mjs`）。
+
+- [ ] **独立可选外围伴侣包（仅当试点团队明确提出“一键拉起沙箱/网关”需求时）**：
+  - 沿用 `@nebis/provider-gbrain` / `@nebis/dsh` / `@nebis/opencode` 的协议解耦模式，另立独立包（如 `@nebis/runtime-openshell`、`@nebis/gateway-mcp`），由外围包消费 `<store>/policies/` 与 `<store>/policies/revoked-tokens.json` 并回灌运行日志至 `nebis skills ingest`，严禁引入 `@nebis/cli` 内核。
+- [ ] **离线 Provenance 外部签名与 Sigstore/Cosign 互操作**：
+  - 为 `nebis report --skill-admissions --provenance` 产出的 `nebis-admission-provenance/v1` 增加离线 Ed25519 签名命令选项（复用 `ops ledger checkpoint` 的外部密钥模式）或 CI 侧 Cosign/in-toto DSSE 封装模板。
+- [ ] **跨项目/跨团队集中策略看板数据契约（面向 AI Coding Platform）**：
+  - 扩展 [平台集成契约](./platform-integration.zh-CN.md)，把 `securityControlPlane`、`policyDecisionChain` 与 `admission-provenance/v1` 纳入平台消费面标准 schema。
+- [ ] **大规模存储索引评估**：仅当真实存储规模超过当前性能基线（`20k` 记忆 / `80k` 账本行，`npm run bench`）时，再评估是否引入可重建的派生索引。

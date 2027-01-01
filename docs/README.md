@@ -39,6 +39,7 @@
 - [RFC-0003：定位调整为 Agent Skills 供应链与采纳闸门](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)：C1–C4 信任能力边界与分阶段门槛（阶段 0–2 已实现，阶段 1→2 采用门槛待试点验证，阶段 3 未启动）。
 - [RFC-0004：Monorepo 渐进迁移至 TypeScript 实施计划](./rfc-0004-typescript-migration.zh-CN.md) · [TS 迁移执行交接记录](./ts-migration-handoff.zh-CN.md)：Phase 0–4 迁移与类型硬化已完成。
 - [RFC-0005：全生命周期默认安全控制平面](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md)：分级策略预设、依赖图与 Lockfile、宿主无关策略编译、运行证据回流与隔离闭环、Tier 1 宿主策略接线、Tier 2 后端回环校验、UI 控制面面板与 Windows CI 加固（SPEC-29 ~ SPEC-37 已落地；保持离线内核与证据边界）。
+- [后续待办任务清单（2027-01-01，RFC-0005 落地后）](./todo-2027-01-01-control-plane-next-steps.zh-CN.md)：P0（Windows CI 实跑、Claude Code 真机 E2E、`v0.7.0` 发版准备、阶段 1→2 团队试点）、P1（OpenShell/Conduit `--real` 真机联调与宿主策略实测）与 P2（条件触发外围伴侣包与 Provenance 签名互操作）。
 - [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md) · [阶段 2 后续规划：采用门槛验证与阶段 3 决策](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [社区调研备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md)
 
 ### 2026-12-29 审计修复规格（SPEC-21…SPEC-28）
