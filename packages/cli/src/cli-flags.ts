@@ -23,6 +23,10 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     exact: 'restore',
     skills: 'doctor',
     'skill-admissions': 'report',
+    preset: 'init',
+    'policy-target': 'export',
+    explain: 'team',
+    provenance: 'report',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.
@@ -43,10 +47,10 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     examples: ['ui', 'replay', 'mcp'],
     kind: ['add', 'import', 'trace'],
     days: ['ui', 'explain', 'gaps', 'health', 'improve', 'knowledge', 'patterns', 'recurrence', 'report', 'skills', 'stale'],
-    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge', 'ledger'],
+    file: ['add', 'import', 'proposal', 'propose', 'improve', 'patterns', 'skill-audit', 'stale', 'ui', 'knowledge', 'ledger', 'skills'],
     tool: ['add', 'adapters', 'export', 'hook', 'record', 'usage', 'gaps', 'import', 'recall', 'setup'],
     source: ['hook', 'record', 'usage', 'import'],
-    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'backup', 'restore', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor'],
+    write: ['ui', 'adapters', 'export', 'setup', 'gc', 'backup', 'restore', 'promote', 'corrections', 'knowledge', 'import', 'mcp', 'publish', 'recall', 'report', 'doctor', 'skills'],
     force: ['proposal', 'publish', 'promote', 'knowledge'],
     all: ['export', 'proposal', 'publish'],
     rollback: ['audit', 'schedule', 'knowledge'],
@@ -78,8 +82,8 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
   if (flags['valid-until'] !== undefined && command !== 'add' && !(command === 'knowledge' && args[0] === 'govern')) {
     return '--valid-until is only for add or knowledge govern'
   }
-  if (flags.reason !== undefined && command !== 'proposal' && !(command === 'audit' && flags.rollback) && !(command === 'knowledge' && args[0] === 'govern')) {
-    return '--reason is only for proposal, audit --rollback or knowledge govern'
+  if (flags.reason !== undefined && command !== 'proposal' && command !== 'skills' && !(command === 'audit' && flags.rollback) && !(command === 'knowledge' && args[0] === 'govern')) {
+    return '--reason is only for proposal, audit --rollback or knowledge govern, or skills quarantine/unquarantine'
   }
   if (flags.action !== undefined && !(command === 'knowledge' && args[0] === 'govern')) {
     return '--action is only for knowledge govern'
@@ -108,5 +112,8 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
   }
   if (flags['expect-attempt'] !== undefined && (!flags['expect-batch'] || !/^\d+$/.test(flags['expect-attempt']))) {
     return '--expect-attempt requires --expect-batch and a nonnegative integer'
+  }
+  if (flags.provenance && !flags['skill-admissions']) {
+    return '--provenance requires report --skill-admissions'
   }
 }

@@ -12,6 +12,7 @@ import path from 'node:path'
 import { INDEX_SKILL, tierOf } from './export.js'
 import { dayOf, lifecycleOf } from './lifecycle.js'
 import { discoverProjectRoot, shouldPromote } from './scope.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
 import { admittedTeamSkills } from './skill-trust.js'
 import { teamForConfig } from './team.js'
 import { ValidationError, assertSkillName, assertVersionHash } from './validate.js'
@@ -81,12 +82,27 @@ export function cmdSkills(flags: CliFlags, cwd: string) {
   // `doctor --skills` (the diagnostic report), not in the loadable skill list.
   const teamView = team.configured ? admittedTeamSkills(config, { cwd }) : null
   const teamSkills = teamView?.admitted ?? []
+  const quarantinedProject = readQuarantinedSkills('project', { cwd })
+  const quarantinedUser = readQuarantinedSkills('user', { cwd })
+  const quarantinedByScope: Record<string, Record<string, unknown>> = {
+    project: quarantinedProject,
+    user: quarantinedUser,
+  }
+  const quarantinedTeamNames = new Set([
+    ...Object.keys(quarantinedProject),
+    ...Object.keys(quarantinedUser),
+  ])
   const order = ['project', 'team', 'user', 'builtin'].filter(
     (scope) => scope !== 'team' || team.configured,
   )
   const rows: SkillScopeRow[] = order.map((scope) => ({
     scope,
-    skills: scope === 'team' ? teamSkills.map((skill) => skill.name) : listSkills(scope, { cwd }),
+    skills:
+      scope === 'team'
+        ? teamSkills.map((skill) => skill.name).filter((name) => !quarantinedTeamNames.has(name))
+        : listSkills(scope, { cwd }).filter(
+            (name) => !(scope === 'project' || scope === 'user') || !quarantinedByScope[scope][name],
+          ),
     tiers: {},
   }))
   // How each skill is loaded: `core` is linked into the tool directory, `domain`

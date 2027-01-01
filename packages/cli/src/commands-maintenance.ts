@@ -9,10 +9,27 @@
 import os from 'node:os'
 import { applyGc, planGc } from './gc.js'
 import { JSONL_TAIL_STATES, StoreRecoveryError, assertNoPendingStoreTx, initScope, inspectJsonlTail, layout, withStoreLock } from './store.js'
-import { exists } from './util.js'
+import { exists, readJson, writeJson } from './util.js'
 import { EXIT_CODES, assertProjectDirectory, die, finish, out, resolveContext } from './cli-core.js'
+import { DEFAULT_SECURITY_PRESET, SECURITY_PRESETS, normalizeSecurityPreset } from './policy-presets.js'
+import { checkConfigValues } from './risk-config.js'
 import type { GcApplyResult } from './gc.js'
 import type { CliFlags } from './types.js'
+
+function readValidConfigKeys(file: string): Record<string, unknown> {
+  if (!exists(file)) return {}
+  try {
+    const parsed = readJson<unknown>(file, null)
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return {}
+    const valid: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(parsed as Record<string, unknown>)) {
+      if (checkConfigValues({ [key]: value }).length === 0) valid[key] = value
+    }
+    return valid
+  } catch {
+    return {}
+  }
+}
 
 interface InitWarning {
   code: string
@@ -31,9 +48,20 @@ export function cmdInit(flags: CliFlags, cwd: string) {
   const scope = flags.scope ?? 'project'
   if (scope === 'team') die('the team source is read-only; nothing writes to it', 2)
   if (!['project', 'user'].includes(scope)) die(`invalid --scope: ${scope}`, 2)
+  const requestedPreset = flags.preset === undefined ? undefined : normalizeSecurityPreset(flags.preset)
+  if (flags.preset !== undefined && requestedPreset === null) {
+    die(`invalid --preset: ${flags.preset} (known: ${SECURITY_PRESETS.join(', ')})`, 2)
+  }
   assertProjectDirectory(scope, cwd)
   const { created, root } = initScope(scope, { cwd })
-  const ledger = layout(scope, { cwd }).ledger
+  const paths = layout(scope, { cwd })
+  const existingConfig = readValidConfigKeys(paths.config)
+  const effectivePreset =
+    requestedPreset ?? normalizeSecurityPreset(existingConfig.SECURITY_PRESET) ?? DEFAULT_SECURITY_PRESET
+  if (requestedPreset !== null && requestedPreset !== undefined) {
+    writeJson(paths.config, { ...existingConfig, SECURITY_PRESET: requestedPreset })
+  }
+  const ledger = paths.ledger
   const tail = inspectJsonlTail(ledger)
   const warnings: InitWarning[] =
     tail.state === JSONL_TAIL_STATES.TORN
@@ -57,12 +85,13 @@ export function cmdInit(flags: CliFlags, cwd: string) {
   const header = `${created ? 'created' : 'exists'}  ${scope}  ${root}`
   const text = [
     header,
+    `preset  ${effectivePreset}`,
     ...warnings.flatMap((warning) => [
       `WARNING — ${warning.detail}`,
       `  ${warning.advice}`,
     ]),
   ].join('\n')
-  out({ scope, root, created, warnings }, flags.json, text)
+  out({ scope, root, created, preset: effectivePreset, warnings }, flags.json, text)
 }
 
 export function cmdGc(flags: CliFlags, cwd: string) {

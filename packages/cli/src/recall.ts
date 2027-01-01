@@ -13,6 +13,7 @@ import { chineseText } from './locale.js'
 import { findProjectRoot, type ResolvedConfig } from './scope.js'
 import { exposureKey, sessionHistory, appendExposure, versionedId, type ExposureKey } from './exposure-key.js'
 import { layout, listSkills, memoryHash, readMemory, readSkill, withStoreLock } from './store.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
 import { admittedTeamSkills } from './skill-trust.js'
 import { isNameLevelRevocation, teamForConfig } from './team.js'
 import { oneLine } from './text.js'
@@ -563,11 +564,18 @@ function lookup(text: string, cwd: string, scopes: string[], limit: number, { no
       : listSkills(scope, { cwd }).map((name: string) => ({
           name, file: path.join(layout(scope, { cwd }).skills, name, 'SKILL.md'),
         }))
+    const quarantinedSkills =
+      scope === 'project' || scope === 'user' ? readQuarantinedSkills(scope, { cwd }) : {}
     for (const skill of skills) {
       const { name, file } = skill
       if (scope === 'project' && mandatoryTeamSkills.has(name)) continue
       if ((scope === 'project' || scope === 'user') && teamBlockedNames.has(name)) {
         warnings.push(`${scope}: skill ${name} matches a team revoked/denied skill and is not recalled (crossScope)`)
+        continue
+      }
+      if ((scope === 'project' || scope === 'user') && quarantinedSkills[name]) {
+        warnings.push(`${scope}: skill ${name} is quarantined and is not recalled`)
+        seenSkills.add(name)
         continue
       }
       if (seenSkills.has(name)) continue

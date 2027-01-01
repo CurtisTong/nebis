@@ -120,6 +120,12 @@ export interface StatusPayload {
   scopes: StatusScopeRow[]
   activeScope: string
   team: StatusTeamSummary
+  securityControlPlane: {
+    preset: string
+    enforcementTier: string
+    pinnedSkills: number
+    quarantinedSkills: number
+  }
   counter: StatusCounter
   counters: { project: StatusCounter; user: StatusCounter }
   reflectionDue: boolean

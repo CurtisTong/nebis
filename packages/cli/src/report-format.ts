@@ -189,5 +189,16 @@ export function formatReport(report: ReportPayload): string {
       )
     }
   }
+  if (report.provenance) {
+    const provenance = report.provenance
+    lines.push(
+      '',
+      locale === 'zh' ? '离线 Provenance 声明:' : 'offline provenance statement:',
+      `  format=${provenance.format}  predicateType=${provenance.predicateType}  preset=${provenance.predicate.preset}`,
+      `  subjects=${provenance.subject.length}  decisions=${provenance.predicate.decisions.length}  ` +
+        `team=${oneLine(provenance.predicate.teamId ?? 'unknown', 80)}  policyHash=${oneLine(provenance.predicate.policyHash ?? 'unknown', 80)}  ` +
+        `generatedAt=${provenance.predicate.generatedAt}`,
+    )
+  }
   return lines.join('\n')
 }

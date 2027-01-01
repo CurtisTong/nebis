@@ -53,5 +53,6 @@
   "PUBLISH_ALLOW_SKILLS": false,
   "PUBLISH_DENY_PROJECTS": [],
   "PUBLISH_SLUG_PREFIX": "nebis",
-  "REMOTE_PROVIDER": null
+  "REMOTE_PROVIDER": null,
+  "SECURITY_PRESET": "balanced"
 }

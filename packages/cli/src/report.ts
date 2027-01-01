@@ -58,6 +58,8 @@ import { writeReport } from './report-html.js'
 import { formatReport } from './report-format.js'
 import { SkillAuditError, buildSkillAdmissionsReport } from './skill-admission-audit.js'
 import type { SkillAdmissionsReport } from './skill-admission-audit.js'
+import { buildAdmissionProvenance } from './skill-admission.js'
+import { normalizeSecurityPreset } from './policy-presets.js'
 import {
   coverageOf,
   dayOf,
@@ -98,6 +100,7 @@ export interface BuildReportOptions {
   now?: number
   locale?: string
   includeSkillAdmissions?: boolean
+  includeProvenance?: boolean
 }
 
 /**
@@ -106,7 +109,7 @@ export interface BuildReportOptions {
  */
 export function buildReport(
   scope: string,
-  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false }: BuildReportOptions = {},
+  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false, includeProvenance = false }: BuildReportOptions = {},
 ): ReportPayload {
   const warnings: string[] = []
   const retention: ReportPayload['retention'] = {
@@ -562,6 +565,25 @@ export function buildReport(
       untilMs: now,
       days: windowDays,
     })
+    if (includeProvenance) {
+      let chainPreset: string | undefined
+      for (let index = payload.skillAdmissions.events.length - 1; index >= 0; index -= 1) {
+        const eventPreset = payload.skillAdmissions.events[index]?.policyDecisionChain?.preset
+        if (typeof eventPreset === 'string' && eventPreset !== '') {
+          chainPreset = eventPreset
+          break
+        }
+      }
+      const preset =
+        normalizeSecurityPreset(chainPreset) ??
+        normalizeSecurityPreset(config.SECURITY_PRESET) ??
+        undefined
+      payload.provenance = buildAdmissionProvenance(payload.skillAdmissions, {
+        scope,
+        preset,
+        generatedAt: new Date(now).toISOString(),
+      })
+    }
   }
   return payload
 }
@@ -586,6 +608,7 @@ export function cmdReport(flags: CliFlags, cwd: string) {
       config,
       locale: resolveLocale(flags.locale),
       includeSkillAdmissions: Boolean(flags['skill-admissions']),
+      includeProvenance: Boolean(flags.provenance),
     })
   } catch (err) {
     if (err instanceof SkillAuditError) die(err.message, 3)

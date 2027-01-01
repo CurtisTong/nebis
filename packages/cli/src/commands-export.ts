@@ -16,13 +16,19 @@ import { activeMemory, lifecycleOf } from './lifecycle.js'
 import { discoverProjectRoot } from './scope.js'
 import { revocationTimeOf, revocationUpdatedAt, teamForConfig, writeTeamStateCache } from './team.js'
 import type { TeamRevoked } from './team.js'
-import { preflightTeamHostExport } from './skill-admission.js'
+import { preflightLocalSkillClosure, preflightLocalSkillLock, preflightLocalSkillQuarantine, preflightTeamHostExport } from './skill-admission.js'
+import { diagnoseLocalSkills } from './skill-trust.js'
+import { explainEffectivePolicy } from './policy-presets.js'
+import { POLICY_TARGETS, compilePolicies, parsePolicyTargets, writeCompiledPolicies } from './policy-compiler.js'
+import { computeSkillPackage } from './skill-package.js'
+import { canonicalJson } from './skill-deps.js'
 import { SKILL_NAME, ValidationError } from './validate.js'
 import { StoreRecoveryError, appendLedger, assertNoPendingStoreTx, layout, listSkills, readMemory, readSkill, skillDir, withStoreLock } from './store.js'
-import { exists } from './util.js'
+import { exists, sha256 } from './util.js'
 import { createZip } from './zip.js'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.js'
 import { cmdExportPack } from './export-pack.js'
+import type { CompilePolicySkillEntry } from './policy-compiler.js'
 import type { AppliedExportPlan } from './export.js'
 import type { ExportTarget } from './export-links.js'
 import type { LoadedTeam } from './team.js'
@@ -86,6 +92,298 @@ function memoryNoteSuffix(memory: MemoryNoteMemory) {
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
 
+function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: string; cwd: string; home: string }) {
+  const requested = parsePolicyTargets(String(flags['policy-target'] ?? ''))
+  if (!requested) {
+    die(
+      `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+      2,
+    )
+  }
+  const config = loadConfig(cwd, home)
+  const resolvedTeam = teamForConfig(config, { cwd, home })
+  const preflight = preflightTeamHostExport({
+    config,
+    scope,
+    cwd,
+    home,
+    team: resolvedTeam,
+    source: 'export',
+  })
+  const teamTrust = preflight.skillTrust
+  const blocking = preflight.blocking
+  const localLockPreflight = preflightLocalSkillLock({
+    config,
+    scope,
+    cwd,
+    home,
+    source: 'export',
+  })
+  const localQuarantinePreflight = preflightLocalSkillQuarantine({
+    config,
+    scope,
+    cwd,
+    home,
+    source: 'export',
+  })
+  const localClosurePreflight = preflightLocalSkillClosure({
+    config,
+    scope,
+    cwd,
+    home,
+    source: 'export',
+  })
+  const teamAdmissionRefusal = Boolean(teamTrust && !blocking.ok)
+  const localLockRefusal = Boolean(flags.write && !localLockPreflight.ok)
+  const localQuarantineRefusal = Boolean(flags.write && !localQuarantinePreflight.ok)
+  const localClosureRefusal = Boolean(flags.write && !localClosurePreflight.ok)
+  const admissionRefusal = teamAdmissionRefusal || localLockRefusal || localQuarantineRefusal || localClosureRefusal
+  const localLockIssueCodes = [...new Set(localLockPreflight.issues.map((issue) => issue.code))]
+  const localLockNames = [
+    ...new Set([
+      ...localLockPreflight.verification.drifted,
+      ...localLockPreflight.verification.missing,
+      ...localLockPreflight.verification.unpinned,
+    ]),
+  ]
+  const localClosureCodes = [
+    ...new Set(localClosurePreflight.decisions.flatMap((entry) => entry.reasons)),
+  ]
+  const refusalNames = [
+    ...new Set([
+      ...blocking.deniedSkills,
+      ...blocking.unknownSkills,
+      ...(blocking.revokedSkills ?? []),
+      ...(localLockRefusal ? localLockNames : []),
+      ...(localQuarantineRefusal ? localQuarantinePreflight.quarantined : []),
+      ...(localClosureRefusal ? localClosurePreflight.denied : []),
+    ]),
+  ]
+  const refusalMessage = localQuarantineRefusal
+    ? `local skill quarantine refused: ${localQuarantinePreflight.quarantined.join(', ') || 'quarantined skill'} (skill-quarantined)`
+    : localClosureRefusal
+      ? `local skill dependency closure refused: ${localClosurePreflight.denied.join(', ') || 'skill'} ` +
+        `(${localClosureCodes.join(', ') || 'dependency-node-missing'})`
+      : localLockRefusal
+        ? `local skill lock refused: ${localLockNames.join(', ') || 'skills.lock.json'} ` +
+          `(${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`
+        : teamAdmissionRefusal
+          ? `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
+            `(${blocking.blockingReasons.join(', ') || 'unknown'})`
+          : null
+
+  if (admissionRefusal) {
+    const storeRoot = layout(scope, { cwd, home }).root
+    if (flags.write) {
+      try {
+        withStoreLock(
+          scope,
+          () => {
+            assertNoPendingStoreTx(scope, { cwd, home })
+            const record = localQuarantineRefusal
+              ? localQuarantinePreflight.ledgerRecord ?? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+              : localClosureRefusal
+                ? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+                : localLockRefusal
+                  ? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+                  : preflight.ledgerRecord
+            if (record) appendLedger(scope, record, { cwd, home })
+            if (resolvedTeam.usable) writeTeamStateCache({ cwd, home, team: resolvedTeam })
+          },
+          { cwd, home },
+        )
+      } catch (err) {
+        if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
+        throw err
+      }
+    }
+    const payload = {
+      scope,
+      dryRun: !flags.write,
+      compiledPolicies: null,
+      skillTrust: teamTrust,
+      admissionResult: teamTrust?.admissionResult ?? null,
+      ...(localLockPreflight.applicable || !localLockPreflight.ok
+        ? { localSkillLock: localLockPreflight }
+        : {}),
+      ...(localQuarantinePreflight.applicable || !localQuarantinePreflight.ok
+        ? { localSkillQuarantine: localQuarantinePreflight }
+        : {}),
+      ...(localClosurePreflight.applicable || !localClosurePreflight.ok
+        ? { localSkillClosure: localClosurePreflight }
+        : {}),
+    }
+    const lines = [
+      localQuarantineRefusal
+        ? 'export policies refused — local skill quarantine'
+        : localClosureRefusal
+          ? 'export policies refused — local skill dependency closure'
+          : localLockRefusal
+            ? 'export policies refused — local skill lock'
+            : 'export policies refused — team admission gate',
+      `scope: ${scope}`,
+      ...(!localLockPreflight.ok
+        ? [
+            `local skill lock: refused (${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`,
+          ]
+        : []),
+      ...(localQuarantineRefusal
+        ? [`local skill quarantine: refused (${localQuarantinePreflight.quarantined.join(', ')}) [skill-quarantined]`]
+        : []),
+      ...(localClosureRefusal
+        ? [
+            `local skill dependency closure: refused (${localClosurePreflight.denied.join(', ')}) ` +
+              `[${localClosureCodes.join(', ') || 'dependency-node-missing'}]`,
+          ]
+        : []),
+      `refused: ${refusalMessage}`,
+    ]
+    return finish(payload, flags.json, lines.join('\n'), {
+      code: EXIT_CODES.REFUSED,
+      error: refusalMessage,
+    })
+  }
+
+  const explanation = explainEffectivePolicy({
+    preset: config.SECURITY_PRESET,
+    teamPolicy: resolvedTeam.policy ?? null,
+    localConfig: config,
+  })
+  const preset = explanation.preset
+  const localReports = diagnoseLocalSkills({ cwd, home, scopes: [scope], preset })
+  const entries: CompilePolicySkillEntry[] = []
+  for (const skill of teamTrust?.skills ?? []) {
+    entries.push(skill as unknown as CompilePolicySkillEntry)
+  }
+  for (const report of localReports) {
+    for (const skill of report.skills) {
+      let packageDigest =
+        typeof (skill as { packageDigest?: unknown }).packageDigest === 'string'
+          ? ((skill as { packageDigest: string }).packageDigest)
+          : null
+      if (!packageDigest) {
+        try {
+          const skillScope = typeof skill.scope === 'string' ? skill.scope : scope
+          const pkg = computeSkillPackage(skillDir(skillScope, skill.skill, { cwd, home }))
+          if (pkg.ok && pkg.digest) packageDigest = pkg.digest
+        } catch {
+          packageDigest = null
+        }
+      }
+      const capabilities = skill.capabilities as { digest?: unknown } | undefined
+      entries.push({
+        ...(skill as unknown as CompilePolicySkillEntry),
+        packageDigest,
+        ...(typeof capabilities?.digest === 'string' ? { capabilityDigest: capabilities.digest } : {}),
+      })
+    }
+  }
+  const manifest = resolvedTeam.manifest as { id?: unknown } | null | undefined
+  const teamId =
+    teamTrust?.source?.manifestId ??
+    (manifest && typeof manifest.id === 'string' ? manifest.id : null)
+  const teamPolicyHash = teamTrust?.source?.policyHash ?? null
+  const policyHash =
+    typeof teamPolicyHash === 'string' && teamPolicyHash !== ''
+      ? teamPolicyHash
+      : sha256(
+          canonicalJson({
+            preset,
+            capabilityDefault: explanation.effective.capabilityDefault,
+            runtimeViolationAction: explanation.effective.runtimeViolationAction,
+          }),
+        )
+  const generatedAt = new Date().toISOString()
+  const artifacts = compilePolicies(
+    {
+      skills: entries,
+      preset,
+      policyHash,
+      teamId,
+      generatedAt,
+      policy: explanation.effective,
+    },
+    requested,
+  )
+  const storeRoot = layout(scope, { cwd, home }).root
+  let writeResult = writeCompiledPolicies(storeRoot, artifacts, { write: false })
+  if (flags.write) {
+    try {
+      withStoreLock(
+        scope,
+        () => {
+          assertNoPendingStoreTx(scope, { cwd, home })
+          if (teamTrust && preflight.ledgerRecord) {
+            appendLedger(scope, preflight.ledgerRecord, { cwd, home })
+          }
+          if (resolvedTeam.usable) writeTeamStateCache({ cwd, home, team: resolvedTeam })
+          writeResult = writeCompiledPolicies(storeRoot, artifacts, { write: true })
+          appendLedger(
+            scope,
+            {
+              ts: generatedAt,
+              scope,
+              event: 'policy:compiled',
+              preset,
+              policyHash,
+              targets: artifacts.map((artifact) => artifact.target),
+              files: writeResult.files.map((file) => ({
+                target: file.target,
+                path: file.path,
+                sha256: file.sha256,
+                enforcementTier: file.enforcementTier,
+              })),
+            },
+            { cwd, home },
+          )
+        },
+        { cwd, home },
+      )
+    } catch (err) {
+      if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
+      throw err
+    }
+  }
+  const compiledPolicies = {
+    dryRun: !flags.write,
+    wouldWrite: !flags.write,
+    written: Boolean(flags.write),
+    preset,
+    policyHash,
+    teamId,
+    generatedAt,
+    targetDir: writeResult.targetDir,
+    targets: requested,
+    files: writeResult.files.map((file) => ({
+      target: file.target,
+      filename: file.filename,
+      path: file.path,
+      sha256: file.sha256,
+      enforcementTier: file.enforcementTier,
+    })),
+  }
+  const payload = {
+    scope,
+    dryRun: !flags.write,
+    compiledPolicies,
+    skillTrust: teamTrust,
+    admissionResult: teamTrust?.admissionResult ?? null,
+  }
+  const lines = [
+    flags.write
+      ? 'export policies (files written)'
+      : 'export policies plan (dry run — add --write to apply)',
+    `scope: ${scope}`,
+    `preset: ${preset}`,
+    `policyHash: ${policyHash}`,
+    ...(teamId ? [`teamId: ${teamId}`] : []),
+    ...writeResult.files.map(
+      (file) => `  ${file.target}  ${file.enforcementTier}  ${file.path}  sha256=${file.sha256}`,
+    ),
+  ]
+  return finish(payload, flags.json, lines.join('\n'))
+}
+
 export function cmdExport(flags: CliFlags, cwd: string) {
   if (flags.pack !== undefined) return cmdExportPack(flags, cwd)
   if (flags.out !== undefined) die('--out requires export --pack', 2)
@@ -96,6 +394,9 @@ export function cmdExport(flags: CliFlags, cwd: string) {
   const base = scope === 'project' ? discoverProjectRoot(cwd, { home }) : cwd
   if (!exists(layout(scope, { cwd: base, home }).root)) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
+  }
+  if (flags['policy-target'] !== undefined) {
+    return cmdExportPolicyTargets(flags, { scope, cwd: base, home })
   }
   let targets: ExportTarget[] | null
   try {
@@ -169,18 +470,65 @@ export function cmdExport(flags: CliFlags, cwd: string) {
   })
   const teamTrust = preflight.skillTrust
   const blocking = preflight.blocking
-  const admissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
+  const localLockPreflight = preflightLocalSkillLock({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export',
+  })
+  const localQuarantinePreflight = preflightLocalSkillQuarantine({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export',
+  })
+  const localClosurePreflight = preflightLocalSkillClosure({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export',
+  })
+  const teamAdmissionRefusal = Boolean(!flags.uninstall && teamTrust && !blocking.ok)
+  const localLockRefusal = Boolean(!flags.uninstall && flags.write && !localLockPreflight.ok)
+  const localQuarantineRefusal = Boolean(!flags.uninstall && flags.write && !localQuarantinePreflight.ok)
+  const localClosureRefusal = Boolean(!flags.uninstall && flags.write && !localClosurePreflight.ok)
+  const admissionRefusal = teamAdmissionRefusal || localLockRefusal || localQuarantineRefusal || localClosureRefusal
+  const localLockIssueCodes = [...new Set(localLockPreflight.issues.map((issue) => issue.code))]
+  const localLockNames = [
+    ...new Set([
+      ...localLockPreflight.verification.drifted,
+      ...localLockPreflight.verification.missing,
+      ...localLockPreflight.verification.unpinned,
+    ]),
+  ]
+  const localClosureCodes = [
+    ...new Set(localClosurePreflight.decisions.flatMap((entry) => entry.reasons)),
+  ]
   const refusalNames = [
     ...new Set([
       ...blocking.deniedSkills,
       ...blocking.unknownSkills,
       ...(((blocking as { revokedSkills?: string[] }).revokedSkills) ?? []),
+      ...(localLockRefusal ? localLockNames : []),
+      ...(localQuarantineRefusal ? localQuarantinePreflight.quarantined : []),
+      ...(localClosureRefusal ? localClosurePreflight.denied : []),
     ]),
   ]
-  const refusalMessage = admissionRefusal
-    ? `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
-      `(${blocking.blockingReasons.join(', ') || 'unknown'})`
-    : null
+  const refusalMessage = localQuarantineRefusal
+    ? `local skill quarantine refused: ${localQuarantinePreflight.quarantined.join(', ') || 'quarantined skill'} (skill-quarantined)`
+    : localClosureRefusal
+      ? `local skill dependency closure refused: ${localClosurePreflight.denied.join(', ') || 'skill'} ` +
+        `(${localClosureCodes.join(', ') || 'dependency-node-missing'})`
+      : localLockRefusal
+        ? `local skill lock refused: ${localLockNames.join(', ') || 'skills.lock.json'} ` +
+          `(${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`
+        : teamAdmissionRefusal
+          ? `team skill admission refused: ${refusalNames.join(', ') || 'team source'} ` +
+            `(${blocking.blockingReasons.join(', ') || 'unknown'})`
+          : null
   const teamRevokedEntries = normalizeRevocations(resolvedTeam.revoked ?? [])
   const revokedUpdatedAt = revocationUpdatedAt(teamRevokedEntries)
   const revocationWarnings = teamRevokedEntries.length > 0 && teamRevokedEntries.some((entry) => !revocationTimeOf(entry))
@@ -211,7 +559,14 @@ export function cmdExport(flags: CliFlags, cwd: string) {
   const effectiveTeamSkills = flags.uninstall || !admittedNames
     ? (team.skills ?? [])
     : (team.skills ?? []).filter((skill) => admittedNames.has(skill.name))
-  const admissionLedgerRecord = () => preflight.ledgerRecord
+  const admissionLedgerRecord = () =>
+    localQuarantineRefusal
+      ? localQuarantinePreflight.ledgerRecord ?? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+      : localClosureRefusal
+        ? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+        : localLockRefusal
+          ? localLockPreflight.ledgerRecord ?? preflight.ledgerRecord
+          : preflight.ledgerRecord
   // POLICY-009: the digest admitted for each team skill travels with the plan
   // so `applyExport` can refuse if the file changed between admission and the
   // link write.
@@ -440,15 +795,21 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     // The header must not claim a write that did not happen: with every path
     // refused the run changes nothing, and saying "files written" reads as
     // success for a command that is about to exit 5.
-    admissionRefusal
-      ? `${verb} refused — team admission gate`
-      : contentChanged.length > 0
-        ? `${verb} refused — team content changed after admission`
-      : flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
-        ? `${verb} (nothing written — ${refused.length} path(s) refused)`
-        : flags.write
-          ? `${verb} (files written)`
-          : `${verb} plan (dry run — add --write to apply)`,
+    localQuarantineRefusal
+      ? `${verb} refused — local skill quarantine`
+      : localClosureRefusal
+        ? `${verb} refused — local skill dependency closure`
+      : localLockRefusal
+        ? `${verb} refused — local skill lock`
+        : admissionRefusal
+          ? `${verb} refused — team admission gate`
+          : contentChanged.length > 0
+            ? `${verb} refused — team content changed after admission`
+            : flags.write && changed.length === 0 && storeChanged === 0 && refused.length > 0
+              ? `${verb} (nothing written — ${refused.length} path(s) refused)`
+              : flags.write
+                ? `${verb} (files written)`
+                : `${verb} plan (dry run — add --write to apply)`,
     `scope: ${scope}`,
     ...(teamTrust
       ? [
@@ -464,6 +825,21 @@ export function cmdExport(flags: CliFlags, cwd: string) {
         ]
       : []),
     ...revocationWarnings.map((warning) => `warning: ${warning.code}: ${warning.detail}`),
+    ...(!localLockPreflight.ok
+      ? [
+          `local skill lock: ${localLockRefusal ? 'refused' : 'drifted'} ` +
+            `(${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`,
+        ]
+      : []),
+    ...(localQuarantineRefusal
+      ? [`local skill quarantine: refused (${localQuarantinePreflight.quarantined.join(', ')}) [skill-quarantined]`]
+      : []),
+    ...(localClosureRefusal
+      ? [
+          `local skill dependency closure: refused (${localClosurePreflight.denied.join(', ')}) ` +
+            `[${localClosureCodes.join(', ') || 'dependency-node-missing'}]`,
+        ]
+      : []),
     ...(admissionRefusal ? [`refused: ${refusalMessage}`] : []),
     ...(contentChanged.length > 0
       ? [`refused: team skill admission refused: ${[...new Set(contentChanged.map((r) => r.skill))].join(', ')} (team-content-changed)`]
@@ -583,6 +959,15 @@ export function cmdExport(flags: CliFlags, cwd: string) {
     index,
     skillTrust: teamTrust,
     admissionResult: teamTrust?.admissionResult ?? null,
+    ...(localLockPreflight.applicable || !localLockPreflight.ok
+      ? { localSkillLock: localLockPreflight }
+      : {}),
+    ...(localQuarantinePreflight.applicable || !localQuarantinePreflight.ok
+      ? { localSkillQuarantine: localQuarantinePreflight }
+      : {}),
+    ...(localClosurePreflight.applicable || !localClosurePreflight.ok
+      ? { localSkillClosure: localClosurePreflight }
+      : {}),
     revocationUpdatedAt: revokedUpdatedAt,
     revocation: {
       updatedAt: revokedUpdatedAt,

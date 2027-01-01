@@ -11,6 +11,7 @@ import { oneLine } from './util.js'
 import type { RefusalTone } from './refusal.js'
 import type { QueueSummary } from './views.js'
 import type { SkillAdmissionsReport } from './skill-admission-audit.js'
+import type { AdmissionDecisionRecord } from './skill-admission.js'
 import type { MemoryRecord, StoredProposal, UsageRecord } from './store.js'
 
 export interface CategoryRow {
@@ -137,6 +138,19 @@ export interface ReportPayload {
   history: HistoryReport
   warnings: string[]
   skillAdmissions?: SkillAdmissionsReport
+  provenance?: {
+    format: string
+    predicateType: string
+    subject: Array<{ name: string; packageDigest: string | null; skillSha256: string | null }>
+    predicate: {
+      scope: string
+      preset: string
+      policyHash: string | null
+      teamId: string | null
+      decisions: AdmissionDecisionRecord[]
+      generatedAt: string
+    }
+  }
 }
 
 const DAY_MS = 24 * 60 * 60 * 1000

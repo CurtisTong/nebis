@@ -16,6 +16,18 @@ export { computeContractHashes, verifyReplayContract } from './replay.js'
 export { buildHealth, effectivenessPenalties } from './health.js'
 export { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 export {
+  SECURITY_PRESETS,
+  DEFAULT_SECURITY_PRESET,
+  getPresetDefinition,
+  explainEffectivePolicy,
+} from './policy-presets.js'
+export { analyzeSkillDependencies } from './skill-deps.js'
+export { parseSkillCapabilities, evaluateSkillCapabilities } from './skill-capabilities.js'
+export { pinSkills, unpinSkill, verifySkillLock } from './skill-lock.js'
+export { POLICY_TARGETS, compilePolicies, detectEnforcementTier } from './policy-compiler.js'
+export { parseEvidenceInput, evaluateRuntimeEvidence } from './runtime-evidence.js'
+export { quarantineSkill, unquarantineSkill, readQuarantinedSkills } from './skill-quarantine.js'
+export {
   LEDGER_CHECKPOINT_FORMAT,
   LEDGER_CHECKPOINT_SCHEMA,
   LedgerWriteError,

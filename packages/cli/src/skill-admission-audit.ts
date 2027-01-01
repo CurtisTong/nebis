@@ -34,6 +34,17 @@ export interface NormalizedDecision {
   exemptions?: NormalizedExemption[]
 }
 
+export interface NormalizedPolicyDecisionChain {
+  schema: number
+  preset?: string
+  policyHash: string | null
+  matchedRules: string[]
+  packageDigests: Record<string, string>
+  dependencyGraphDigests: Record<string, string>
+  capabilitySummary: Record<string, string>
+  advisoryDigests: string[]
+}
+
 export interface NormalizedAdmissionEvent {
   ts: string | null
   source: string | null
@@ -42,6 +53,8 @@ export interface NormalizedAdmissionEvent {
   ok: boolean
   summary: Partial<Record<(typeof SUMMARY_KEYS)[number], number>> | null
   decisions: NormalizedDecision[]
+  contentDigests?: Record<string, string>
+  policyDecisionChain?: NormalizedPolicyDecisionChain
 }
 
 export interface SkillAuditWarning {
@@ -163,6 +176,31 @@ function normalizeExemption(entry: unknown): NormalizedExemption | null {
   }
 }
 
+function stringRecord(value: unknown): Record<string, string> {
+  if (!plainObject(value)) return {}
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter((entry): entry is [string, string] => typeof entry[1] === 'string')
+      .sort(([a], [b]) => a.localeCompare(b)),
+  )
+}
+
+function normalizePolicyDecisionChain(value: unknown): NormalizedPolicyDecisionChain | undefined {
+  if (!plainObject(value)) return undefined
+  const strings = (entry: unknown): string[] =>
+    Array.isArray(entry) ? entry.filter((item): item is string => typeof item === 'string') : []
+  return {
+    schema: typeof value.schema === 'number' && Number.isFinite(value.schema) ? value.schema : 1,
+    ...(typeof value.preset === 'string' && value.preset !== '' ? { preset: value.preset } : {}),
+    policyHash: typeof value.policyHash === 'string' ? value.policyHash : null,
+    matchedRules: strings(value.matchedRules),
+    packageDigests: stringRecord(value.packageDigests),
+    dependencyGraphDigests: stringRecord(value.dependencyGraphDigests),
+    capabilitySummary: stringRecord(value.capabilitySummary),
+    advisoryDigests: strings(value.advisoryDigests),
+  }
+}
+
 function normalizeEvent(record: unknown): NormalizedAdmissionEvent | null {
   if (!plainObject(record) || !Array.isArray(record.decisions)) return null
   const decisions: NormalizedDecision[] = []
@@ -194,6 +232,8 @@ function normalizeEvent(record: unknown): NormalizedAdmissionEvent | null {
   }
   const ts =
     typeof record.ts === 'string' && Number.isFinite(Date.parse(record.ts)) ? record.ts : null
+  const contentDigests = stringRecord(record.contentDigests)
+  const policyDecisionChain = normalizePolicyDecisionChain(record.policyDecisionChain)
   return {
     ts,
     source: typeof record.source === 'string' ? record.source : null,
@@ -202,6 +242,8 @@ function normalizeEvent(record: unknown): NormalizedAdmissionEvent | null {
     ok: record.ok === true,
     summary: normalizeSummary(record.summary),
     decisions,
+    ...(Object.keys(contentDigests).length > 0 ? { contentDigests } : {}),
+    ...(policyDecisionChain !== undefined ? { policyDecisionChain } : {}),
   }
 }
 

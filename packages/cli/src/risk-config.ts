@@ -2,6 +2,7 @@
  * Risk defaults, recall configuration and config validation rules.
  */
 import { oneLine } from './text.js'
+import { DEFAULT_SECURITY_PRESET, isValidSecurityPreset, SECURITY_PRESETS } from './policy-presets.js'
 import type { RiskProposalLike, RiskUsageContext } from './types.js'
 
 export interface SkillVerificationResolution {
@@ -119,6 +120,8 @@ export const DEFAULTS = {
   PUBLISH_DENY_PROJECTS: [],
   PUBLISH_SLUG_PREFIX: 'nebis',
   REMOTE_PROVIDER: null,
+  // SPEC-29: baseline security preset (strict | balanced | permissive).
+  SECURITY_PRESET: DEFAULT_SECURITY_PRESET,
 }
 
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
@@ -495,6 +498,9 @@ export function checkConfigValues(raw: Record<string, unknown> = {}): ConfigProb
   // makes every publish fail at the platform instead of here.
   if ('PUBLISH_SLUG_PREFIX' in raw && !/^[a-z0-9][a-z0-9-]*$/.test(String(raw.PUBLISH_SLUG_PREFIX))) {
     bad('PUBLISH_SLUG_PREFIX', 'must be lowercase letters, digits and dashes (e.g. nebis)')
+  }
+  if ('SECURITY_PRESET' in raw && !isValidSecurityPreset(raw.SECURITY_PRESET)) {
+    bad('SECURITY_PRESET', `must be one of ${SECURITY_PRESETS.join(', ')}`)
   }
   return problems
 }

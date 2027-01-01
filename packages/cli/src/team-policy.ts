@@ -4,6 +4,14 @@
  */
 import { sha256 } from './util.js'
 import { DEFAULTS, skillVerificationRulesError } from './risk-config.js'
+import {
+  DEFAULT_SECURITY_PRESET,
+  getPresetDefinition,
+  normalizeSecurityPreset,
+  SECURITY_PRESETS,
+  stricterPreset,
+  type SecurityPreset,
+} from './policy-presets.js'
 import { publicKeyFingerprint } from './team-signature.js'
 import { SKILL_NAME } from './validate.js'
 
@@ -128,6 +136,7 @@ export interface TeamSkillPolicy {
 /** The normalised team policy block, defaults filled and keys ordered. */
 export interface CanonicalTeamPolicy {
   autoMergeMemoryAdd: boolean
+  preset?: SecurityPreset
   publish: TeamPolicyPublish
   replay: TeamPolicyReplay
   skills?: TeamSkillPolicy
@@ -382,6 +391,10 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
     })
   }
 
+  let mergedPreset: SecurityPreset | undefined
+  for (const layer of normalized) {
+    mergedPreset = stricterPreset(mergedPreset, layer.policy.preset)
+  }
   const recordStrict = (field: string, values: PolicyValueEntry[], winner: unknown) => {
     const distinct = new Set(values.map((v) => v.value))
     if (distinct.size > 1) {
@@ -403,6 +416,15 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
         sources: values,
       })
     }
+  }
+  if (mergedPreset !== undefined) {
+    recordStrict(
+      'preset',
+      normalized
+        .filter((l) => l.policy.preset !== undefined)
+        .map((l) => ({ source: l.source, value: l.policy.preset })),
+      mergedPreset,
+    )
   }
   recordStrict('replay.requireIsolation', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireIsolation })), requireIsolation)
   recordStrict('replay.requireImageDigest', normalized.map((l) => ({ source: l.source, value: l.policy.replay.requireImageDigest })), requireImageDigest)
@@ -498,6 +520,7 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
 
   const merged = canonicalTeamPolicy({
     autoMergeMemoryAdd,
+    ...(mergedPreset !== undefined ? { preset: mergedPreset } : {}),
     publish: {
       enabled: publishEnabled,
       allowSkills,
@@ -566,6 +589,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
     ? (skills.verification as string)
     : undefined
   const staticFindings = skills.staticFindings === 'block' ? 'block' : undefined
+  const preset = normalizeSecurityPreset(source.preset)
   const allowedSkills = cleanSkillNames(skills.allowedSkills)
   const deniedSkillsList = cleanSkillNames(skills.deniedSkills)
   const deniedPublicKeysList = cleanPublicKeys(skills.deniedPublicKeys)
@@ -585,6 +609,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
       : undefined
   const canonical: CanonicalTeamPolicy = {
     autoMergeMemoryAdd: source.autoMergeMemoryAdd === true,
+    ...(preset !== null ? { preset } : {}),
     publish: {
       allowSkills: publish.allowSkills === true,
       denyProjects,
@@ -683,7 +708,15 @@ export function normalizePolicy(raw: unknown, file: string): NormalizedPolicy {
       }
     }
   }
-  checkKeys(raw, ['replay', 'autoMergeMemoryAdd', 'publish', 'skills'], 'policy')
+  checkKeys(raw, ['replay', 'autoMergeMemoryAdd', 'publish', 'skills', 'preset'], 'policy')
+  if (raw.preset !== undefined) {
+    const preset = normalizeSecurityPreset(raw.preset)
+    if (preset === null) {
+      problems.push(problem('manifest-policy', file, `policy.preset must be one of ${SECURITY_PRESETS.join(', ')}`))
+    } else {
+      policy.preset = preset
+    }
+  }
   if (raw.autoMergeMemoryAdd !== undefined) {
     if (typeof raw.autoMergeMemoryAdd !== 'boolean') {
       problems.push(problem('manifest-policy', file, 'policy.autoMergeMemoryAdd must be true or false'))
@@ -983,12 +1016,20 @@ export function applyTeamPolicy(
   }
   if (teamState.valid === true && teamState.policy) {
     const policy = canonicalTeamPolicy(teamState.policy)
+    const teamPreset = normalizeSecurityPreset(policy.preset)
+    const localPreset = normalizeSecurityPreset(config.SECURITY_PRESET)
+    const effectivePreset = stricterPreset(teamPreset, localPreset) ?? DEFAULT_SECURITY_PRESET
+    // Baseline fields only materialise into legacy config keys when the team
+    // manifest explicitly opts into a preset; manifests without `policy.preset`
+    // keep their historical effective configuration byte for byte.
+    const presetBaseline = teamPreset !== null ? getPresetDefinition(effectivePreset) : null
     const teamRules = Array.isArray(policy.skills?.verificationRules) ? policy.skills.verificationRules : []
     // SPEC-06 §3.4: team policy force-overrides same-name local config fields.
     // Local config cannot relax a team constraint, and it also cannot silently
     // disable a switch the team policy enables (e.g. autoMergeMemoryAdd: true).
-    const effectiveVerification =
+    let effectiveVerification =
       policy.skills?.verification ?? config.SKILL_VERIFICATION ?? 'before-after'
+    if (presetBaseline?.skillVerification === 'replay') effectiveVerification = 'replay'
     const declaredLocalRules = Array.isArray(config.SKILL_VERIFICATION_RULES) ? config.SKILL_VERIFICATION_RULES : []
     // POLICY-001: only when the team requirement is replay may a local
     // `before-after` rule weaken it; personal mode and non-replay team policies
@@ -1027,12 +1068,13 @@ export function applyTeamPolicy(
       PUBLISH_ALLOW_SKILLS: Boolean(policy.publish.allowSkills),
       PUBLISH_DENY_PROJECTS: policy.publish.denyProjects,
       PUBLISH_SLUG_PREFIX: policy.publish.slugPrefix,
+      SECURITY_PRESET: effectivePreset,
       SKILL_VERIFICATION: effectiveVerification,
       TEAM_SKILL_VERIFICATION: effectiveVerification,
       ...(orderedRules.length > 0
         ? { SKILL_VERIFICATION_RULES: orderedRules.slice(0, 32) }
         : {}),
-      TEAM_REQUIRE_SKILL_DIGEST: Boolean(policy.skills?.requireDigest),
+      TEAM_REQUIRE_SKILL_DIGEST: Boolean(policy.skills?.requireDigest || presetBaseline?.requireDigest),
       TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: Boolean(policy.skills?.requireMandatoryDigest),
     })
   }
@@ -1041,6 +1083,7 @@ export function applyTeamPolicy(
     teamMode: true,
     teamPolicyInvalid: true,
     ...hardMandatoryCaps,
+    SECURITY_PRESET: 'strict',
     REPLAY_REQUIRE_ISOLATION: true,
     REPLAY_REQUIRE_IMAGE_DIGEST: true,
     AUTO_MERGE_MEMORY_ADD: false,
@@ -1059,8 +1102,10 @@ export function applyTeamPolicy(
 export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknown): CanonicalTeamPolicy {
   const p = canonicalTeamPolicy(parentPolicy)
   const c = canonicalTeamPolicy(childPolicy)
+  const mergedPreset = stricterPreset(p.preset, c.preset)
   const merged: CanonicalTeamPolicy = {
     autoMergeMemoryAdd: p.autoMergeMemoryAdd && c.autoMergeMemoryAdd,
+    ...(mergedPreset !== undefined ? { preset: mergedPreset } : {}),
     publish: {
       allowSkills: p.publish.allowSkills && c.publish.allowSkills,
       denyProjects: [...new Set([...p.publish.denyProjects, ...c.publish.denyProjects])].sort(),

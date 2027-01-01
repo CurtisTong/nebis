@@ -10,9 +10,18 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { buildAdmissionResult } from './admission-result.js'
+import { loadConfig } from './cli-core.js'
+import { detectEnforcementTier } from './policy-compiler.js'
+import { DEFAULT_SECURITY_PRESET, getPresetDefinition, normalizeSecurityPreset, stricterPreset } from './policy-presets.js'
 import { localPathIn } from './publish-gates.js'
+import { evaluateRuntimeEvidence, readIngestedRuntimeEvidence } from './runtime-evidence.js'
 import { hasRuleBypassText, secondControlLayer } from './risk.js'
 import { findSecrets } from './secrets.js'
+import { evaluateSkillCapabilities, parseSkillCapabilities } from './skill-capabilities.js'
+import { analyzeSkillDependencies, verifyDependencyClosure } from './skill-deps.js'
+import type { DependencyClosureNode } from './skill-deps.js'
+import { readSkillLock, verifySkillLock } from './skill-lock.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.js'
 import { findRevocation, loadTeamNode, manifestRevocations, readManifest, readTeamSkills, revocationTimeOf, revocationUpdatedAt, teamForConfig, teamPolicyHash } from './team.js'
 import { verifyTeamNodeSignatureResult } from './team-signature.js'
@@ -21,6 +30,8 @@ import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import type { TeamManifestData, TeamNode, TeamProblem, TeamRevoked, TeamSkill } from './team.js'
 import type { CanonicalTeamPolicy, TeamSkillExemption } from './team-policy.js'
 import type { SignatureKeyIdStatus, SignatureProblem } from './team-signature.js'
+import type { RuntimeSkillEvaluation } from './runtime-evidence.js'
+import type { QuarantineRecord } from './skill-quarantine.js'
 
 export const TRUST_SCHEMA = 1
 export const ADMISSIONS = Object.freeze(['admitted', 'denied', 'excluded', 'unknown', 'not-applicable'])
@@ -156,6 +167,24 @@ export interface SkillExemptionRecord {
   reason: string
 }
 
+export interface SkillDependencyReport {
+  digest: string
+  deterministicCount: number
+  heuristicCount: number
+  deterministic: unknown
+  heuristic: unknown[]
+  transitiveSkills?: string[]
+}
+
+export interface SkillCapabilityReport {
+  status: string
+  declared: boolean
+  source: string
+  digest: string
+  effectiveBaseline: unknown
+  manifest: unknown
+}
+
 export type SkillTrustSkill = {
   skill: string
   scope: string
@@ -169,6 +198,16 @@ export type SkillTrustSkill = {
   packageDigest?: string | null
   packageCoverage?: string
   packageFiles?: number
+  dependencies?: SkillDependencyReport
+  capabilities?: SkillCapabilityReport
+  lockStatus?: string
+  dependencyGraphDigest?: string
+  capabilitySummary?: string
+  quarantined?: boolean
+  quarantineReason?: string | null
+  quarantine?: QuarantineRecord | null
+  runtimeViolations?: unknown[]
+  advisoryFindings?: unknown[]
   reasons: SkillTrustProblem[]
   [key: string]: unknown
 }
@@ -208,6 +247,9 @@ export interface SkillTrustReport {
   summary: SkillTrustSummary
   skills: SkillTrustSkill[]
   admissionResult?: unknown
+  enforcementTier?: string
+  advisoryFindings?: unknown[]
+  runtimeEvidenceDigest?: string | null
   [key: string]: unknown
 }
 
@@ -263,6 +305,8 @@ export interface AdmittedTeamSkillsView {
 
 export interface DiagnoseTeamSkillsOptions {
   root?: string
+  cwd?: string
+  preset?: string
   /** Pre-loaded manifest; `undefined` loads it from `root`. Team-layer data, narrowed below. */
   manifest?: unknown
   effectivePolicy?: unknown
@@ -286,6 +330,7 @@ export interface DiagnoseLocalSkillsOptions {
   cwd?: string
   home?: string
   scopes?: string[]
+  preset?: string
 }
 
 interface AdmissionInput {
@@ -325,6 +370,13 @@ const HARD_REASON_CODES = new Set([
   'signature-key-mismatch', 'signature-key-id-invalid',
   'skill-not-allowed', 'skill-denylisted',
   'secret', 'local-path', 'static-finding-blocked',
+  'capability-undeclared', 'capability-wildcard-denied',
+  'skill-lock-unpinned', 'skill-lock-corrupt', 'skill-lock-missing',
+  'skill-lock-package-drift', 'skill-lock-dependency-drift', 'skill-lock-capability-drift',
+  'skill-lock-content-drift', 'skill-lock-drift',
+  'skill-quarantined',
+  'dependency-node-quarantined', 'dependency-node-denied',
+  'dependency-node-drifted', 'dependency-node-missing', 'dependency-cycle',
   'no-skill-md', 'oversized', 'not-utf8', 'bad-frontmatter',
 ])
 
@@ -557,6 +609,68 @@ function emptyChecks(overrides: Partial<SkillTrustChecks> = {}): SkillTrustCheck
   }
 }
 
+function dependencyReportFor(dir: string, name: string): {
+  report: SkillDependencyReport
+  digest: string
+} {
+  const graph = analyzeSkillDependencies(dir, { skillName: name })
+  return {
+    report: {
+      digest: graph.dependencyGraphDigest,
+      deterministicCount: graph.deterministicCount,
+      heuristicCount: graph.heuristicCount,
+      deterministic: graph.deterministic,
+      heuristic: graph.heuristic,
+    },
+    digest: graph.dependencyGraphDigest,
+  }
+}
+
+function capabilityReportFor(
+  dir: string,
+  text: string | null,
+  preset: string,
+  { teamUndeclaredExempt = false }: { teamUndeclaredExempt?: boolean } = {},
+): {
+  report: SkillCapabilityReport
+  status: string
+  reasons: SkillTrustProblem[]
+  summary: string
+} {
+  const parsed = parseSkillCapabilities(dir, text)
+  let evaluation = evaluateSkillCapabilities(parsed.manifest, { preset })
+  if (
+    teamUndeclaredExempt &&
+    !parsed.manifest.declared &&
+    evaluation.status === 'denied' &&
+    evaluation.reasons.some((reason) => reason.code === 'capability-undeclared')
+  ) {
+    // Backward compatibility: a team manifest that opts into the strict preset
+    // without capability declarations still admits existing team skills with
+    // the restricted baseline instead of failing every team checkout.
+    evaluation = evaluateSkillCapabilities(parsed.manifest, { preset: 'balanced' })
+  }
+  const status = evaluation.status
+  const report: SkillCapabilityReport = {
+    status,
+    declared: evaluation.manifest.declared,
+    source: evaluation.manifest.source,
+    digest: evaluation.capabilityDigest,
+    effectiveBaseline: evaluation.effectiveBaseline,
+    manifest: evaluation.manifest,
+  }
+  return {
+    report,
+    status,
+    reasons: evaluation.reasons.map((reason) => ({
+      code: reason.code,
+      file: reason.file,
+      detail: reason.detail,
+    })),
+    summary: `${status} ${evaluation.capabilityDigest}`,
+  }
+}
+
 function admissionFrom({ status, reasons, checks, manifestKnown, sigStatus, policyUnknown }: AdmissionInput): string {
   if (status === 'revoked') return 'excluded'
   if (!manifestKnown) return 'unknown'
@@ -569,8 +683,113 @@ function admissionFrom({ status, reasons, checks, manifestKnown, sigStatus, poli
   return 'admitted'
 }
 
+function quarantineReasonOf(record: QuarantineRecord | null, label: string): SkillTrustProblem | null {
+  if (!record) return null
+  const detail = record.reason
+    ? `${label}: quarantined (${record.reason})`
+    : `${label}: quarantined`
+  return { code: 'skill-quarantined', file: label, detail }
+}
+
+function closureNodesOf(skills: readonly SkillTrustSkill[]): DependencyClosureNode[] {
+  return skills.map((skill) => ({
+    skill: skill.skill,
+    scope: skill.scope,
+    admission: skill.admission,
+    status: skill.status,
+    ...(skill.quarantined === true ? { quarantined: true } : {}),
+    ...(typeof skill.lockStatus === 'string' ? { lockStatus: skill.lockStatus } : {}),
+    dependencies: skill.dependencies as { deterministic?: { skills?: string[] } } | undefined,
+  }))
+}
+
+function applyDependencyClosure(
+  reportSkills: SkillTrustSkill[],
+  knownNodes: readonly DependencyClosureNode[],
+  preset: string,
+): void {
+  if (reportSkills.length === 0) return
+  const closure = verifyDependencyClosure(knownNodes, { preset })
+  // Backward compatibility: a single-skill store with only a soft, unresolved
+  // `depends-on` reference (no dependency graph present) keeps the legacy
+  // balanced-preset behaviour. Strict mode and any multi-skill graph enforce
+  // the full closure.
+  const singleNodeCompat =
+    knownNodes.length <= 1 && normalizeSecurityPreset(preset) !== 'strict'
+  for (const entry of reportSkills) {
+    const result = closure[entry.skill]
+    if (!result) continue
+    if (entry.dependencies) {
+      entry.dependencies = { ...entry.dependencies, transitiveSkills: result.transitiveSkills }
+    }
+    const blocking = singleNodeCompat
+      ? result.blocking.filter((problem) => problem.code !== 'dependency-node-missing')
+      : result.blocking
+    if (blocking.length > 0) {
+      entry.reasons = dedupeProblems([...(entry.reasons ?? []), ...blocking])
+      entry.admission = 'denied'
+    }
+  }
+}
+
+function applyRuntimeEvidenceToSkills(
+  skills: SkillTrustSkill[],
+  evidence: ReturnType<typeof readIngestedRuntimeEvidence>,
+  preset: string,
+): { advisoryFindings: unknown[]; evidenceDigest: string | null } {
+  let results: Record<string, Partial<RuntimeSkillEvaluation>> | null = null
+  let evidenceAdvisory: unknown[] = []
+  if (evidence && typeof evidence === 'object') {
+    const hasEventArrays = Array.isArray(evidence.events) || Array.isArray(evidence.advisoryFindings)
+    if (hasEventArrays) {
+      const evaluation = evaluateRuntimeEvidence({
+        events: Array.isArray(evidence.events) ? evidence.events : [],
+        advisoryFindings: Array.isArray(evidence.advisoryFindings) ? evidence.advisoryFindings : [],
+        skillEntries: skills.map((skill) => ({
+          skill: skill.skill,
+          scope: skill.scope,
+          manifest: (skill.capabilities as { manifest?: unknown } | undefined)?.manifest,
+        })),
+        preset,
+      })
+      results = evaluation.skills as Record<string, Partial<RuntimeSkillEvaluation>>
+      evidenceAdvisory = evaluation.advisoryFindings
+    } else if (evidence.evaluation && typeof evidence.evaluation === 'object') {
+      const stored = evidence.evaluation as unknown as Record<string, unknown>
+      if (stored.skills && typeof stored.skills === 'object' && !Array.isArray(stored.skills)) {
+        results = stored.skills as Record<string, Partial<RuntimeSkillEvaluation>>
+      } else if (Array.isArray(stored.skillResults)) {
+        results = Object.fromEntries(
+          (stored.skillResults as Array<Partial<RuntimeSkillEvaluation>>)
+            .filter((item) => item && typeof item.skill === 'string')
+            .map((item) => [item.skill as string, item]),
+        )
+      }
+      if (Array.isArray(stored.advisoryFindings)) evidenceAdvisory = stored.advisoryFindings
+    }
+  }
+  for (const skill of skills) {
+    const result = results?.[skill.skill]
+    if (result) {
+      skill.checks.runtimeConformance =
+        typeof result.runtimeConformance === 'string' ? result.runtimeConformance : 'unobserved'
+      skill.runtimeViolations = Array.isArray(result.violations) ? result.violations : []
+      skill.advisoryFindings = Array.isArray(result.advisoryFindings) ? result.advisoryFindings : []
+    } else {
+      skill.checks.runtimeConformance = 'unobserved'
+      skill.runtimeViolations = []
+      skill.advisoryFindings = []
+    }
+  }
+  return {
+    advisoryFindings: evidenceAdvisory,
+    evidenceDigest: typeof evidence?.evidenceDigest === 'string' ? evidence.evidenceDigest : null,
+  }
+}
+
 export function diagnoseTeamSkills({
   root,
+  cwd: givenCwd,
   manifest: givenManifest,
   effectivePolicy: givenPolicy,
   sourceProblems: givenSourceProblems,
@@ -578,11 +797,22 @@ export function diagnoseTeamSkills({
   skillProblems: givenSkillProblems,
   node: givenNode,
   signature: givenSignature,
+  preset: givenPreset,
   home = os.homedir(),
   env = process.env,
   now = Date.now(),
 }: DiagnoseTeamSkillsOptions = {}): SkillTrustReport {
   const absRoot = path.resolve(root ?? '.')
+  const diagnoseCwd = givenCwd ?? process.cwd()
+  const projectStoreRoot = layout('project', { cwd: diagnoseCwd, home }).root
+  const userStoreRoot = layout('user', { cwd: diagnoseCwd, home }).root
+  const quarantinedSkills: Record<string, QuarantineRecord> = {
+    ...readQuarantinedSkills('user', { cwd: diagnoseCwd, home }),
+    ...readQuarantinedSkills('project', { cwd: diagnoseCwd, home }),
+  }
+  const runtimeEvidence =
+    readIngestedRuntimeEvidence(projectStoreRoot) ?? readIngestedRuntimeEvidence(userStoreRoot)
+  const enforcementTier = detectEnforcementTier(projectStoreRoot)
   let rootReal: string | null = null
   try {
     rootReal = fs.realpathSync(absRoot)
@@ -723,6 +953,9 @@ export function diagnoseTeamSkills({
   }
 
   const nonSignatureSourceProblems = sourceProblems.filter((item) => !SIGNATURE_CODES.has(item.code))
+  const requestedPreset = normalizeSecurityPreset(givenPreset) ?? DEFAULT_SECURITY_PRESET
+  const teamPreset = normalizeSecurityPreset((effectivePolicy as { preset?: unknown } | null | undefined)?.preset)
+  const capabilityPreset = stricterPreset(requestedPreset, teamPreset) ?? requestedPreset
   let usable =
     Boolean(manifest) &&
     sigStatus !== 'failed' &&
@@ -748,19 +981,25 @@ export function diagnoseTeamSkills({
   if (!manifest) {
     for (const name of [...names].sort()) {
       const file = `skills/${name}/SKILL.md`
+      const quarantineRecord = quarantinedSkills[name] ?? null
+      const quarantineReason = quarantineReasonOf(quarantineRecord, file)
       const reasons = [
+        ...(quarantineReason ? [quarantineReason] : []),
         ...sourceProblems.map((item) => ({
           code: item.code,
           file: item.file,
           detail: item.detail,
         })),
       ]
+      const missingDir = path.join(absRoot, 'skills', name)
+      const depsInfo = dependencyReportFor(missingDir, name)
+      const capInfo = capabilityReportFor(missingDir, null, capabilityPreset, { teamUndeclaredExempt: true })
       skills.push({
         skill: name,
         scope: 'team',
         path: file,
         status: 'invalid',
-        admission: 'unknown',
+        admission: quarantineRecord ? 'denied' : 'unknown',
         checks: emptyChecks({
           releaseSignature: 'unknown',
           digest: 'unknown',
@@ -771,6 +1010,15 @@ export function diagnoseTeamSkills({
         }),
         declarations: { status: 'not-applicable', fields: [] },
         exemptions: [],
+        dependencies: depsInfo.report,
+        capabilities: capInfo.report,
+        lockStatus: 'not-applicable',
+        dependencyGraphDigest: depsInfo.digest,
+        capabilitySummary: capInfo.summary,
+        quarantined: Boolean(quarantineRecord),
+        ...(quarantineRecord
+          ? { quarantineReason: quarantineRecord.reason, quarantine: quarantineRecord }
+          : {}),
         reasons,
       })
     }
@@ -885,6 +1133,9 @@ export function diagnoseTeamSkills({
       const fileRel = `skills/${name}/SKILL.md`
       const text = loadedSkill?.text ?? readTeamSkillText(absRoot, name, rootReal)
       const reasons: SkillTrustProblem[] = (problemsByName.get(name) ?? []).map((item) => ({ ...item }))
+      const quarantineRecord = quarantinedSkills[name] ?? null
+      const quarantineReason = quarantineReasonOf(quarantineRecord, fileRel)
+      if (quarantineReason) reasons.push(quarantineReason)
 
       if (!loadedSkill && !revoked && reasons.length === 0) {
         const exists = fs.existsSync(path.join(absRoot, 'skills', name))
@@ -982,6 +1233,16 @@ export function diagnoseTeamSkills({
         : parseDeclarations(text, fileRel)
       if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
 
+      const skillDirPath = loadedSkill?.dir ?? path.join(absRoot, 'skills', name)
+      const depsInfo = dependencyReportFor(skillDirPath, name)
+      const capInfo = capabilityReportFor(skillDirPath, text, capabilityPreset, { teamUndeclaredExempt: true })
+      const capabilityDenied = capInfo.status === 'denied'
+      if (capabilityDenied) {
+        for (const reason of capInfo.reasons) {
+          reasons.push({ ...reason, file: fileRel })
+        }
+      }
+
       let frontmatter: string
       if (loadedSkill) {
         frontmatter = 'valid'
@@ -1035,7 +1296,7 @@ export function diagnoseTeamSkills({
             (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') &&
             !activeExemptionCodes.has(finding.code)),
       )
-      const policy = revoked || staticDenied || listDeniedReason !== null
+      const policy = revoked || staticDenied || listDeniedReason !== null || capabilityDenied
         ? 'denied'
         : policyUnknown
           ? 'unknown'
@@ -1057,14 +1318,16 @@ export function diagnoseTeamSkills({
         })
       }
       const status = revoked ? 'revoked' : loadedSkill ? state.status : 'invalid'
-      const admission = admissionFrom({
-        status,
-        reasons,
-        checks,
-        manifestKnown: true,
-        sigStatus,
-        policyUnknown,
-      })
+      const admission = quarantineRecord
+        ? 'denied'
+        : admissionFrom({
+            status,
+            reasons,
+            checks,
+            manifestKnown: true,
+            sigStatus,
+            policyUnknown,
+          })
       skills.push({
         skill: name,
         scope: 'team',
@@ -1083,11 +1346,34 @@ export function diagnoseTeamSkills({
         since: revocationEntry?.since ?? revocationEntry?.revokedAt ?? null,
         ...(revocationEntry?.status ? { revocationStatus: revocationEntry.status } : {}),
         ...(revocationEntry?.inherited ? { inheritedRevoked: true } : {}),
+        dependencies: depsInfo.report,
+        capabilities: capInfo.report,
+        lockStatus: 'not-applicable',
+        dependencyGraphDigest: depsInfo.digest,
+        capabilitySummary: capInfo.summary,
+        quarantined: Boolean(quarantineRecord),
+        ...(quarantineRecord
+          ? { quarantineReason: quarantineRecord.reason, quarantine: quarantineRecord }
+          : {}),
         reasons: dedupeProblems(reasons.map((item) => ({ ...item, file: item.file ?? fileRel }))),
       })
     }
   }
 
+  const runtime = applyRuntimeEvidenceToSkills(skills, runtimeEvidence, capabilityPreset)
+  // SPEC-33: resolve transitive dependencies across team + local known nodes.
+  let localKnownSkills: SkillTrustSkill[] = []
+  try {
+    localKnownSkills = diagnoseLocalSkillsCore({
+      cwd: diagnoseCwd,
+      home,
+      scopes: ['project', 'user', 'builtin'],
+      preset: capabilityPreset,
+    }).flatMap((report) => report.skills)
+  } catch {
+    localKnownSkills = []
+  }
+  applyDependencyClosure(skills, [...closureNodesOf(skills), ...closureNodesOf(localKnownSkills)], capabilityPreset)
   const summary = summarize(skills)
   const ok = usable && summary.denied === 0 && summary.unknown === 0
   const reportRevocations = allRevocations()
@@ -1095,6 +1381,9 @@ export function diagnoseTeamSkills({
     schema: TRUST_SCHEMA,
     scope: 'team',
     ok,
+    enforcementTier,
+    advisoryFindings: runtime.advisoryFindings,
+    runtimeEvidenceDigest: runtime.evidenceDigest,
     source: {
       kind: 'team',
       root: absRoot,
@@ -1116,11 +1405,14 @@ export function diagnoseTeamSkills({
   return report
 }
 
-export function diagnoseLocalSkills({
+function diagnoseLocalSkillsCore({
   cwd = process.cwd(),
   home = os.homedir(),
   scopes = ['project', 'user', 'builtin'],
+  preset: givenPreset,
 }: DiagnoseLocalSkillsOptions = {}): SkillTrustReport[] {
+  const preset = normalizeSecurityPreset(givenPreset) ?? DEFAULT_SECURITY_PRESET
+  const requireLock = getPresetDefinition(preset).dependencyLock === 'require'
   const issues = skillFileIssues(cwd, { home })
   const issuesByKey = new Map<string, (typeof issues)[number]>(issues.map((item) => [`${item.scope}/${item.name}`, item]))
   const reports: SkillTrustReport[] = []
@@ -1128,12 +1420,20 @@ export function diagnoseLocalSkills({
     const names = [...new Set([...listSkills(scope, { cwd, home }), ...orphanSkillDirs(scope, { cwd, home })])].sort()
     if (scope === 'builtin' && names.length === 0) continue
     const root = layout(scope, { cwd, home }).root
+    const quarantinedSkills = readQuarantinedSkills(scope, { cwd, home })
+    const runtimeEvidence = readIngestedRuntimeEvidence(root)
+    const enforcementTier = detectEnforcementTier(root)
+    const lockRead = readSkillLock(scope, { cwd, home })
+    const lockVerification = verifySkillLock(scope, { cwd, home, preset })
     const skills: SkillTrustSkill[] = []
     for (const name of names) {
       const issue = issuesByKey.get(`${scope}/${name}`)
-      const file = path.join(skillDir(scope, name, { cwd, home }), 'SKILL.md')
+      const dir = skillDir(scope, name, { cwd, home })
+      const file = path.join(dir, 'SKILL.md')
       const displayPath = relFile(cwd, file)
-      const reasons: SkillTrustProblem[] = []
+      const quarantineRecord = quarantinedSkills[name] ?? null
+      const quarantineReason = quarantineReasonOf(quarantineRecord, displayPath)
+      const reasons: SkillTrustProblem[] = quarantineReason ? [quarantineReason] : []
       let text: string | null = null
       try {
         const bytes = fs.readFileSync(file)
@@ -1170,15 +1470,77 @@ export function diagnoseLocalSkills({
         ? { status: 'not-applicable', fields: [], reasons: [] }
         : parseDeclarations(text, displayPath)
       if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
+
+      const depsInfo = dependencyReportFor(dir, name)
+      const capInfo = capabilityReportFor(dir, text, preset)
+      const capabilityDenied = capInfo.status === 'denied'
+      if (capabilityDenied) {
+        for (const reason of capInfo.reasons) {
+          reasons.push({ ...reason, file: displayPath })
+        }
+      }
+
+      let lockStatus: 'verified' | 'drifted' | 'unpinned' | 'corrupt'
+      if (lockRead.exists && !lockRead.ok) {
+        lockStatus = 'corrupt'
+      } else if (!lockVerification.lockExists) {
+        lockStatus = 'unpinned'
+      } else if (lockVerification.verified.includes(name)) {
+        lockStatus = 'verified'
+      } else if (
+        lockVerification.drifted.includes(name) ||
+        lockVerification.missing.includes(name)
+      ) {
+        lockStatus = 'drifted'
+      } else if (!Object.prototype.hasOwnProperty.call(lockRead.lock?.skills ?? {}, name)) {
+        lockStatus = 'unpinned'
+      } else {
+        lockStatus = 'drifted'
+      }
+      if (lockStatus === 'corrupt') {
+        reasons.push({
+          code: 'skill-lock-corrupt',
+          file: relFile(cwd, lockRead.path),
+          detail: lockRead.error ?? 'corrupt skill lockfile',
+        })
+      } else if (lockStatus === 'drifted') {
+        const skillIssues = lockVerification.issues.filter((entry) => entry.skill === name)
+        if (skillIssues.length > 0) {
+          for (const entry of skillIssues) {
+            reasons.push({ code: entry.code, file: displayPath, detail: entry.detail })
+          }
+        } else {
+          reasons.push({
+            code: 'skill-lock-drift',
+            file: displayPath,
+            detail: `skills/${name} does not match skills.lock.json`,
+          })
+        }
+      } else if (lockStatus === 'unpinned' && requireLock) {
+        reasons.push({
+          code: 'skill-lock-unpinned',
+          file: displayPath,
+          detail: `skills/${name} is not pinned in skills.lock.json (required by ${preset} preset)`,
+        })
+      }
+
+      const lockBlocked = reasons.some((item) =>
+        item.code === 'skill-lock-corrupt' ||
+        item.code === 'skill-lock-unpinned' ||
+        item.code === 'skill-lock-drift' ||
+        item.code.startsWith('skill-lock-'),
+      )
       const checks: SkillTrustChecks = {
         releaseSignature: 'not-applicable',
         digest: 'not-applicable',
-        policy: 'not-applicable',
+        policy: capabilityDenied || lockBlocked ? 'denied' : 'not-applicable',
         frontmatter,
         staticFindings: findings.map(({ file: _file, ...finding }) => finding),
         runtimeConformance: 'unobserved',
       }
       const denied = frontmatter === 'invalid' ||
+        capabilityDenied ||
+        Boolean(quarantineRecord) ||
         reasons.some((item) => HARD_REASON_CODES.has(item.code))
       const status = denied ? 'invalid' : 'published'
       skills.push({
@@ -1190,14 +1552,27 @@ export function diagnoseLocalSkills({
         checks,
         declarations: { status: declarations.status, fields: declarations.fields },
         exemptions: [],
+        dependencies: depsInfo.report,
+        capabilities: capInfo.report,
+        lockStatus,
+        dependencyGraphDigest: depsInfo.digest,
+        capabilitySummary: capInfo.summary,
+        quarantined: Boolean(quarantineRecord),
+        ...(quarantineRecord
+          ? { quarantineReason: quarantineRecord.reason, quarantine: quarantineRecord }
+          : {}),
         reasons: dedupeProblems(reasons),
       })
     }
+    const runtime = applyRuntimeEvidenceToSkills(skills, runtimeEvidence, preset)
     const summary = summarize(skills)
     const report: SkillTrustReport = {
       schema: TRUST_SCHEMA,
       scope: 'store',
       ok: summary.denied === 0 && summary.unknown === 0,
+      enforcementTier,
+      advisoryFindings: runtime.advisoryFindings,
+      runtimeEvidenceDigest: runtime.evidenceDigest,
       source: {
         kind: 'store',
         root,
@@ -1217,6 +1592,44 @@ export function diagnoseLocalSkills({
   return reports
 }
 
+export function diagnoseLocalSkills(options: DiagnoseLocalSkillsOptions = {}): SkillTrustReport[] {
+  const cwd = options.cwd ?? process.cwd()
+  const home = options.home ?? os.homedir()
+  const preset = normalizeSecurityPreset(options.preset) ?? DEFAULT_SECURITY_PRESET
+  const reports = diagnoseLocalSkillsCore(options)
+  if (reports.length === 0) return reports
+  let teamSkills: SkillTrustSkill[] = []
+  try {
+    const config = loadConfig(cwd, home)
+    const team = teamForConfig(config, { cwd, home })
+    if (team.configured && team.root) {
+      const teamReport = diagnoseTeamSkills({
+        root: team.root,
+        cwd,
+        home,
+        preset,
+        sourceProblems: team.problems,
+        node: team,
+        ...(team.usable ? { manifest: team.manifest, effectivePolicy: team.policy } : {}),
+      })
+      teamSkills = teamReport.skills
+    }
+  } catch {
+    teamSkills = []
+  }
+  const knownNodes = [
+    ...closureNodesOf(teamSkills),
+    ...reports.flatMap((report) => closureNodesOf(report.skills)),
+  ]
+  for (const report of reports) {
+    applyDependencyClosure(report.skills, knownNodes, preset)
+    const summary = summarize(report.skills)
+    report.summary = summary
+    report.ok = summary.denied === 0 && summary.unknown === 0
+    report.admissionResult = buildAdmissionResult(report)
+  }
+  return reports
+}
 const admittedViewCache = new WeakMap<object, AdmittedTeamSkillsView>()
 
 /**
@@ -1260,11 +1673,13 @@ export function admittedTeamSkills(
   }
   const report = diagnoseTeamSkills({
     root: team.root ?? cwd,
+    cwd,
     home,
     env,
     now,
     sourceProblems: team.problems,
     node: team,
+    ...(normalizeSecurityPreset(config.SECURITY_PRESET) ? { preset: String(config.SECURITY_PRESET) } : {}),
     ...(team.usable ? { manifest: team.manifest, effectivePolicy: team.policy } : {}),
   })
   const blocking = reportBlocking(report)
@@ -1340,15 +1755,30 @@ export function reportBlocking(report: SkillTrustReport | null | undefined): Blo
 
 export function renderSkillTrustLines(skillTrust: SkillTrustViewLike | null | undefined, { zh = false }: { zh?: boolean } = {}): string[] {
   if (!skillTrust) return []
-  const title = zh
-    ? '技能信任（C1–C3；runtimeConformance=unobserved）:'
-    : 'skill trust (C1–C3; runtimeConformance=unobserved):'
-  const lines = [title]
   const reports = [skillTrust.team, ...(skillTrust.local ?? [])].filter((report): report is SkillTrustReport => Boolean(report))
+  const anyObserved = reports.some((report) =>
+    (report.skills ?? []).some(
+      (skill) => typeof skill.checks?.runtimeConformance === 'string' && skill.checks.runtimeConformance !== 'unobserved',
+    ),
+  )
+  const tier = reports.map((report) => report.enforcementTier).find((value) => typeof value === 'string')
+  const tierSuffix = tier ? ` [enforcementTier=${tier}]` : ''
+  const title =
+    (zh
+      ? anyObserved
+        ? '技能信任（C1–C3；runtimeConformance=observed|unobserved）'
+        : '技能信任（C1–C3；runtimeConformance=unobserved）'
+      : anyObserved
+        ? 'skill trust (C1–C3; runtimeConformance=observed|unobserved)'
+        : 'skill trust (C1–C3; runtimeConformance=unobserved)') +
+    tierSuffix +
+    ':'
+  const lines = [title]
   if (reports.length === 0) {
     lines.push(zh ? '  （无）' : '  (none)')
     return lines
   }
+  if (tier) lines.push(zh ? `  enforcementTier=${tier}` : `  enforcementTier=${tier}`)
   for (const report of reports) {
     if (report.source?.usable === false) {
       const codes = (report.source.problems ?? []).map((item) => item.code).join(', ') || 'unknown'
@@ -1363,15 +1793,38 @@ export function renderSkillTrustLines(skillTrust: SkillTrustViewLike | null | un
       const codes = (skill.reasons ?? [])
         .map((item) => item.code)
         .filter((code, index, all) => all.indexOf(code) === index)
+      const advisoryCount = Array.isArray(skill.advisoryFindings) ? skill.advisoryFindings.length : 0
+      const lockToken =
+        typeof skill.lockStatus === 'string' && skill.lockStatus !== 'not-applicable'
+          ? ` lock=${skill.lockStatus}`
+          : ''
       lines.push(
         `  ${oneLine(skill.scope, 32)}/${oneLine(skill.skill, 120)}  ${skill.admission}  ` +
         `signature=${checks.releaseSignature} digest=${checks.digest} policy=${checks.policy} ` +
         `frontmatter=${checks.frontmatter} findings=${checks.staticFindings.length} ` +
-        `runtimeConformance=${checks.runtimeConformance} exemptions=${(skill.exemptions ?? []).length}` +
+        `runtimeConformance=${checks.runtimeConformance} exemptions=${(skill.exemptions ?? []).length} ` +
+        `deps=${skill.dependencies?.deterministicCount ?? 0}/${skill.dependencies?.heuristicCount ?? 0} ` +
+        `caps=${skill.capabilities?.status ?? 'n/a'} cap=${skill.capabilities?.status ?? 'n/a'}` +
+        lockToken +
+        ` runtime=${checks.runtimeConformance}` +
+        (skill.quarantined ? ' [quarantined]' : '') +
+        (advisoryCount > 0 ? ` advisory=${advisoryCount}` : '') +
         (codes.length > 0 ? ` reasons=${codes.map((code) => oneLine(code, 80)).join(',')}` : ''),
       )
       for (const finding of checks.staticFindings) {
         lines.push(`    finding=${finding.code} source=${finding.source} severity=${finding.severity} ${finding.detail}`)
+      }
+      for (const violation of (skill.runtimeViolations ?? []) as Array<Record<string, unknown>>) {
+        lines.push(
+          `    runtimeViolation=${oneLine(violation.code, 80)} tier=${oneLine(violation.tier, 16)} ` +
+          `severity=${oneLine(violation.severity, 16)} target=${oneLine(violation.target ?? '', 120)} ${oneLine(violation.detail ?? '', 160)}`,
+        )
+      }
+      for (const finding of (skill.advisoryFindings ?? []) as Array<Record<string, unknown>>) {
+        lines.push(
+          `    advisory=${oneLine(finding.ruleId ?? '', 80)} source=${oneLine(finding.source ?? 'advisory', 32)} ` +
+          `severity=${oneLine(finding.severity ?? '', 16)} tool=${oneLine(finding.tool ?? '', 80)} ${oneLine(finding.message ?? '', 160)}`,
+        )
       }
       for (const exemption of skill.exemptions ?? []) {
         lines.push(

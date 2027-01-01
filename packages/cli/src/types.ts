@@ -92,6 +92,10 @@ export interface CliFlags {
   exact?: boolean
   skills?: boolean
   'skill-admissions'?: boolean
+  preset?: string
+  'policy-target'?: string
+  explain?: boolean
+  provenance?: boolean
   help?: boolean
   version?: boolean
   [key: string]: CliFlagValue

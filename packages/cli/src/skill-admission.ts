@@ -11,10 +11,14 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { computeSkillPackage } from './skill-package.js'
-import { MAX_SKILL_BYTES, diagnoseTeamSkills, reportBlocking } from './skill-trust.js'
-import { listSkills } from './store.js'
+import { MAX_SKILL_BYTES, diagnoseLocalSkills, diagnoseTeamSkills, reportBlocking } from './skill-trust.js'
+import { layout, listSkills } from './store.js'
 import { isNameLevelRevocation, revocationUpdatedAt, teamForConfig } from './team.js'
 import type { TeamRevoked } from './team.js'
+import { DEFAULT_SECURITY_PRESET, getPresetDefinition, normalizeSecurityPreset, stricterPreset } from './policy-presets.js'
+import { readIngestedRuntimeEvidence } from './runtime-evidence.js'
+import { verifySkillLock } from './skill-lock.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
 import { sha256 } from './util.js'
 
 export type AdmissionSource = 'export' | 'export-pack' | 'auto-export'
@@ -40,6 +44,17 @@ export interface AdmissionDecisionRecord {
   exemptions?: AdmissionExemptionEntry[]
 }
 
+export interface PolicyDecisionChain {
+  schema: 1
+  preset: string
+  policyHash: string | null
+  matchedRules: string[]
+  packageDigests: Record<string, string>
+  dependencyGraphDigests: Record<string, string>
+  capabilitySummary: Record<string, string>
+  advisoryDigests: string[]
+}
+
 export interface AdmissionLedgerRecord {
   [key: string]: unknown
   ts: string
@@ -51,6 +66,7 @@ export interface AdmissionLedgerRecord {
   ok: boolean
   summary: Record<string, unknown> | null
   decisions: AdmissionDecisionRecord[]
+  policyDecisionChain: PolicyDecisionChain
   sourceProblems?: string[]
   /** SHA-256 of each admitted SKILL.md, keyed by skill name (POLICY-009). */
   contentDigests?: Record<string, string>
@@ -76,6 +92,11 @@ interface TrustSkillEntryLike {
   admission: string
   skillSha256?: string | null
   packageDigest?: string | null
+  dependencyGraphDigest?: string | null
+  dependencies?: unknown
+  capabilitySummary?: unknown
+  capabilities?: unknown
+  advisoryDigest?: unknown
   reasons?: readonly TrustSkillReasonLike[]
   exemptions?: readonly TrustSkillExemptionLike[]
 }
@@ -86,7 +107,11 @@ interface TrustReportLike {
   source?: {
     manifestId?: string | null
     policyHash?: string | null
+    preset?: string | null
     problems?: ReadonlyArray<{ code: string }>
+    advisoryDigests?: readonly string[]
+    dependencyGraphDigests?: Record<string, string>
+    capabilitySummary?: Record<string, string>
   } | null
   skills?: readonly TrustSkillEntryLike[]
 }
@@ -96,6 +121,15 @@ export interface BuildAdmissionLedgerRecordOptions {
   source?: string
   report?: TrustReportLike | null
   now?: number
+  preset?: string
+  policyHash?: string | null
+  cwd?: string
+  home?: string
+  packageDigests?: Record<string, string>
+  dependencyGraphDigests?: Record<string, string>
+  capabilitySummary?: Record<string, string>
+  advisoryDigests?: readonly string[]
+  matchedRules?: readonly string[]
 }
 
 export interface TeamResolutionLike {
@@ -129,18 +163,12 @@ const EMPTY_BLOCKING = Object.freeze({
   warnings: [] as unknown[],
 })
 
-/** Build the append-only `skill:admission` ledger record from a TrustReport. */
-export function buildAdmissionLedgerRecord({
-  scope,
-  source = 'export',
-  report,
-  now = Date.now(),
-}: BuildAdmissionLedgerRecordOptions = {}): AdmissionLedgerRecord {
-  if (!ADMISSION_SOURCES.includes(source as AdmissionSource)) {
-    throw new Error(`unknown skill admission source: ${source}`)
-  }
-  const typedSource = source as AdmissionSource
-  const decisions: AdmissionDecisionRecord[] = [...(report?.skills ?? [])]
+function plainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+}
+
+function decisionRecords(report: TrustReportLike | null | undefined): AdmissionDecisionRecord[] {
+  return [...(report?.skills ?? [])]
     .map((skill: TrustSkillEntryLike) => {
       const decision: AdmissionDecisionRecord = {
         skill: skill.skill,
@@ -167,6 +195,114 @@ export function buildAdmissionLedgerRecord({
       return decision
     })
     .sort((a: AdmissionDecisionRecord, b: AdmissionDecisionRecord) => a.skill.localeCompare(b.skill))
+}
+
+function sortedStringRecord(record: Record<string, string>): Record<string, string> {
+  return Object.fromEntries(Object.entries(record).sort(([a], [b]) => a.localeCompare(b)))
+}
+
+function ingestedAdvisoryDigests(scope: string | undefined, { cwd, home }: { cwd: string; home: string }): string[] {
+  if (!scope) return []
+  try {
+    const evidence = readIngestedRuntimeEvidence(layout(scope, { cwd, home }).root)
+    return typeof evidence?.evidenceDigest === 'string' && evidence.evidenceDigest !== ''
+      ? [evidence.evidenceDigest]
+      : []
+  } catch {
+    return []
+  }
+}
+
+function capabilitySummaryOf(skill: TrustSkillEntryLike): string | null {
+  if (typeof skill.capabilitySummary === 'string' && skill.capabilitySummary.trim() !== '') {
+    return skill.capabilitySummary.trim()
+  }
+  if (typeof skill.capabilities === 'string' && skill.capabilities.trim() !== '') return skill.capabilities.trim()
+  if (Array.isArray(skill.capabilities)) {
+    const values = skill.capabilities.filter((entry): entry is string => typeof entry === 'string')
+    return values.length > 0 ? values.join(',') : null
+  }
+  if (plainObject(skill.capabilities)) {
+    const status = typeof skill.capabilities.status === 'string' ? skill.capabilities.status : ''
+    const digest = typeof skill.capabilities.digest === 'string' ? skill.capabilities.digest : ''
+    if (status || digest) return [status, digest].filter(Boolean).join(' ')
+    return JSON.stringify(skill.capabilities)
+  }
+  if (plainObject(skill.dependencies) && typeof skill.dependencies.digest === 'string') {
+    return null
+  }
+  return null
+}
+
+function buildPolicyDecisionChain(
+  report: TrustReportLike | null | undefined,
+  options: BuildAdmissionLedgerRecordOptions,
+  policyHash: string | null,
+): PolicyDecisionChain {
+  const preset =
+    normalizeSecurityPreset(options.preset) ??
+    normalizeSecurityPreset(report?.source?.preset) ??
+    DEFAULT_SECURITY_PRESET
+  const matched = new Set<string>(options.matchedRules ?? [])
+  const packageDigests: Record<string, string> = { ...(options.packageDigests ?? {}) }
+  const dependencyGraphDigests: Record<string, string> = {
+    ...(report?.source?.dependencyGraphDigests ?? {}),
+    ...(options.dependencyGraphDigests ?? {}),
+  }
+  const capabilitySummary: Record<string, string> = {
+    ...(report?.source?.capabilitySummary ?? {}),
+    ...(options.capabilitySummary ?? {}),
+  }
+  const advisoryDigests = new Set<string>(report?.source?.advisoryDigests ?? [])
+  for (const digest of options.advisoryDigests ?? []) advisoryDigests.add(digest)
+  for (const skill of report?.skills ?? []) {
+    for (const reason of skill.reasons ?? []) {
+      if (typeof reason.code === 'string' && reason.code !== 'declaration-invalid') matched.add(reason.code)
+    }
+    if (typeof skill.packageDigest === 'string' && skill.packageDigest !== '') {
+      packageDigests[skill.skill] = skill.packageDigest
+    }
+    const dependencyDigest =
+      typeof skill.dependencyGraphDigest === 'string' && skill.dependencyGraphDigest !== ''
+        ? skill.dependencyGraphDigest
+        : plainObject(skill.dependencies) && typeof skill.dependencies.digest === 'string'
+          ? skill.dependencies.digest
+          : null
+    if (dependencyDigest !== null) {
+      dependencyGraphDigests[skill.skill] = dependencyDigest
+    }
+    const capability = capabilitySummaryOf(skill)
+    if (capability !== null) capabilitySummary[skill.skill] = capability
+    if (typeof skill.advisoryDigest === 'string' && skill.advisoryDigest !== '') {
+      advisoryDigests.add(skill.advisoryDigest)
+    }
+  }
+  return {
+    schema: 1,
+    preset,
+    policyHash,
+    matchedRules: [...matched].sort(),
+    packageDigests: sortedStringRecord(packageDigests),
+    dependencyGraphDigests: sortedStringRecord(dependencyGraphDigests),
+    capabilitySummary: sortedStringRecord(capabilitySummary),
+    advisoryDigests: [...advisoryDigests].sort(),
+  }
+}
+
+/** Build the append-only `skill:admission` ledger record from a TrustReport. */
+export function buildAdmissionLedgerRecord({
+  scope,
+  source = 'export',
+  report,
+  now = Date.now(),
+  policyHash,
+  ...chainOptions
+}: BuildAdmissionLedgerRecordOptions = {}): AdmissionLedgerRecord {
+  if (!ADMISSION_SOURCES.includes(source as AdmissionSource)) {
+    throw new Error(`unknown skill admission source: ${source}`)
+  }
+  const typedSource = source as AdmissionSource
+  const decisions = decisionRecords(report)
   const sourceProblems = report?.source?.problems ?? []
   const contentDigests: Record<string, string> = {}
   for (const skill of report?.skills ?? []) {
@@ -176,19 +312,31 @@ export function buildAdmissionLedgerRecord({
   }
   const excluded = Number((report?.summary as { excluded?: unknown } | null | undefined)?.excluded ?? 0)
   const revokedSkills = decisions.filter((decision) => decision.admission === 'excluded' || decision.reasons.includes('skill-revoked')).map((decision) => decision.skill)
+  const effectivePolicyHash = policyHash ?? report?.source?.policyHash ?? null
+  const ingestedAdvisory = ingestedAdvisoryDigests(scope, {
+    cwd: chainOptions.cwd ?? process.cwd(),
+    home: chainOptions.home ?? os.homedir(),
+  })
+  const advisoryDigests = [...new Set([...(chainOptions.advisoryDigests ?? []), ...ingestedAdvisory])]
+  const policyDecisionChain = buildPolicyDecisionChain(
+    report,
+    { policyHash: effectivePolicyHash, ...chainOptions, advisoryDigests },
+    effectivePolicyHash,
+  )
   return {
     ts: new Date(now).toISOString(),
     scope,
     event: 'skill:admission',
     source: typedSource,
     teamId: report?.source?.manifestId ?? null,
-    policyHash: report?.source?.policyHash ?? null,
+    policyHash: effectivePolicyHash,
     // A revoked/excluded skill is not a clean admission: machine consumers use
     // `ok` and `admissionResult.decision` to decide whether an export succeeded
     // (REVOCATION-009).
     ok: report?.ok === true && excluded === 0 && revokedSkills.length === 0,
     summary: report?.summary ?? null,
     decisions,
+    policyDecisionChain,
     ...(sourceProblems.length > 0
       ? { sourceProblems: [...new Set(sourceProblems.map((item) => item.code))] }
       : {}),
@@ -197,6 +345,155 @@ export function buildAdmissionLedgerRecord({
       ? ((report!.source as { revocationUpdatedAt?: string }).revocationUpdatedAt ?? null)
       : null,
     ...(revokedSkills.length > 0 ? { revokedSkills } : {}),
+  }
+}
+
+export const ADMISSION_PROVENANCE_FORMAT = 'nebis-admission-provenance/v1'
+export const ADMISSION_PROVENANCE_PREDICATE_TYPE = 'urn:nebis:attestation:skill-admission:v1'
+
+export interface AdmissionProvenanceSubject {
+  name: string
+  packageDigest: string | null
+  skillSha256: string | null
+}
+
+export interface AdmissionProvenance {
+  format: typeof ADMISSION_PROVENANCE_FORMAT
+  predicateType: typeof ADMISSION_PROVENANCE_PREDICATE_TYPE
+  subject: AdmissionProvenanceSubject[]
+  predicate: {
+    scope: string
+    preset: string
+    policyHash: string | null
+    teamId: string | null
+    decisions: AdmissionDecisionRecord[]
+    generatedAt: string
+  }
+}
+
+export interface BuildAdmissionProvenanceOptions {
+  scope?: string
+  preset?: string
+  generatedAt?: string | number | Date
+  policyHash?: string | null
+  teamId?: string | null
+}
+
+interface AdmissionsAuditEventLike {
+  ts?: string | null
+  source?: string | null
+  teamId?: string | null
+  policyHash?: string | null
+  decisions?: AdmissionDecisionRecord[]
+  contentDigests?: Record<string, string>
+  policyDecisionChain?: Partial<PolicyDecisionChain> | null
+}
+
+interface AdmissionsAuditReportLike {
+  events?: readonly AdmissionsAuditEventLike[]
+}
+
+function provenanceGeneratedAt(value: BuildAdmissionProvenanceOptions['generatedAt']): string {
+  if (typeof value === 'string' && Number.isFinite(Date.parse(value))) return value
+  if (value instanceof Date) return value.toISOString()
+  const ms = typeof value === 'number' && Number.isFinite(value) ? value : Date.now()
+  return new Date(ms).toISOString()
+}
+
+/**
+ * Build an in-toto/SLSA-inspired offline attestation for skill admission.
+ * Accepts either a live TrustReport (`skills[]`) or the ledger-derived
+ * SkillAdmissionsReport (`events[]`) so `report --provenance` never re-runs
+ * admission.
+ */
+export function buildAdmissionProvenance(
+  report: unknown,
+  { scope = 'project', preset, generatedAt, policyHash, teamId }: BuildAdmissionProvenanceOptions = {},
+): AdmissionProvenance {
+  let subject: AdmissionProvenanceSubject[] = []
+  let decisions: AdmissionDecisionRecord[] = []
+  let resolvedPolicyHash: string | null = policyHash ?? null
+  let resolvedTeamId: string | null = teamId ?? null
+  let resolvedPreset: string | null = normalizeSecurityPreset(preset)
+  let reportPreset: string | null = null
+
+  const candidate = report !== null && typeof report === 'object' ? report : null
+  if (candidate && Array.isArray((candidate as TrustReportLike).skills)) {
+    const trust = candidate as TrustReportLike
+    decisions = decisionRecords(trust)
+    subject = [...(trust.skills ?? [])]
+      .map((skill) => ({
+        name: skill.skill,
+        packageDigest: typeof skill.packageDigest === 'string' ? skill.packageDigest : null,
+        skillSha256: typeof skill.skillSha256 === 'string' ? skill.skillSha256 : null,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    resolvedPolicyHash = resolvedPolicyHash ?? trust.source?.policyHash ?? null
+    resolvedTeamId = resolvedTeamId ?? trust.source?.manifestId ?? null
+    reportPreset = normalizeSecurityPreset(trust.source?.preset)
+  } else if (candidate && Array.isArray((candidate as AdmissionsAuditReportLike).events)) {
+    const audit = candidate as AdmissionsAuditReportLike
+    const latest = new Map<string, {
+      decision: AdmissionDecisionRecord
+      packageDigest: string | null
+      skillSha256: string | null
+    }>()
+    let latestPolicyHash: string | null = null
+    let latestTeamId: string | null = null
+    let latestPreset: string | null = null
+    for (const event of audit.events ?? []) {
+      if (typeof event.policyHash === 'string') latestPolicyHash = event.policyHash
+      if (typeof event.teamId === 'string') latestTeamId = event.teamId
+      const eventPreset = normalizeSecurityPreset(event.policyDecisionChain?.preset)
+      if (eventPreset !== null) latestPreset = eventPreset
+      for (const decision of event.decisions ?? []) {
+        if (!decision || typeof decision.skill !== 'string') continue
+        const existing = latest.get(decision.skill)
+        latest.set(decision.skill, {
+          decision: {
+            skill: decision.skill,
+            admission: decision.admission,
+            reasons: [...new Set(decision.reasons ?? [])].sort(),
+            ...(Array.isArray(decision.exemptions) && decision.exemptions.length > 0
+              ? { exemptions: decision.exemptions }
+              : {}),
+          },
+          packageDigest: typeof event.policyDecisionChain?.packageDigests?.[decision.skill] === 'string'
+            ? event.policyDecisionChain.packageDigests[decision.skill]
+            : existing?.packageDigest ?? null,
+          skillSha256: typeof event.contentDigests?.[decision.skill] === 'string'
+            ? event.contentDigests[decision.skill]
+            : existing?.skillSha256 ?? null,
+        })
+      }
+    }
+    subject = [...latest.entries()]
+      .map(([name, entry]) => ({
+        name,
+        packageDigest: entry.packageDigest,
+        skillSha256: entry.skillSha256,
+      }))
+      .sort((a, b) => a.name.localeCompare(b.name))
+    decisions = [...latest.entries()]
+      .map(([, entry]) => entry.decision)
+      .sort((a, b) => a.skill.localeCompare(b.skill))
+    resolvedPolicyHash = resolvedPolicyHash ?? latestPolicyHash
+    resolvedTeamId = resolvedTeamId ?? latestTeamId
+    reportPreset = latestPreset === null ? null : normalizeSecurityPreset(latestPreset)
+  }
+  const finalPreset = resolvedPreset ?? reportPreset ?? DEFAULT_SECURITY_PRESET
+  return {
+    format: ADMISSION_PROVENANCE_FORMAT,
+    predicateType: ADMISSION_PROVENANCE_PREDICATE_TYPE,
+    subject,
+    predicate: {
+      scope,
+      preset: finalPreset,
+      policyHash: resolvedPolicyHash,
+      teamId: resolvedTeamId,
+      decisions,
+      generatedAt: provenanceGeneratedAt(generatedAt),
+    },
   }
 }
 
@@ -297,10 +594,17 @@ export function preflightTeamHostExport({
       team,
     }
   }
+  const teamPreset = normalizeSecurityPreset(
+    (team.policy as { preset?: unknown } | null | undefined)?.preset,
+  )
+  const localPreset = normalizeSecurityPreset(config.SECURITY_PRESET)
+  const effectivePreset = stricterPreset(teamPreset, localPreset) ?? DEFAULT_SECURITY_PRESET
   const report = diagnoseTeamSkills({
     root: team.root ?? cwd,
+    cwd,
     home,
     env,
+    preset: effectivePreset,
     // POLICY-003/004: the preflight is the same diagnosis doctor and team
     // validation run: inherited skills and every node/source problem are
     // included, not silently dropped.
@@ -321,6 +625,8 @@ export function preflightTeamHostExport({
     source,
     report,
     now: now ?? Date.now(),
+    preset: effectivePreset,
+    advisoryDigests: ingestedAdvisoryDigests(scope, { cwd, home }),
   })
   // Local store skills whose name collides with a team revocation (current or
   // tombstone) or team denial are refused instead of being exported/packed,
@@ -431,5 +737,320 @@ export function preflightTeamHostExport({
     ledgerRecord,
     contentDrift,
     team,
+  }
+}
+
+
+export interface PreflightLocalSkillLockOptions {
+  scope?: string
+  cwd?: string
+  home?: string
+  config?: Record<string, unknown>
+  source?: string
+  now?: number
+  preset?: string
+}
+
+/**
+ * Export preflight for the local `<store>/skills.lock.json` (SPEC-30).
+ *
+ * A corrupt lockfile or a pinned skill whose package/dependency/capability
+ * digest drifted refuses the write. Under the strict preset an absent lockfile
+ * with local skills also refuses. When there is no lockfile and lock enforcement
+ * is not required the check is a no-op (backward compatible default).
+ */
+export function preflightLocalSkillLock({
+  scope = 'project',
+  cwd = process.cwd(),
+  home = os.homedir(),
+  config = {},
+  source = 'export',
+  now = Date.now(),
+  preset: givenPreset,
+}: PreflightLocalSkillLockOptions = {}) {
+  const preset =
+    normalizeSecurityPreset(givenPreset) ??
+    normalizeSecurityPreset(config.SECURITY_PRESET) ??
+    DEFAULT_SECURITY_PRESET
+  const verification = verifySkillLock(scope, { cwd, home, preset })
+  const lockRequired = getPresetDefinition(preset).dependencyLock === 'require'
+  const applicable = verification.lockExists || lockRequired
+  if (!applicable || verification.ok) {
+    return {
+      ok: true,
+      applicable,
+      lockExists: verification.lockExists,
+      preset,
+      verification,
+      issues: verification.issues,
+      ledgerRecord: null as AdmissionLedgerRecord | null,
+    }
+  }
+  const failedNames = [
+    ...new Set([
+      ...verification.drifted,
+      ...verification.missing,
+      ...verification.unpinned,
+    ]),
+  ]
+  const localNames = listSkills(scope, { cwd, home })
+  const decisionSkills =
+    failedNames.length > 0
+      ? failedNames
+      : localNames.length > 0
+        ? localNames
+        : ['skills.lock.json']
+  const decisions: AdmissionDecisionRecord[] = decisionSkills
+    .map((skill) => {
+      const skillIssues = verification.issues.filter((issue) => issue.skill === skill)
+      const fallbackCodes =
+        skill === 'skills.lock.json' || verification.issues.some((issue) => issue.skill === null)
+          ? verification.issues.filter((issue) => issue.skill === null).map((issue) => issue.code)
+          : []
+      const reasons = [...new Set([...skillIssues.map((issue) => issue.code), ...fallbackCodes])].sort()
+      return {
+        skill,
+        admission: 'denied',
+        reasons: reasons.length > 0 ? reasons : ['skill-lock-drift'],
+      }
+    })
+    .sort((a, b) => a.skill.localeCompare(b.skill))
+  const failedCodes = [...new Set(verification.issues.map((issue) => issue.code))].sort()
+  const syntheticReport: TrustReportLike = {
+    ok: false,
+    summary: {
+      total: decisions.length,
+      admitted: 0,
+      denied: decisions.length,
+      excluded: 0,
+      unknown: 0,
+      notApplicable: 0,
+      withStaticFindings: 0,
+    },
+    source: {
+      manifestId: null,
+      policyHash: null,
+      preset,
+      problems: failedCodes.map((code) => ({ code })),
+      dependencyGraphDigests: {},
+      capabilitySummary: {},
+    },
+    skills: decisions.map((decision) => ({
+      skill: decision.skill,
+      admission: decision.admission,
+      reasons: decision.reasons.map((code) => ({ code })),
+    })),
+  }
+  const admissionSource = ADMISSION_SOURCES.includes(source as AdmissionSource)
+    ? (source as AdmissionSource)
+    : 'export'
+  const ledgerRecord = buildAdmissionLedgerRecord({
+    scope,
+    source: admissionSource,
+    report: syntheticReport,
+    now,
+    preset,
+    advisoryDigests: ingestedAdvisoryDigests(scope, { cwd, home }),
+  })
+  return {
+    ok: false,
+    applicable: true,
+    lockExists: verification.lockExists,
+    preset,
+    verification,
+    issues: verification.issues,
+    ledgerRecord,
+  }
+}
+
+export interface PreflightLocalSkillQuarantineOptions {
+  scope?: string
+  cwd?: string
+  home?: string
+  config?: Record<string, unknown>
+  source?: string
+  now?: number
+  preset?: string
+}
+
+const DEPENDENCY_CLOSURE_CODES = new Set([
+  'dependency-node-quarantined',
+  'dependency-node-denied',
+  'dependency-node-drifted',
+  'dependency-node-missing',
+  'dependency-cycle',
+])
+
+/**
+ * SPEC-33: refuse local export writes when a diagnosed local skill is denied
+ * by transitive dependency closure (quarantined/denied/drifted/missing/cycle).
+ */
+export function preflightLocalSkillClosure({
+  scope = 'project',
+  cwd = process.cwd(),
+  home = os.homedir(),
+  config = {},
+  source = 'export',
+  now = Date.now(),
+  preset: givenPreset,
+}: PreflightLocalSkillQuarantineOptions = {}) {
+  const preset =
+    normalizeSecurityPreset(givenPreset) ??
+    normalizeSecurityPreset(config.SECURITY_PRESET) ??
+    DEFAULT_SECURITY_PRESET
+  const reports = diagnoseLocalSkills({ cwd, home, scopes: [scope], preset })
+  const denied: Array<{ skill: string; reasons: string[] }> = []
+  for (const report of reports) {
+    for (const skill of report.skills ?? []) {
+      const reasons = [
+        ...new Set(
+          (skill.reasons ?? [])
+            .map((reason) => reason.code)
+            .filter((code: string) => DEPENDENCY_CLOSURE_CODES.has(code)),
+        ),
+      ].sort()
+      if (reasons.length > 0) denied.push({ skill: skill.skill, reasons })
+    }
+  }
+  denied.sort((a, b) => a.skill.localeCompare(b.skill))
+  const advisoryDigests = ingestedAdvisoryDigests(scope, { cwd, home })
+  if (denied.length === 0) {
+    return {
+      ok: true,
+      applicable: false,
+      preset,
+      denied: [] as string[],
+      decisions: [] as Array<{ skill: string; reasons: string[] }>,
+      ledgerRecord: null as AdmissionLedgerRecord | null,
+    }
+  }
+  const syntheticReport: TrustReportLike = {
+    ok: false,
+    summary: {
+      total: denied.length,
+      admitted: 0,
+      denied: denied.length,
+      excluded: 0,
+      unknown: 0,
+      notApplicable: 0,
+      withStaticFindings: 0,
+    },
+    source: {
+      manifestId: null,
+      policyHash: null,
+      preset,
+      problems: [...new Set(denied.flatMap((entry) => entry.reasons))].map((code) => ({ code })),
+      dependencyGraphDigests: {},
+      capabilitySummary: {},
+      advisoryDigests,
+    },
+    skills: denied.map((entry) => ({
+      skill: entry.skill,
+      admission: 'denied',
+      reasons: entry.reasons.map((code) => ({ code })),
+    })),
+  }
+  const admissionSource = ADMISSION_SOURCES.includes(source as AdmissionSource)
+    ? (source as AdmissionSource)
+    : 'export'
+  const ledgerRecord = buildAdmissionLedgerRecord({
+    scope,
+    source: admissionSource,
+    report: syntheticReport,
+    now,
+    preset,
+    advisoryDigests,
+  })
+  return {
+    ok: false,
+    applicable: true,
+    preset,
+    denied: denied.map((entry) => entry.skill),
+    decisions: denied,
+    ledgerRecord,
+  }
+}
+
+/**
+ * Export preflight for local quarantine records (SPEC-32).
+ *
+ * A quarantined local skill fails closed: no export or policy compile may write
+ * while a quarantine record exists in the active scope. There is no `--force`
+ * bypass; only `nebis skills unquarantine <name> --reason <text> --write` lifts
+ * it. The refusal records `skill:admission` with `ok: false` and reason
+ * `skill-quarantined`.
+ */
+export function preflightLocalSkillQuarantine({
+  scope = 'project',
+  cwd = process.cwd(),
+  home = os.homedir(),
+  config = {},
+  source = 'export',
+  now = Date.now(),
+  preset: givenPreset,
+}: PreflightLocalSkillQuarantineOptions = {}) {
+  const preset =
+    normalizeSecurityPreset(givenPreset) ??
+    normalizeSecurityPreset(config.SECURITY_PRESET) ??
+    DEFAULT_SECURITY_PRESET
+  const records = readQuarantinedSkills(scope, { cwd, home })
+  const quarantined = Object.keys(records).sort()
+  const advisoryDigests = ingestedAdvisoryDigests(scope, { cwd, home })
+  if (quarantined.length === 0) {
+    return {
+      ok: true,
+      applicable: false,
+      preset,
+      quarantined,
+      records,
+      advisoryDigests,
+      ledgerRecord: null as AdmissionLedgerRecord | null,
+    }
+  }
+  const syntheticReport: TrustReportLike = {
+    ok: false,
+    summary: {
+      total: quarantined.length,
+      admitted: 0,
+      denied: quarantined.length,
+      excluded: 0,
+      unknown: 0,
+      notApplicable: 0,
+      withStaticFindings: 0,
+    },
+    source: {
+      manifestId: null,
+      policyHash: null,
+      preset,
+      problems: [{ code: 'skill-quarantined' }],
+      dependencyGraphDigests: {},
+      capabilitySummary: {},
+      advisoryDigests,
+    },
+    skills: quarantined.map((skill) => ({
+      skill,
+      admission: 'denied',
+      reasons: [{ code: 'skill-quarantined' }],
+    })),
+  }
+  const admissionSource = ADMISSION_SOURCES.includes(source as AdmissionSource)
+    ? (source as AdmissionSource)
+    : 'export'
+  const ledgerRecord = buildAdmissionLedgerRecord({
+    scope,
+    source: admissionSource,
+    report: syntheticReport,
+    now,
+    preset,
+    advisoryDigests,
+  })
+  return {
+    ok: false,
+    applicable: true,
+    preset,
+    quarantined,
+    records,
+    advisoryDigests,
+    ledgerRecord,
   }
 }

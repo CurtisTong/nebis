@@ -3,7 +3,10 @@ import { correctionCount } from './corrections.js'
 import { buildKnowledgeReview, knowledgeActionsZh } from './knowledge-review.js'
 import { readReflectionState } from './lifecycle-flow.js'
 import { chineseText } from './locale.js'
-import { listProposals } from './store.js'
+import { readIngestedRuntimeEvidence } from './runtime-evidence.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
+import { diagnoseLocalSkills } from './skill-trust.js'
+import { layout, listProposals } from './store.js'
 import { oneLine } from './text.js'
 import { PROPOSAL_ID } from './validate.js'
 import type { ReflectionState } from './lifecycle-flow.js'
@@ -46,6 +49,7 @@ interface TodayAction {
   batchId?: string | null
   reason?: string
   id?: unknown
+  skill?: string
   reasonCodes?: unknown
   recommendedAction?: unknown
   nextCommand?: unknown
@@ -142,6 +146,71 @@ export async function buildToday(scope: string, cwd: string, { now = Date.now(),
     })
   }
 
+  // SPEC-32: quarantined skills and observed runtime violations in the active
+  // scope become actionable items. A clean store adds nothing here.
+  try {
+    const storeRoot = layout(scope, { cwd }).root
+    const quarantined = readQuarantinedSkills(scope, { cwd })
+    const quarantinedNames = Object.keys(quarantined).sort()
+    const seenSkills = new Set<string>()
+    for (const name of quarantinedNames) {
+      seenSkills.add(name)
+      const command = `nebis skills unquarantine ${name} --reason 'reviewed' --write`
+      actions.push({
+        action: 'review-quarantined-skill',
+        id: name,
+        skill: name,
+        reason: 'skill-quarantined',
+        command,
+        nextCommand: command,
+      })
+    }
+    const evidence = readIngestedRuntimeEvidence(storeRoot)
+    if (evidence) {
+      let results: Array<{ skill?: string; runtimeConformance?: string }> = []
+      const stored = evidence.evaluation as
+        | {
+            skills?: Record<string, { skill?: string; runtimeConformance?: string }>
+            skillResults?: Array<{ skill?: string; runtimeConformance?: string }>
+          }
+        | undefined
+      if (stored && stored.skills && typeof stored.skills === 'object' && !Array.isArray(stored.skills)) {
+        results = Object.values(stored.skills)
+      } else if (stored && Array.isArray(stored.skillResults)) {
+        results = stored.skillResults
+      }
+      if (
+        results.length === 0 &&
+        (Array.isArray(evidence.events) || Array.isArray(evidence.advisoryFindings))
+      ) {
+        const reports = diagnoseLocalSkills({ cwd, scopes: [scope] })
+        results = reports.flatMap((report) =>
+          report.skills.map((skill) => ({
+            skill: skill.skill,
+            runtimeConformance: skill.checks?.runtimeConformance,
+          })),
+        )
+      }
+      for (const result of results) {
+        const name = typeof result?.skill === 'string' ? result.skill : ''
+        if (!name || seenSkills.has(name)) continue
+        if (result.runtimeConformance !== 'observed-violation') continue
+        seenSkills.add(name)
+        const command = `nebis skills quarantine ${name} --reason 'runtime violation' --write`
+        actions.push({
+          action: 'quarantine-skill',
+          id: name,
+          skill: name,
+          reason: 'runtime-violation',
+          command,
+          nextCommand: command,
+        })
+      }
+    }
+  } catch {
+    /* an unreadable evidence/quarantine path must not break today */
+  }
+
   return {
     scope,
     window: knowledge.window ?? null,
@@ -168,6 +237,8 @@ export async function cmdToday(flags: CliFlags, args: string[], cwd: string): Pr
     'review-proposals': '审阅待处理提案',
     'review-corrections': '核对重复纠正',
     reflect: '处理复盘批次',
+    'quarantine-skill': '隔离运行时违规技能',
+    'review-quarantined-skill': '审阅已隔离技能',
   }
   const lines = [
     t(

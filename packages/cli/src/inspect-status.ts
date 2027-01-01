@@ -14,6 +14,10 @@ import { activeMemory, confidenceOf, isFixture, lifecycleOf, lifecycleSummary } 
 import { projectMemoryState, projectProposalState, projectSkillState, projectVerification, summarizeKnowledgeStates } from './knowledge-state.js'
 import { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 import { buildLifecycleOverview } from './lifecycle-flow.js'
+import { detectEnforcementTier } from './policy-compiler.js'
+import { explainEffectivePolicy } from './policy-presets.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
+import { readSkillLock } from './skill-lock.js'
 import { manualPolicies } from './govern-policy.js'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.js'
 import { loadTeam } from './team.js'
@@ -239,6 +243,30 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
   // loop: a store can be perfectly healthy while the skills it exports are
   // missing a level.
   const team: LoadedTeam = loadTeam({ cwd, config })
+  const securityControlPlane = (() => {
+    const effectivePreset = explainEffectivePolicy({
+      preset: config.SECURITY_PRESET,
+      teamPolicy: team.policy ?? null,
+      localConfig: config,
+    }).preset
+    const pinnedNames = new Set<string>()
+    for (const scope of ['project', 'user']) {
+      const lock = readSkillLock(scope, { cwd })
+      if (lock.ok && lock.lock) {
+        for (const name of Object.keys(lock.lock.skills)) pinnedNames.add(name)
+      }
+    }
+    const quarantinedNames = new Set<string>()
+    for (const scope of ['project', 'user']) {
+      for (const name of Object.keys(readQuarantinedSkills(scope, { cwd }))) quarantinedNames.add(name)
+    }
+    return {
+      preset: effectivePreset,
+      enforcementTier: detectEnforcementTier(layout(activeScope, { cwd }).root),
+      pinnedSkills: pinnedNames.size,
+      quarantinedSkills: quarantinedNames.size,
+    }
+  })()
   const payload: StatusPayload = {
     version: VERSION,
     scopes,
@@ -255,6 +283,7 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
       deprecated: (team.deprecated ?? []).length,
       problems: team.problems.length,
     },
+    securityControlPlane,
     counter,
     counters,
     reflectionDue: Boolean(batch),

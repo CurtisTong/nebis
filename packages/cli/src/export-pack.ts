@@ -16,7 +16,7 @@ import { SKILL_NAME, ValidationError } from './validate.js'
 import { discoverProjectRoot } from './scope.js'
 import { revocationTimeOf, revocationUpdatedAt, teamForConfig, writeTeamStateCache } from './team.js'
 import type { TeamRevoked } from './team.js'
-import { preflightTeamHostExport, teamSkillContentDigest } from './skill-admission.js'
+import { preflightLocalSkillClosure, preflightLocalSkillLock, preflightLocalSkillQuarantine, preflightTeamHostExport, teamSkillContentDigest } from './skill-admission.js'
 import { MAX_PACKAGE_BYTES, MAX_PACKAGE_FILES, computeSkillPackage, packageDigestFromFiles } from './skill-package.js'
 import type { PackageFileInput } from './skill-package.js'
 import type { AdapterPack } from './adapters-catalog.js'
@@ -548,6 +548,115 @@ export function cmdExportPack(flags: CliFlags, cwd: string) {
   const teamForPack: PackTeamLike = scope === 'project'
     ? preflightTeam
     : { ...preflightTeam, skills: [] }
+  // SPEC-32/SPEC-33: pack writes are gated by the same local quarantine and
+  // skill-lock preflights as host exports. There is no --force bypass.
+  const localLockPreflight = preflightLocalSkillLock({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export-pack',
+  })
+  const localQuarantinePreflight = preflightLocalSkillQuarantine({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export-pack',
+  })
+  const localClosurePreflight = preflightLocalSkillClosure({
+    config,
+    scope,
+    cwd: base,
+    home,
+    source: 'export-pack',
+  })
+  const localLockRefusal = Boolean(flags.write && !localLockPreflight.ok)
+  const localQuarantineRefusal = Boolean(flags.write && !localQuarantinePreflight.ok)
+  const localClosureRefusal = Boolean(flags.write && !localClosurePreflight.ok)
+  if (localLockRefusal || localQuarantineRefusal || localClosureRefusal) {
+    const localLockIssueCodes = [...new Set(localLockPreflight.issues.map((issue) => issue.code))]
+    const localLockNames = [
+      ...new Set([
+        ...localLockPreflight.verification.drifted,
+        ...localLockPreflight.verification.missing,
+        ...localLockPreflight.verification.unpinned,
+      ]),
+    ]
+    const localClosureCodes = [
+      ...new Set(localClosurePreflight.decisions.flatMap((entry) => entry.reasons)),
+    ]
+    const refusalMessage = localQuarantineRefusal
+      ? `local skill quarantine refused: ${localQuarantinePreflight.quarantined.join(', ') || 'quarantined skill'} (skill-quarantined)`
+      : localClosureRefusal
+        ? `local skill dependency closure refused: ${localClosurePreflight.denied.join(', ') || 'skill'} ` +
+          `(${localClosureCodes.join(', ') || 'dependency-node-missing'})`
+        : `local skill lock refused: ${localLockNames.join(', ') || 'skills.lock.json'} ` +
+          `(${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`
+    if (flags.write && storeExists) {
+      const record = localQuarantineRefusal
+        ? localQuarantinePreflight.ledgerRecord ?? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord
+        : localClosureRefusal
+          ? localClosurePreflight.ledgerRecord ?? localLockPreflight.ledgerRecord
+          : localLockPreflight.ledgerRecord
+      if (record) {
+        try {
+          withStoreLock(
+            scope,
+            () => {
+              appendLedger(scope, record, { cwd: base, home })
+            },
+            { cwd: base, home },
+          )
+        } catch (err) {
+          die((err as Error).message, 3)
+        }
+      }
+    }
+    finish(
+      {
+        pack,
+        scope,
+        dryRun: !flags.write,
+        outDir,
+        skillTrust: null,
+        admissionResult: null,
+        revocationUpdatedAt: revocationUpdatedAt(
+          Array.isArray(preflightTeam.revoked) ? (preflightTeam.revoked as TeamRevoked[]) : [],
+        ),
+        memory: { entries: 0, rendered: 0, included: false },
+        files: [],
+        skipped: [],
+        warnings: [],
+        localSkillLock: localLockPreflight,
+        localSkillQuarantine: localQuarantinePreflight,
+        localSkillClosure: localClosurePreflight,
+      },
+      flags.json,
+      [
+        localQuarantineRefusal
+          ? 'export --pack refused — local skill quarantine'
+          : localClosureRefusal
+            ? 'export --pack refused — local skill dependency closure'
+            : 'export --pack refused — local skill lock',
+        `scope: ${scope}`,
+        `outDir: ${outDir}`,
+        ...(localLockRefusal ? [`local skill lock: refused (${localLockIssueCodes.join(', ') || 'skill-lock-drift'})`] : []),
+        ...(localQuarantineRefusal
+          ? [`local skill quarantine: refused (${localQuarantinePreflight.quarantined.join(', ')}) [skill-quarantined]`]
+          : []),
+        ...(localClosureRefusal
+          ? [
+              `local skill dependency closure: refused (${localClosurePreflight.denied.join(', ')}) ` +
+                `[${localClosureCodes.join(', ') || 'dependency-node-missing'}]`,
+            ]
+          : []),
+        `refused: ${refusalMessage}`,
+      ].join('\n'),
+      { code: EXIT_CODES.REFUSED, error: refusalMessage },
+    )
+    return
+  }
   const preflight = preflightTeamHostExport({ config, scope, cwd: base, home, source: 'export-pack', team: preflightTeam })
   if (preflight.applicable && !preflight.blocking.ok) {
     const refusalNames = [

@@ -26,6 +26,10 @@ import type { AdapterInspection, BlockedPendingDefect, ClosedBatchDefect, Config
 import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.js'
 import { doctorTextEn, renderStaleExportsLines } from './inspect-doctor-text.js'
 import { doctorTextZh } from './inspect-text.js'
+import { detectEnforcementTier } from './policy-compiler.js'
+import { readIngestedRuntimeEvidence } from './runtime-evidence.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
+import { verifySkillLock } from './skill-lock.js'
 import { admittedTeamSkills, diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
 import { readHostManifest, readLocalTombstones, scanHostArtifacts } from './export-links.js'
 import { inspectPackManifestRevocations, inspectPackManifestSelf, inspectSinglePackRevocations, readPackLocations } from './export-pack.js'
@@ -1290,16 +1294,18 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
   const zh = chineseText(flags)
   const diagnosticsZh = zh ? collectDiagnostics(rows, plainDefects, { lang: 'zh', kernelOnPath }) : null
   const problemSummary = summarizeProblems(defects)
-  const skillTrust: SkillTrustView | null = flags.skills
+  const skillTrust: SkillTrustView | null = flags.skills || flags.strict
     ? (() => {
         const teamReport =
           team.configured && team.root
             ? admittedView?.report ?? diagnoseTeamSkills({
                 root: team.root,
+                cwd,
                 home: os.homedir(),
                 env: process.env,
                 sourceProblems: team.problems,
                 node: team,
+                ...(typeof config.SECURITY_PRESET === 'string' ? { preset: config.SECURITY_PRESET } : {}),
                 ...(team.usable
                   ? {
                       manifest: team.manifest,
@@ -1308,12 +1314,17 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
                   : {}),
               } as Parameters<typeof diagnoseTeamSkills>[0])
             : null
-        const local = diagnoseLocalSkills({ cwd, home: os.homedir() })
+        const local = diagnoseLocalSkills({
+          cwd,
+          home: os.homedir(),
+          ...(typeof config.SECURITY_PRESET === 'string' ? { preset: config.SECURITY_PRESET } : {}),
+        })
         const ok = (teamReport ? teamReport.ok : true) && local.every((report) => report.ok)
         return {
           schema: 1,
           ok,
           generatedAt: new Date().toISOString(),
+          enforcementTier: detectEnforcementTier(layout(activeScope, { cwd, home: os.homedir() }).root),
           team: teamReport,
           local,
         }
@@ -1343,9 +1354,10 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
           guide: entry.guide,
         }
       })()
+  const skillTrustForOutput = flags.skills ? skillTrust : null
   const asText = zh
     ? [
-        doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics: diagnosticsZh! }),
+        doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust: skillTrustForOutput, diagnostics: diagnosticsZh! }),
         ...renderStaleExportsLines(staleExports as unknown as Record<string, unknown>, { zh: true }),
       ].filter(Boolean).join('\n')
     : doctorTextEn({
@@ -1366,7 +1378,7 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         batchProblems,
         defects,
         dropsByReason,
-        skillTrust,
+        skillTrust: skillTrustForOutput,
         staleExports,
         diagnostics,
       })
@@ -1418,13 +1430,65 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         deprecated: team.deprecated ?? [],
         problems: team.problems,
       },
-      ...(skillTrust ? { skillTrust } : {}),
+      ...(skillTrustForOutput ? { skillTrust: skillTrustForOutput } : {}),
     },
     flags.json,
     asText,
   )
   // Default `doctor` stays advisory (exit 0) so existing scripts keep their
-  // contract. `--strict` makes a Store↔Ledger drift a non-zero outcome while
-  // reporting the same defects/text/JSON.
-  if (flags.strict && (ledgerReconciliationDefects.length > 0 || staleExportDefects.length > 0)) process.exitCode = 3
+  // contract. `--strict` makes Store↔Ledger drift, active-scope quarantines,
+  // drifted/corrupt local skill locks and observed runtime violations a
+  // non-zero outcome while reporting the same defects/text/JSON.
+  if (flags.strict) {
+    let strictFailure = ledgerReconciliationDefects.length > 0 || staleExportDefects.length > 0
+    const strictHome = os.homedir()
+    if (!strictFailure) {
+      for (const scope of ['project', 'user']) {
+        if (Object.keys(readQuarantinedSkills(scope, { cwd, home: strictHome })).length > 0) {
+          strictFailure = true
+          break
+        }
+      }
+    }
+    if (!strictFailure) {
+      const preset = typeof config.SECURITY_PRESET === 'string' ? config.SECURITY_PRESET : undefined
+      for (const scope of ['project', 'user']) {
+        const verification = verifySkillLock(scope, { cwd, home: strictHome, preset })
+        if (!verification.ok) {
+          strictFailure = true
+          break
+        }
+      }
+    }
+    if (!strictFailure && skillTrust) {
+      const reports = [skillTrust.team, ...skillTrust.local].filter(
+        (report): report is NonNullable<typeof report> => Boolean(report),
+      )
+      strictFailure = reports.some((report) =>
+        report.skills.some((skill) => skill.checks?.runtimeConformance === 'observed-violation'),
+      )
+    }
+    if (!strictFailure) {
+      for (const scope of ['project', 'user']) {
+        try {
+          const evidence = readIngestedRuntimeEvidence(layout(scope, { cwd, home: strictHome }).root)
+          const evaluation = evidence?.evaluation as { summary?: { violation?: unknown }; skills?: Record<string, { runtimeConformance?: unknown }> } | undefined
+          if (Number(evaluation?.summary?.violation ?? 0) > 0) {
+            strictFailure = true
+            break
+          }
+          if (
+            evaluation?.skills &&
+            Object.values(evaluation.skills).some((entry) => entry?.runtimeConformance === 'observed-violation')
+          ) {
+            strictFailure = true
+            break
+          }
+        } catch {
+          /* unreadable evidence is not a strict failure signal by itself */
+        }
+      }
+    }
+    if (strictFailure) process.exitCode = 3
+  }
 }

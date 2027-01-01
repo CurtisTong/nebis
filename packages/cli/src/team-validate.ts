@@ -30,6 +30,7 @@ import {
   type TeamSkill,
 } from './team.js'
 import { verifyTeamNodeSignatureResult } from './team-signature.js'
+import { explainEffectivePolicy, type EffectivePolicyExplanation } from './policy-presets.js'
 import type { CliFlags } from './types.js'
 import { oneLine } from './util.js'
 
@@ -53,6 +54,7 @@ export interface ValidateTeamRepoInput {
   dir?: string | null
   trustedPolicyHash?: string | null
   changed?: string[] | null
+  explain?: boolean
   cwd?: string
 }
 
@@ -67,6 +69,7 @@ export interface ValidateTeamPayload {
   errors: TeamValidationProblem[]
   warnings: TeamValidationProblem[]
   skillTrust: unknown
+  policyExplanation?: EffectivePolicyExplanation
 }
 
 export interface ValidateTeamResult {
@@ -364,6 +367,7 @@ export function validateTeamRepo({
   dir,
   trustedPolicyHash = null,
   changed = null,
+  explain = false,
   cwd = process.cwd(),
 }: ValidateTeamRepoInput = {}): ValidateTeamResult {
   const root = path.resolve(cwd, dir ?? '.')
@@ -635,24 +639,28 @@ export function validateTeamRepo({
     }
   }
 
+  const payload: ValidateTeamPayload = {
+    ok: errors.length === 0,
+    dir: root,
+    policyHash: currentPolicyHash,
+    trustedPolicyHash: normalizedTrusted ?? rawTrusted,
+    publishedAt: manifest.publishedAt ?? null,
+    revocationUpdatedAt: revocationUpdated,
+    checked: { pages: checkedPages, skills: checkedSkills },
+    errors,
+    warnings,
+    skillTrust,
+  }
+  if (explain) {
+    payload.policyExplanation = explainEffectivePolicy({ teamPolicy: effectivePolicy })
+  }
   return {
     ok: errors.length === 0,
-    payload: {
-      ok: errors.length === 0,
-      dir: root,
-      policyHash: currentPolicyHash,
-      trustedPolicyHash: normalizedTrusted ?? rawTrusted,
-      publishedAt: manifest.publishedAt ?? null,
-      revocationUpdatedAt: revocationUpdated,
-      checked: { pages: checkedPages, skills: checkedSkills },
-      errors,
-      warnings,
-      skillTrust,
-    },
+    payload,
   }
 }
 
-const TEAM_FLAGS = new Set(['dir', 'json', 'locale', 'scope', 'trusted-policy-hash', 'changed', 'help', 'version'])
+const TEAM_FLAGS = new Set(['dir', 'json', 'locale', 'scope', 'trusted-policy-hash', 'changed', 'explain', 'help', 'version'])
 
 export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env: NodeJS.ProcessEnv = process.env) {
   for (const [key, value] of Object.entries(flags)) {
@@ -666,6 +674,7 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
     if (flags.changed !== undefined || flags['trusted-policy-hash'] !== undefined) {
       die('--changed and --trusted-policy-hash are only for remote team validate', 2)
     }
+    if (flags.explain) die('--explain is only for remote team validate', 2)
     const dir = teamDirFromFlags(flags, cwd, env)
     if (!isDirectory(dir)) die(`team repository directory does not exist: ${dir}`, 1)
     const { manifest, problems } = readManifest(dir)
@@ -697,7 +706,7 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
             .flatMap((value) => String(value).split(','))
             .map((value) => value.trim())
             .filter(Boolean)
-    const result = validateTeamRepo({ dir, trustedPolicyHash: trusted, changed })
+    const result = validateTeamRepo({ dir, trustedPolicyHash: trusted, changed, explain: Boolean(flags.explain) })
     const { payload } = result
     const lines = payload.ok
       ? [`team repository valid: ${payload.dir} (${payload.checked.pages} page(s), ${payload.checked.skills} skill(s)) policy=${payload.policyHash}`]
@@ -712,6 +721,36 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
         `warnings: ${payload.warnings.length} (heuristic static findings; default warn unless team policy sets policy.skills.staticFindings: block)`,
         ...payload.warnings.map(
           (item) => `  ${oneLine(item.code)}  ${oneLine(item.file)}  ${oneLine(item.detail)}`,
+        ),
+      )
+    }
+    const explanation = payload.policyExplanation
+    if (explanation) {
+      const overrideFor = (field: string): string => {
+        const entries = explanation.overrides.filter((entry) => entry.field === field && entry.value !== undefined)
+        if (entries.length === 0) return '—'
+        return entries
+          .map((entry) => `${oneLine(String(entry.value), 64)} (${entry.source})`)
+          .join(', ')
+      }
+      const fields: Array<keyof typeof explanation.effective> = [
+        'requireSignature',
+        'requirePackageDigest',
+        'requireDigest',
+        'staticFindings',
+        'dependencyLock',
+        'capabilityDefault',
+        'runtimeViolationAction',
+        'skillVerification',
+      ]
+      lines.push(
+        '',
+        'policy explanation:',
+        `  preset: ${explanation.preset}`,
+        `  baseline: ${explanation.baseline.description}`,
+        `  ${'field'.padEnd(24)} ${'baseline'.padEnd(20)} ${'override'.padEnd(28)} effective`,
+        ...fields.map((field) =>
+          `  ${String(field).padEnd(24)} ${String(explanation.baseline[field]).padEnd(20)} ${overrideFor(String(field)).padEnd(28)} ${String(explanation.effective[field])}`,
         ),
       )
     }

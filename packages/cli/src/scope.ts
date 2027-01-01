@@ -82,6 +82,7 @@ export interface ResolvedConfig extends Record<string, unknown> {
   PUBLISH_DENY_PROJECTS?: string[]
   PUBLISH_SLUG_PREFIX?: string
   REMOTE_PROVIDER?: string | null
+  SECURITY_PRESET?: string
   TEAM_DIR?: string | null
   TEAM_REQUIRE_SKILL_DIGEST?: boolean
   TEAM_REQUIRE_MANDATORY_SKILL_DIGEST?: boolean
