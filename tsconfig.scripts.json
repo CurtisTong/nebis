@@ -1,0 +1,23 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "NodeNext",
+    "moduleResolution": "NodeNext",
+    "lib": ["ES2023"],
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "strict": false
+  },
+  "include": [
+    "packages/cli/ui/server.mjs",
+    "packages/opencode/nebis.js",
+    "packages/cli/bin/*.mjs",
+    "packages/nebis/bin/*.mjs",
+    "packages/registry/bin/*.mjs",
+    "packages/provider-gbrain/bin/*.mjs",
+    "packages/dsh/tools/*.mjs"
+  ]
+}

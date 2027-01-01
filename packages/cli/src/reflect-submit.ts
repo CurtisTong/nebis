@@ -175,7 +175,7 @@ function prepare(
   const ids = allocateIds(paths, drafts.length, memory)
   return drafts.map((draft, index) => {
     const proposal = validateDraft(draft, ids[index], records)
-    applyMemoryHistory(proposal, memory)
+    applyMemoryHistory(proposal, memory, { nearDuplicates: true })
     const key = claimWords(proposal.claim)
     if (claims.has(key) || proposal.duplicates!.length) die('duplicate memory claim', 3)
     claims.add(key)

@@ -10,6 +10,7 @@
 
 import path from 'node:path'
 import os from 'node:os'
+import fs from 'node:fs'
 import { INDEX_MARKER, INDEX_SKILL, descriptionOf, indexDescription, tierOf } from './export.js'
 import { checkConfigValues } from './risk.js'
 import { loadTeam } from './team.js'
@@ -523,10 +524,27 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
   // a row with an unreadable timestamp is still an observation.
   const authKeyCache: NonNullable<QueueAuthVerifyOptions['keyCache']> = new Map()
   const authOriginCache: NonNullable<QueueAuthVerifyOptions['originCache']> = new Map()
+  // Running from $HOME makes the project and user layouts resolve to the same
+  // directory. Reading that queue twice doubled every observation and made a
+  // single observationId look ambiguous; a store is one evidence source no
+  // matter how many scope names point at it.
+  const visitedRoots = new Set<string>()
+  const canonicalOf = (root: string) => {
+    try { return fs.realpathSync(root) } catch { return root }
+  }
+  const userCanonicalRoot = canonicalOf(layout('user', { cwd }).root)
   for (const current of new Set([scope, 'project', 'user'])) {
     try {
       const storeRoot = layout(current, { cwd }).root
-      for (const { day, record } of readQueueRowEntries(current, { cwd })) {
+      const canonicalRoot = canonicalOf(storeRoot)
+      if (visitedRoots.has(canonicalRoot)) continue
+      visitedRoots.add(canonicalRoot)
+      // Under $HOME the project layout resolves to the same directory as the
+      // user store. Records written there are user-store rows no matter which
+      // scope name discovered the directory; labeling them `project` would
+      // let a project proposal treat cross-project user evidence as its own.
+      const effectiveScope = current === 'project' && canonicalRoot === userCanonicalRoot ? 'user' : current
+      for (const { day, record } of readQueueRowEntries(effectiveScope, { cwd })) {
         if (typeof record?.session !== 'string' || record.session === '') continue
         const authCheck = verifyQueueRecordAuth(
           storeRoot,
@@ -570,7 +588,7 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
         const observedAt = typeof record.ts === 'string' ? record.ts : null
         const recordId = typeof record.id === 'string' && record.id !== '' ? record.id : null
         const scopeList = sessionScopes[record.session] ?? []
-        scopeList.push({ storeScope: current, project, cwd: recordCwd, queueDay: day, id: recordId })
+        scopeList.push({ storeScope: effectiveScope, project, cwd: recordCwd, queueDay: day, id: recordId })
         sessionScopes[record.session] = scopeList
         if (recordId !== null) {
           const entry: ObservedQueueRecord = {
@@ -581,14 +599,14 @@ export function observedSessions(scope: string, cwd: string): ObservedSessionsRe
             correctionCategories: recordCategories,
             project,
             cwd: recordCwd,
-            storeScope: current,
+            storeScope: effectiveScope,
             observedAt,
             queueDay: day,
             recordDigest: evidenceRecordDigest(record),
             authStatus: authCheck.status,
             authHostId: authCheck.hostId,
           }
-          const key = `${current}:${recordId}`
+          const key = `${effectiveScope}:${recordId}`
           // Keep the first row for a namespaced key; the index below carries
           // every row so duplicate ids remain visible as ambiguous.
           if (!records.has(key)) records.set(key, entry)

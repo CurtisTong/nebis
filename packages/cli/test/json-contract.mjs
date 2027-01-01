@@ -248,7 +248,7 @@ export const JSON_CONTRACT = {
     array: true,
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
     allowed: [
-      'id', 'label', 'supportLevel', 'supportLabel', 'supportLabelZh', 'tier', 'source', 'mechanism', 'version', 'package', 'resume',
+      'id', 'label', 'supportLevel', 'supportLabel', 'supportLabelZh', 'tier', 'capabilityLevel', 'source', 'mechanism', 'version', 'package', 'resume',
       'verification', 'verified', 'verifiedOn', 'testedVersion', 'testedAt', 'supportEvidence', 'gaps', 'autoRecall',
     ],
   },
@@ -260,7 +260,7 @@ export const JSON_CONTRACT = {
     required: ['id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence', 'knowledgeState'],
     allowed: [
       'id', 'scope', 'storeScope', 'action', 'target', 'claim', 'confidence', 'risk', 'status', 'evidence',
-      'ts', 'baseHash', 'escalate', 'duplicates', 'revives', 'repeatRejected', 'aliases', 'applicability', 'related',
+      'ts', 'baseHash', 'escalate', 'duplicates', 'nearDuplicates', 'revives', 'repeatRejected', 'aliases', 'applicability', 'related',
       'knowledgeState',
       // SPEC-24: evidence snapshot/digest are frozen with the proposal, and the
       // store-scope evidence status is surfaced beside the projection.

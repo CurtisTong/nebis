@@ -7,7 +7,7 @@
  */
 
 import os from 'node:os'
-import { allAdapters, inspectAll, verificationBadge } from './adapters.js'
+import { allAdapters, hostCapabilityLevelOf, inspectAll, verificationBadge } from './adapters.js'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.js'
 import { discoverProjectRoot } from './scope.js'
 import { EXIT_CODES, KERNEL_ROOT, assertProjectDirectory, die, finish, out } from './cli-core.js'
@@ -140,6 +140,7 @@ export function cmdAdapters(flags: CliFlags, cwd: string) {
       supportLevel: detail?.supportLevel ?? a.supportLevel ?? 'unverified',
       supportLabel: detail?.supportLabel ?? null,
       tier: a.tier,
+      capabilityLevel: detail?.capabilityLevel ?? hostCapabilityLevelOf(a.tier),
       mechanism: a.mechanism,
       source: a.source,
       package: a.packageName,
@@ -159,13 +160,13 @@ export function cmdAdapters(flags: CliFlags, cwd: string) {
     rows,
     flags.json,
     [
-      'id                  support     tier  mechanism  source    pkg version  s r e 2e',
+      'id                  support     cap   mechanism  source    pkg version  s r e 2e',
       ...rows.map(
         (r) =>
-          `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.tier ?? '—').padEnd(5)} ${r.mechanism!.padEnd(10)} ${r.source!.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
+          `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.capabilityLevel ?? '—').padEnd(5)} ${r.mechanism!.padEnd(10)} ${r.source!.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
       ),
       '',
-      'support=committed|verified-auxiliary|preview|unverified  (preview/unverified rows show no committed tier)',
+      'support=committed|verified-auxiliary|preview|unverified  cap=H0(full-hooks)|H0*(turn-hooks)|H1(plugin/mcp)  (preview/unverified rows show no committed level)',
       's=schema  r=runtime  e=events  2e=end to end — checks actually performed on this machine',
       'a dot is "not verified", not "broken"; `nebis doctor` names what is missing',
       '',

@@ -70,3 +70,42 @@ test('明示基准按声明和文件原始字节比较，拒绝越界、符号�
   assert.throws(run)
   assert.throws(() => buildStale('project', cwd, { file: '../home/data' }))
 })
+
+test('读取生成的 nebis-memory 技能算作其中记忆的使用，不把它误判为 inactive', (t) => {
+  const { cwd, write } = sandbox(t)
+  write('.nebis/memory.jsonl', memory)
+  const skillVersion = 'abcdef123456'
+  write('.nebis/usage.jsonl', {
+    scope: 'project', kind: 'skill', name: 'nebis-memory', version: skillVersion, ts: '2026-05-09',
+  })
+  write('.nebis/ledger.jsonl', {
+    ts: '2026-05-08', scope: 'project', event: 'skill:write', skill: 'nebis-memory', reason: 'memory-export',
+    after: skillVersion, memoryIds: [memory.id],
+  })
+  const report = buildStale('project', cwd, { now })
+  assert.equal(report.items.find((item) => item.knowledgeId === knowledgeId), undefined, JSON.stringify(report.items))
+})
+
+test('旧版或无成员映射的 nebis-memory 读取保留未知，不把记忆判为 inactive', (t) => {
+  const { cwd, write } = sandbox(t)
+  write('.nebis/memory.jsonl', memory)
+  write('.nebis/usage.jsonl', {
+    scope: 'project', kind: 'skill', name: 'nebis-memory', version: 'abcdef123456', ts: '2026-05-09',
+  })
+  const report = buildStale('project', cwd, { now })
+  assert.equal(report.items.find((item) => item.knowledgeId === knowledgeId), undefined, JSON.stringify(report.items))
+})
+
+test('其他作用域或夹具的 nebis-memory 读取不算本库使用', (t) => {
+  const { cwd, write } = sandbox(t)
+  write('.nebis/memory.jsonl', memory)
+  const skillVersion = 'abcdef123456'
+  write('.nebis/usage.jsonl',
+    JSON.stringify({ scope: 'user', kind: 'skill', name: 'nebis-memory', version: skillVersion, ts: '2026-05-09' }) + '\n')
+  write('.nebis/ledger.jsonl', {
+    ts: '2026-05-08', scope: 'project', event: 'skill:write', skill: 'nebis-memory', reason: 'memory-export',
+    after: skillVersion, memoryIds: [memory.id],
+  })
+  const report = buildStale('project', cwd, { now })
+  assert.equal(report.items.find((item) => item.knowledgeId === knowledgeId)?.reasons.includes('inactive'), true, JSON.stringify(report.items))
+})

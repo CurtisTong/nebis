@@ -21,6 +21,7 @@ import { verificationBoundary, verificationEvidenceOf, verificationLevelOf } fro
 import { evidenceDigestOf, evidenceStatusOf, snapshotEvidence } from './evidence-chain.js'
 import type { EvidenceSnapshotEntry, EvidenceStatus, EvidenceUsageLike } from './evidence-chain.js'
 import { findRelatedAssets } from './recall.js'
+import { textSimilarity } from './recall-hybrid.js'
 import { RiskError, classify, passesGate, resolveSkillVerification, runBlocker, touchesProtected } from './risk.js'
 import { discoverProjectRoot, findProjectRoot } from './scope.js'
 import { ValidationError, assertProposalId, assertProposalShape, assertProposalSkillName } from './validate.js'
@@ -313,7 +314,13 @@ export function verificationStatusOf(
 
 export const claimWords = (value: unknown): string => String(value ?? '').replace(/\s+/g, ' ').trim().toLowerCase()
 
-export function applyMemoryHistory(proposal: Record<string, unknown>, memory: readonly MemoryRecord[]): void {
+const nearDuplicateNegation = /禁止|不得|不要|不允许|严禁|禁用|不能|避免|\bnever\b|\bdo not\b|\bdon't\b|\bmust not\b|\bavoid\b|\bforbid\b/iu
+
+export function applyMemoryHistory(
+  proposal: Record<string, unknown>,
+  memory: readonly MemoryRecord[],
+  { nearDuplicates = false }: { nearDuplicates?: boolean } = {},
+): void {
   proposal.baseHash = null
   // Retiring a claim is a human decision. Re-adding the same words used to
   // come back as a plain low-risk add, so retirement could be undone by the
@@ -327,6 +334,26 @@ export function applyMemoryHistory(proposal: Record<string, unknown>, memory: re
   proposal.duplicates = existing
     .filter((entry) => entry.status === 'merged')
     .map((entry) => entry.id)
+  // Near-duplicate escalation is opt-in for generated/agent add proposals,
+  // where a paraphrase is another copy of the same lesson. Human `add` keeps
+  // the existing path (no nearDuplicates field): the governance review may
+  // still merge near-duplicates later.
+  if (nearDuplicates) {
+    const exact = new Set(proposal.duplicates as string[])
+    const claim = String(proposal.claim ?? '')
+    const claimNegated = nearDuplicateNegation.test(claim)
+    const near: string[] = []
+    for (const entry of memory) {
+      if (!entry || entry.status !== 'merged' || exact.has(entry.id)) continue
+      // A rule and its opposite share words but are not copies of one lesson.
+      if (nearDuplicateNegation.test(String(entry.claim ?? '')) !== claimNegated) continue
+      const similarity = textSimilarity(claim, entry.claim)
+      if (similarity.shared >= 3 && (similarity.jaccard >= 0.6 || similarity.containment >= 0.85)) {
+        near.push(entry.id)
+      }
+    }
+    proposal.nearDuplicates = near
+  }
 }
 
 export function applyRejectionHistory(
@@ -569,7 +596,9 @@ export function judgeProposal(
   }
   // 提案等待期间可能已有相同内容被采纳或退役。仅排除本次已核实的写入。
   if (proposal.scope === 'memory' && proposal.action === 'add') {
-    applyMemoryHistory(proposal, entries.filter((row) => row !== writes[0]))
+    applyMemoryHistory(proposal, entries.filter((row) => row !== writes[0]), {
+      nearDuplicates: Array.isArray(proposal.nearDuplicates),
+    })
   }
   // 6. 与提交提案时相同，按应用这份补丁后的常驻描述计算预算。
   if (proposal.scope === 'skill' && proposal.action !== 'retire' && config?.teamMode === true) {

@@ -18,7 +18,7 @@
 - **外围独立 SemVer（RFC-0002 V1）**：`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry`、`@nebis/provider-gbrain` 各自独立发布与升版，版本号可以与 `@nebis/cli` 不同；它们通过稳定协议（`nebis-adapter/v1` 清单、CLI `--json` 契约、`nebis-data/v1`、`remote-provider/v1`）与内核解耦。
 - **插件不导入内核**：`@nebis/dsh` 与 `@nebis/opencode` 不声明对 `@nebis/cli` 的 peer dependency，只通过 `PATH` 或显式命令调用 `nebis`；DSH 在 CLI 版本低于插件版本时提示升级，opencode 不做版本协商。`@nebis/dsh` 另行声明可选的 `react >= 18` peer dependency（由 DSH 宿主提供，不随包安装），这不构成对内核的依赖。
 - **Node.js 基线**：根工作区与全部 7 个包声明 `engines.node = ">=20"`；Node `<20` 明确不支持。CI 测试矩阵为 Node `20`、`22`；发布任务使用 Node `24`（OIDC 受信任发布要求 `node >=22.14.0`、`npm >=11.5.1`）。
-- **宿主支持等级**：与 [产品验证记录](./product-validation.zh-CN.md) 的四级口径一致：`committed` 正式承诺、`verified-auxiliary` 已验证辅助、`preview` 预览（仅配置生成）、`unverified` 未验证。能力层级（`T0` / `T0*` / `T1`）只描述宿主能力，不等于验证状态或版本承诺。
+- **宿主支持等级**：与 [产品验证记录](./product-validation.zh-CN.md) 的四级口径一致：`committed` 正式承诺、`verified-auxiliary` 已验证辅助、`preview` 预览（仅配置生成）、`unverified` 未验证。能力层级（`H0` / `H0*` / `H1`；JSON `tier` 旧别名 `T0` / `T0*` / `T1`）只描述宿主能力，不等于验证状态或版本承诺。
 - **发布一致性与历史异常（2026-12-30，SPEC-27）**：`release.yml` 要求 tag 指向 `HEAD` 且提交是 `origin/main` 祖先；`release.mjs` 直接校验 `package-lock.json`（根版本、7 个工作区版本、`@nebis/nebis` 精确依赖、`node_modules` 链接），`npm publish` 使用 `--ignore-scripts`，同版本但本地 tarball 摘要变化会报 `version-reused-with-changed-content` 并要求升版；`verify` 后产出 `release-manifest.json`（`tag`/`ref`/`gitSha`/包版本/`integrity`/`gitHead`/`provenance`/`files`/`packageDigest`）。历史 `v0.6.3` tag 因发布失败没有 cli/nebis/skill 产物；`v0.6.4`/`v0.6.5` 已发布 npm 产物的 `gitHead` 不在当前 `main`，其 tag 指向重写后的提交；这些历史产物不重写，修复路径是发布 `0.6.9+` 并由维护者配置 GitHub tag ruleset（禁止移动/删除 `v*`）、`main` 保护与可选的 `release` 环境审批（外部操作）。`@nebis/provider-gbrain@0.6.2` 历史上缺少 `gitHead`/provenance，仅在内容摘要一致时按 legacy 历史版本跳过。
 
 ## 2. 工作区包版本矩阵
@@ -39,12 +39,12 @@
 
 | 宿主 | 支持等级 | 能力层级 | 实测版本 | 验证日期 | 状态与证据 |
 | --- | --- | --- | --- | --- | --- |
-| Claude Code (`claude-code`) | `committed` 正式承诺 | `T0` | `2.1.358` | `2026-12-27` | 已实测（真实宿主 + 回环模型桩）：`node scripts/verify-host-e2e.mjs claude-code --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#31-claude-code)。 |
-| Codex CLI (`codex`) | `committed` 正式承诺 | `T0` | `0.179.0` | `2026-12-27` | 已实测（`/hooks` 授信后的真实宿主 + 回环模型桩）：`node scripts/verify-host-e2e.mjs codex --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#32-codex-cli)。 |
-| opencode (`opencode`) | `committed` 正式承诺 | `T1` | `2.6.4` | `2026-12-27` | 已实测（`opencode run --standalone` + 回环模型桩）：`node scripts/verify-host-e2e.mjs opencode --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#33-opencode)。2.x 仅记录轮次，不支持自动召回注入。 |
-| ZCode (`zcode`) | `verified-auxiliary` 已验证辅助 | `T0*` | `0.18.0` | `2026-12-21` | 历史辅助证据：`zcode -p` Stop 载荷；4.2.0 桌面端回环测试；P0-06 未复跑。 |
-| DeepSeek Harness (`deepseek-harness`) | `verified-auxiliary` 已验证辅助 | `T1` | `0.4.0-rc.1` | `2026-12-29` | 隔离桌面端实测（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）：`agent/pre-step` 注入 3 条记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入实时轮次观测，`doctor` `ledgerReconciliation` 通过。 |
-| WorkBuddy 桌面端 (`workbuddy`) | `verified-auxiliary` 已验证辅助 | `T1` | `5.13.2` | `2026-12-21` | 历史辅助证据：MCP 配置被接受、3/3 工具启用、真实 capture 与导出上架；P0-06 未复跑。 |
+| Claude Code (`claude-code`) | `committed` 正式承诺 | `H0` | `2.1.358` | `2026-12-27` | 已实测（真实宿主 + 回环模型桩）：`node scripts/verify-host-e2e.mjs claude-code --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#31-claude-code)。 |
+| Codex CLI (`codex`) | `committed` 正式承诺 | `H0` | `0.179.0` | `2026-12-27` | 已实测（`/hooks` 授信后的真实宿主 + 回环模型桩）：`node scripts/verify-host-e2e.mjs codex --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#32-codex-cli)。 |
+| opencode (`opencode`) | `committed` 正式承诺 | `H1` | `2.6.4` | `2026-12-27` | 已实测（`opencode run --standalone` + 回环模型桩）：`node scripts/verify-host-e2e.mjs opencode --json`；证据详见 [产品验证记录](./product-validation.zh-CN.md#33-opencode)。2.x 仅记录轮次，不支持自动召回注入。 |
+| ZCode (`zcode`) | `verified-auxiliary` 已验证辅助 | `H0*` | `0.18.0` | `2026-12-21` | 历史辅助证据：`zcode -p` Stop 载荷；4.2.0 桌面端回环测试；P0-06 未复跑。 |
+| DeepSeek Harness (`deepseek-harness`) | `verified-auxiliary` 已验证辅助 | `H1` | `0.4.0-rc.1` | `2026-12-29` | 隔离桌面端实测（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）：`agent/pre-step` 注入 3 条记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入实时轮次观测，`doctor` `ledgerReconciliation` 通过。 |
+| WorkBuddy 桌面端 (`workbuddy`) | `verified-auxiliary` 已验证辅助 | `H1` | `5.13.2` | `2026-12-21` | 历史辅助证据：MCP 配置被接受、3/3 工具启用、真实 capture 与导出上架；P0-06 未复跑。 |
 
 **四级支持等级定义**（`SUPPORT_LEVELS`）：
 

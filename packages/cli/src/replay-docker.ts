@@ -189,11 +189,28 @@ export function dockerArgs({
   if (process.platform !== 'win32' && typeof process.getuid === 'function') {
     args.push('--user', `${process.getuid!()}:${process.getgid!()}`)
   }
+  const pushBindMount = (src: string, dst: string, mode: 'ro' | 'rw', explicitRw = false) => {
+    if (/[\x00\r\n]/.test(src) || /[\x00\r\n]/.test(dst)) {
+      throw new ReplayError('docker mount path must not contain control characters')
+    }
+    if (src.includes(':') || dst.includes(':')) {
+      // `--mount` takes a CSV key=value list: a comma needs quoting and quotes
+      // themselves would need escaping. Refuse those shapes rather than hand
+      // Docker a mount specification that parses into a different path.
+      if (/[,"=]/.test(src) || /[,"=]/.test(dst)) {
+        throw new ReplayError('docker mount path containing ":", ",", "=" or quotes is not supported')
+      }
+      args.push('--mount', `type=bind,source=${src},target=${dst}${mode === 'ro' ? ',readonly' : ''}`)
+      return
+    }
+    args.push('-v', `${src}:${dst}${mode === 'ro' ? ':ro' : explicitRw ? ':rw' : ''}`)
+  }
   const source = mount === 'snapshot' ? mountSource : cwd
-  const volume = mount === 'ro' ? `${source}:${cwd}:ro` : `${source}:${cwd}`
-  args.push('--network', network, '-v', volume, '-w', cwd)
+  args.push('--network', network)
+  pushBindMount(source, cwd, mount === 'ro' ? 'ro' : 'rw')
+  args.push('-w', cwd)
   if (receiptMount && receiptMount.hostDir && receiptMount.containerDir) {
-    args.push('-v', `${receiptMount.hostDir}:${receiptMount.containerDir}:rw`)
+    pushBindMount(receiptMount.hostDir, receiptMount.containerDir, 'rw', true)
   }
   // Fixed security baseline. A card may override resource caps with allowlisted
   // extraArgs, but capability dropping and `no-new-privileges` are kernel-owned

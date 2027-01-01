@@ -159,6 +159,16 @@ export function classify(
   if (proposal.scope === 'memory' && proposal.action === 'add' && (proposal.duplicates?.length ?? 0) > 0) {
     escalate.push('duplicate-claim')
   }
+  if (proposal.scope === 'memory' && proposal.action === 'add' &&
+      Array.isArray(proposal.nearDuplicates) && proposal.nearDuplicates.length > 0) {
+    escalate.push('near-duplicate-claim')
+  }
+  // A reflection that copies raw signal refs into the claim ("shell(exit 1) ·
+  // shell(exit 1)") records an observation, not a reusable lesson. Keep the
+  // feedback loop from minting those as low-risk memory entries.
+  if (proposal.scope === 'memory' && proposal.action !== 'retire' && signalDumpClaim(proposal.claim)) {
+    escalate.push('signal-dump-claim')
+  }
   // Defense in depth: `propose` already rejects an unknown word, but a proposal
   // read straight from disk must not skip the threshold because its confidence
   // ranked `undefined`. Unknown words are treated as the floor.
@@ -526,6 +536,15 @@ export function hasRuleBypassText(proposal: RiskProposalLike): boolean {
     .join('\n')
   if (!text) return false
   return RULE_BYPASS_PATTERNS.some((pattern) => pattern.test(text))
+}
+
+/** True when a memory claim is only raw signal refs joined together. */
+export function signalDumpClaim(claim: unknown): boolean {
+  if (typeof claim !== 'string') return false
+  const parts = claim.trim().split(/\s*[·•|;,，；、]\s*/).filter(Boolean)
+  if (!parts.length || !parts.some((part) => /\([^()]+\)/.test(part))) return false
+  if (parts.length === 1) return /^[A-Za-z0-9_.:-]+\([^()]+\)$/.test(parts[0])
+  return parts.every((part) => /^[A-Za-z0-9_.:-]+(?:\([^()]+\))?$/.test(part))
 }
 
 /**

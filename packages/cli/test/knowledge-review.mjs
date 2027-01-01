@@ -286,3 +286,40 @@ test('P1-07 重复知识建议进入 priority/today 且文本给出可预览合�
   assert.match(text, /合并重复知识/)
   assert.match(text, /--action merge/)
 })
+
+test('退役建议只按同一失败指纹的后续复发计算，无关 S1 不构成复发', async (t) => {
+  const { put, event, expose, report } = sandbox(t)
+  const memory = {
+    id: 'm-strict-recurrence',
+    ts: at(4),
+    status: 'merged',
+    claim: 'Auto review 拒绝凭据外发。',
+    proposal: 'p-20261118-101',
+    evidence: [{ session: 'prior', step: 1, signal: 'S1' }],
+  }
+  put('memory.jsonl', memory)
+  put('proposals/merged/p-20261118-101.json', {
+    id: 'p-20261118-101', scope: 'memory', action: 'add', target: 'memory.jsonl',
+    status: 'merged', appliedAt: at(3), memoryId: memory.id,
+    evidence: [{ session: 'prior', step: 1, signal: 'S1' }],
+  })
+  const version = `memory:${memory.id}@${memoryHash(memory)}`
+  event('prior', { ts: at(4), signals: [{ type: 'S1', refs: ['AutoReviewDeniedError(AUTO_REVIEW_DENIED)'] }] })
+  for (const session of ['one', 'two', 'three']) expose(session, [version], 2)
+  // 曝光后出现的是无关的补丁失败，不能算作这条记忆的复发。
+  event('one', { ts: at(1), signals: [{ type: 'S1', refs: ['FsError(FS_PATCH_MISMATCH)'] }] })
+  event('two', { ts: at(1), signals: [{ type: 'S1', refs: ['FsError(FS_PATCH_MISMATCH)'] }] })
+  event('three', { ts: at(1), signals: [] })
+  const unrelated = await report()
+  assert.equal(unrelated.retireSuggestions.length, 0, JSON.stringify(unrelated.retireSuggestions))
+
+  // 同一指纹再次出现时才给出退役候选。
+  event('one', { ts: at(0.5), signals: [{ type: 'S1', refs: ['AutoReviewDeniedError(AUTO_REVIEW_DENIED)'] }] })
+  event('two', { ts: at(0.5), signals: [{ type: 'S1', refs: ['AutoReviewDeniedError(AUTO_REVIEW_DENIED)'] }] })
+  const related = await report()
+  const suggestion = related.retireSuggestions.find((s) => s.knowledgeId === version)
+  assert.ok(suggestion, JSON.stringify(related.retireSuggestions))
+  assert.equal(suggestion.reason, 'recalled-still-recurring')
+  assert.equal(suggestion.recurrences, 2)
+  assert.equal(suggestion.recurrenceStatus, 'observed')
+})

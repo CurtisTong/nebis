@@ -43,19 +43,20 @@ import path from 'node:path'
  * verified" is never mistaken for "verified and fine".
  */
 
-import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, recallCapabilities } from './adapters-catalog.js'
-export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION } from './adapters-catalog.js'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf, recallCapabilities } from './adapters-catalog.js'
+export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf } from './adapters-catalog.js'
 import type {
   Adapter,
   AdapterCapabilities,
   AdapterMcpConfig,
   AdapterPack,
+  HostCapabilityLevel,
   RecallCapability,
   SupportLevelName,
   VerificationEvidenceEntry,
   VerificationLevels,
 } from './adapters-catalog.js'
-export type { Adapter, AdapterCapabilities, AdapterMcpConfig, AdapterPack, VerificationLevels } from './adapters-catalog.js'
+export type { Adapter, AdapterCapabilities, AdapterMcpConfig, AdapterPack, HostCapabilityLevel, VerificationLevels } from './adapters-catalog.js'
 
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
@@ -156,6 +157,7 @@ export interface AdapterInspection {
   supportLabel: string
   supportLabelZh: string
   tier?: string
+  capabilityLevel?: HostCapabilityLevel | null
   mechanism: string
   autoRecall: { supported: boolean; event: string | null; optIn: string | null; gap: string | null }
   source: string
@@ -347,7 +349,10 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: { cwd?: 
     .filter((a) => !knownIds.has(a.id) && !builtinIds.has(a.id))
     .map((a) => ({ ...a, source: 'third-party' }))
 
-  return [...builtin, ...known, ...thirdParty]
+  return [...builtin, ...known, ...thirdParty].map((adapter) => ({
+    ...adapter,
+    capabilityLevel: hostCapabilityLevelOf(adapter.tier),
+  }))
 }
 
 export function getAdapter(id: string, opts: { cwd?: string; kernelRoot?: string | null } = {}): Adapter | null {
@@ -599,6 +604,7 @@ export function inspect(adapter: Adapter, { cwd = process.cwd(), home = os.homed
     supportLabel: support.label,
     supportLabelZh: support.labelZh,
     tier: adapter.tier as string | undefined,
+    capabilityLevel: hostCapabilityLevelOf(adapter.tier),
     mechanism: adapter.mechanism as string,
     autoRecall: { supported: Boolean(recall.event), event: recall.event ?? null, optIn: recall.optIn ?? null, gap: recall.gap ?? null },
     source: adapter.source as string,

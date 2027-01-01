@@ -119,6 +119,7 @@ nebis 可独立以 `CLI + Git` 运行，也作为 **Knowledge Governance 子系�
   - `packages/cli/src/` 与 `packages/cli/bin/` 保持 100% 零网络模块与零网络 API；
   - `ui/server.mjs` 是全包唯一 HTTP 监听点，严格绑定 `127.0.0.1`，校验同源 `Origin` 与 `X-Nebis-UI: 1`，所有写操作均通过 CLI 执行且永不传 `--force`。
 - **未来拆分红线**：仅当 UI 引入前端构建工具链或任何第三方运行时依赖时，才拆为独立包 `@nebis/ui`。
+- **双前端收敛边界（2026-12-31 增补）**：`packages/cli/src/assets-ui*.ts` 与 `ui/server.mjs` 冻结为零依赖离线静态快照与轻量本机写回桥接，不再并行扩展新的富交互工作流；持续交互式面板演进收敛到 `@nebis/dsh/src/client/`。
 
 ---
 

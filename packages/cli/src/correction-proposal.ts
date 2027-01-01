@@ -133,7 +133,7 @@ export function prepareCorrectionProposal(scope: string, cwd: string, rule: Corr
       if (pending.some((p) => p.scope === 'memory' && claimWords(p.claim) === claimWords(proposal.claim))) {
         return manual('已有相同内容的待审记忆，请先审阅该提案。')
       }
-      applyMemoryHistory(proposal, memory)
+      applyMemoryHistory(proposal, memory, { nearDuplicates: true })
     }
     applyRejectionHistory(proposal, config, listProposals(scope, 'rejected', opts))
     Object.assign(proposal, classify(proposal, config, usage, { ...opts, storeScope: scope }))

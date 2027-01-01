@@ -734,7 +734,7 @@ check('one torn queue file does not stop the loop', () => {
 })
 
 check('one predicate decides what a skill directory is', () => {
-  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'store.ts'), 'utf8')
+  const source = fs.readFileSync(path.join(REPO, 'packages', 'cli', 'src', 'store-core.ts'), 'utf8')
   // `listSkills` and `orphanSkillDirs` were two copies of the same walk —
   // including the symlink-following rule — and could drift apart.
   const copies = [...source.matchAll(/withFileTypes: true/g)].length

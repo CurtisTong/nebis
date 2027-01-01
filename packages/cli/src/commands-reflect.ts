@@ -461,7 +461,7 @@ export function autoMergeMemoryAdds(
         skip(`memory-conflict(${conflictKeys.slice(0, 3).map((key) => oneLine(key)).join(', ')})`, { quarantine: true })
         continue
       }
-      if (!submission) applyMemoryHistory(proposal, entries)
+      if (!submission) applyMemoryHistory(proposal, entries, { nearDuplicates: true })
       // `assertProposalShape` above validated the fields `classify` reads.
       risk = classify(proposal as unknown as RiskProposalLike, config, usage, { cwd, storeScope: scope })
     } catch (err) {

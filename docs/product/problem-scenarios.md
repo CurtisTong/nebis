@@ -25,7 +25,7 @@ Use this guide to decide whether `nebis` fits your workflow and which commands t
 `nebis` uses distinct labels for orthogonal concepts—do not conflate them:
 
 - **Gate Verification Tiers (`T0–T3`)** describe what evidence a proposal submits (`T2` `beforeAfter` = **L1** structural material, **not L2**; `T3` `replay` = **L2** task behavior check, **not L3**).
-- **Host Capability Tiers (`T0` / `T0*` / `T1`)** describe a coding host's hook/plugin surface (`T0` full hooks, `T0*` per-turn hooks without `SessionEnd`, `T1` plugin/MCP only). They do **not** imply verification or official commitment.
+- **Host Capability Levels (`H0` / `H0*` / `H1`; legacy JSON `tier`: `T0` / `T0*` / `T1`)** describe a coding host's hook/plugin surface (`H0` full hooks, `H0*` per-turn hooks without `SessionEnd`, `H1` plugin/MCP only). They are distinct from gate tiers (`T0–T3`) and do **not** imply verification or official commitment.
 - **Host Support Levels** (`committed`, `verified-auxiliary`, `preview`, `unverified`) record actual verification status.
 - **Supply-Chain Trust Levels (`C1–C4`)**: `nebis` verifies `C1–C3` offline (integrity/signature, policy/revocation, evidence/audit); `C4` (`runtimeConformance`) is always reported as `unobserved`.
 - **Knowledge lifecycle states** (`Captured`/`Proposed`/`Active`/`Expiring`/`Paused`/`Archived`/`Revoked`) are orthogonal to verification levels (`L1`/`L2`/`L3`/`unverified`/`not-applicable`). `Active` does not mean applicable everywhere; `Verified` does not mean correct; a recall hit does not mean an agent should adopt it.

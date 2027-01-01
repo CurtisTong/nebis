@@ -17,6 +17,7 @@ import {
   record,
   sandbox,
   storeRoot,
+  writeJson,
 } from './spec24-helpers.mjs'
 
 function makeRepo(sb, name) {
@@ -76,6 +77,63 @@ test('EVIDENCE-003: a user-scope observation from repo B cannot satisfy a repo A
   assert.equal(shown.evidenceProvenance[0].observed, 0)
   assert.equal(shown.evidenceProvenance[0].reason, 'project-mismatch')
   assert.equal(shown.evidenceProvenance[0].crossProject, true)
+})
+
+test('EVIDENCE-003: a user-scope proposal accepts user-store evidence from any project, even from another cwd', (t) => {
+  const sb = sandbox(t)
+  initProject(sb)
+  const repoB = makeRepo(sb, 'repo-beta')
+  sb.run(['init', '--scope', 'user', '--json'], { cwd: repoB })
+  const row = record(sb, { session: 'session-user-from-B', scope: 'user', cwd: repoB })
+  assert.equal(row.project, 'repo-beta')
+  const file = path.join(sb.project, 'user-proposal.json')
+  writeJson(file, memoryProposal(sb, {
+    id: 'p-20261230-205',
+    claim: 'User-scope memory may cite evidence gathered in another repository.',
+    evidence: [evidenceFor(row)],
+  }))
+  const proposed = sb.json(['propose', '--file', file, '--scope', 'user'])
+  assert.equal(proposed.risk, 'low', JSON.stringify(proposed.escalate))
+  assert.deepEqual(proposed.escalate, [])
+  assert.equal(proposed.evidenceStatus, 'complete')
+  const shown = sb.json(['proposal', 'show', 'p-20261230-205', '--scope', 'user'])
+  assert.equal(shown.evidenceProvenance[0].resolved, true)
+  assert.deepEqual(shown.evidenceProvenance[0].layers, { plugin: 1 })
+})
+
+test('EVIDENCE-003: user-scope legacy evidence resolves both from the repo and from $HOME, without duplicate store reads', (t) => {
+  const sb = sandbox(t)
+  initProject(sb)
+  sb.run(['init', '--scope', 'user', '--json'])
+  const homeRow = record(sb, { session: 'session-home-legacy', scope: 'user', cwd: sb.home })
+  const file = path.join(sb.project, 'home-legacy-proposal.json')
+  writeJson(file, memoryProposal(sb, {
+    id: 'p-20261230-206',
+    claim: 'User-scope evidence recorded in the home directory still resolves.',
+    evidence: [{ session: homeRow.session, step: 1, signal: 'S1' }],
+  }))
+  const proposed = sb.json(['propose', '--file', file, '--scope', 'user'])
+  assert.equal(proposed.risk, 'low', JSON.stringify(proposed.escalate))
+  for (const cwd of [sb.project, sb.home]) {
+    const shown = sb.json(['proposal', 'show', 'p-20261230-206', '--scope', 'user'], { cwd })
+    assert.equal(shown.evidenceStatus, 'complete', JSON.stringify({ cwd, provenance: shown.evidenceProvenance }))
+    assert.equal(shown.evidenceProvenance[0].resolved, true)
+    assert.equal(shown.evidenceProvenance[0].observed, 1)
+  }
+  // An observationId in the same reused store must not become ambiguous when
+  // reviewed from $HOME (project and user layouts point at one directory).
+  const idRow = record(sb, { session: 'session-home-id', scope: 'user', cwd: sb.home })
+  const idFile = path.join(sb.project, 'home-id-proposal.json')
+  writeJson(idFile, memoryProposal(sb, {
+    id: 'p-20261230-207',
+    claim: 'User-scope evidence cited by observationId resolves from the home directory.',
+    evidence: [evidenceFor(idRow)],
+  }))
+  sb.json(['propose', '--file', idFile, '--scope', 'user'])
+  const shownHome = sb.json(['proposal', 'show', 'p-20261230-207', '--scope', 'user'], { cwd: sb.home })
+  assert.equal(shownHome.evidenceStatus, 'complete', JSON.stringify(shownHome.evidenceProvenance))
+  assert.equal(shownHome.evidenceProvenance[0].resolved, true)
+  assert.equal(shownHome.evidenceProvenance[0].observed, 1)
 })
 
 test('EVIDENCE-003: project-store isolation still holds and same-project user rows are allowed', (t) => {

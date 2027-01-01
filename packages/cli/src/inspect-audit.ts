@@ -20,19 +20,15 @@ import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, resolvedScope } from './cli-core.js'
 import { configErrors, configValueWarnings, mergedLiveState, observedSessions, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 import { memoryHistory } from './govern-memory.js'
+import { memoryReadHistory } from './memory-reads.js'
 import { policyHistory } from './govern-policy.js'
 import { evidenceDigestOf, proposalDigestOf, resolveEvidence } from './evidence-chain.js'
 
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.js'
 import { statusTextZh } from './inspect-text.js'
 import type { CliFlags } from './types.js'
-import type { MemoryRecord, UsageRecord } from './store-memory.js'
-import type { LedgerRecordInput } from './ledger.js'
+import type { MemoryRecord } from './store-memory.js'
 import type { StoredProposal } from './store.js'
-
-interface MemoryReadHistory {
-  (id: string, applied: number | null): { via: boolean; unknown: boolean }
-}
 
 interface AuditRow {
   id: string
@@ -134,36 +130,6 @@ interface BuildAuditOptions {
  * Every number states its window, because the files it reads are pruned: a count
  * of 3 reads is three in the retained window, not three ever.
  */
-function memoryReadHistory(scope: string, cwd: string, usage: UsageRecord[]): MemoryReadHistory {
-  const reads = new Map<string, number>()
-  for (const row of usage) {
-    if (row?.kind !== 'skill' || row.name !== MEMORY_SKILL) continue
-    const at = Date.parse(row.ts)
-    if (Number.isFinite(at)) reads.set(row.version as string, Math.max(reads.get(row.version as string) ?? -Infinity, at))
-  }
-  const versions = new Map<string, string[]>()
-  if (reads.size) {
-    try {
-      for (const row of readJsonl<LedgerRecordInput>(layout(scope, { cwd }).ledger)) {
-        if (row?.event === 'skill:write' && row.skill === MEMORY_SKILL && row.reason === 'memory-export' &&
-            typeof row.after === 'string' && reads.has(row.after) && Array.isArray(row.memoryIds) &&
-            row.memoryIds.every((id) => typeof id === 'string')) versions.set(row.after, row.memoryIds as string[])
-      }
-    } catch { /* 无法核实旧版成员时，不据此标记已读或自动退役。 */ }
-  }
-  const latest = new Map<string, number>()
-  let unknown = -Infinity
-  for (const [version, at] of reads) {
-    const ids = versions.get(version)
-    if (!ids) unknown = Math.max(unknown, at)
-    else for (const id of ids) latest.set(id, Math.max(latest.get(id) ?? -Infinity, at))
-  }
-  return (id: string, applied: number | null) => ({
-    via: latest.has(id) && (applied === null || latest.get(id)! >= applied),
-    unknown: unknown > -Infinity && (applied === null || unknown >= applied),
-  })
-}
-
 export function buildAuditReport(scope: string, cwd: string, { now = Date.now(), home = os.homedir(), rollback = false, reason }: BuildAuditOptions = {}): AuditReport {
   const config = loadConfig(cwd)
   const configured = Number(config.AUTO_MERGE_ROLLBACK_DAYS)

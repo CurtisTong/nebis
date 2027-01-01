@@ -17,6 +17,7 @@ import { resolveLocale } from './locale.js'
 import { assertDays } from './days.js'
 import { discoverProjectRoot } from './scope.js'
 import { layout, memoryHash, readMemory, readUsage } from './store.js'
+import { memoryReadTimes } from './memory-reads.js'
 import { sha256Bytes } from './util.js'
 import { SKILL_NAME } from './validate.js'
 import type { CliFlags } from './types.js'
@@ -105,30 +106,37 @@ export function buildStale(scope: string, cwd: string, { days = 30, now = Date.n
   const bases = baselines(cwd, file)
   const reads = new Map<string, number>()
   let complete = true
-  for (const row of readUsage(scope, { cwd, onError: () => { complete = false } })) {
+  const usageRows = readUsage(scope, { cwd, onError: () => { complete = false } })
+  for (const row of usageRows) {
     if (row?.scope !== scope || isFixture(row)) continue
     const id = `${row.kind}:${row.name}@${row.version}`
     const ts = Date.parse(row.ts)
     if (versionedId.test(id) && ts <= now && ts > (reads.get(id) ?? -Infinity)) reads.set(id, ts)
   }
   if (!complete) warnings.add('Incomplete usage history. Inactivity check skipped.')
+  const memoryReads = memoryReadTimes(scope, cwd, usageRows, { now })
   const items: StaleItem[] = []
   let checked = 0
-  function check(knowledgeId: string, created: number, expired: boolean): void {
+  function check(knowledgeId: string, created: number, expired: boolean, inferredLast: number | null = null, unknownRead: number = -Infinity): void {
     if (!versionedId.test(knowledgeId)) return
     checked++
     const reasons = bases.get(knowledgeId) ?? []
     bases.delete(knowledgeId)
     if (expired) reasons.push('expired')
-    const last = reads.get(knowledgeId)
-    if (complete && (last ?? created) < start) reasons.push('inactive')
-    if (reasons.length) items.push({ knowledgeId, reasons, lastUsed: last === undefined ? null : new Date(last).toISOString() })
+    const direct = reads.get(knowledgeId)
+    const last = direct === undefined ? inferredLast : inferredLast === null ? direct : Math.max(direct, inferredLast)
+    // An unmapped/legacy nebis-memory read in the window may have carried this
+    // entry; without a member mapping, absence of a known read is not evidence.
+    const mappingUnknown = unknownRead >= Math.max(start, created)
+    if (complete && !mappingUnknown && (last ?? created) < start) reasons.push('inactive')
+    if (reasons.length) items.push({ knowledgeId, reasons, lastUsed: last === undefined || last === null ? null : new Date(last).toISOString() })
   }
   const entries = readMemory(scope, { cwd, onError: () => warnings.add('Unreadable memory data.') })
   for (const entry of entries) {
     const state = lifecycleOf(entry, window.end.slice(0, 10))
     if (typeof entry?.id !== 'string' || isFixture(entry) || !['active', 'expired'].includes(state) || (entry.scope && entry.scope !== scope)) continue
-    check(`memory:${entry.id}@${memoryHash(entry)}`, Date.parse(entry.ts), state === 'expired')
+    check(`memory:${entry.id}@${memoryHash(entry)}`, Date.parse(entry.ts), state === 'expired',
+      memoryReads.byId.get(entry.id) ?? null, memoryReads.unknownAt)
   }
   const { root, skills } = layout(scope, { cwd })
   if (fs.lstatSync(skills, { throwIfNoEntry: false })?.isDirectory()) {

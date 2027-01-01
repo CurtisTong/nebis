@@ -69,6 +69,7 @@ AI Coding 场景下，知识资产最大的隐性风险不是“写不进去”�
 - **单值动作**：`recommendedAction` 取命中原因码中最高优先级那一条的默认动作；同一原因码内按上文确定性规则唯一取值。
 - **`status` 判定**：`reasonCodes` 为空 → `healthy`；命中 `expired` / `post-read-failing` / `unused-stale` 任一 → `retire-recommended`；其余仅命中 `conflicting` / `scope-mismatch` / `expiring-soon` → `warning`。
 - **去噪**：`unused-stale` 仅在 stale 扫描完整且零曝光时产生，不把“使用日志缺失/被裁剪/仅曝光未读取”算作零命中；`validUntil` 等于今天仍为有效（`lifecycleOf` 既有语义），且计为 `expiring-soon`（剩余 0 天）。
+- **记忆读取推断**：宿主通常只记录生成技能 `nebis-memory` 的读取，不逐条记录记忆使用；`stale` 与 `audit` 共用 `memoryReadTimes`，按 ledger `memory-export` 的成员映射把技能读取计为对应记忆的使用，避免把读过记忆误判为 `inactive`；缺少版本或成员映射时保留未知，不据缺失证据退役。
 - **多原因码排序**：`reasonCodes[]` 始终按上表优先级排序并去重。
 
 ### 3.2 适用范围静态校验（`scopeWarnings[]`）

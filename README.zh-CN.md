@@ -138,7 +138,7 @@ nebis init
 | WorkBuddy 桌面端 | 先 `nebis mcp --examples --host workbuddy`，再 `nebis adapters --apply --tool workbuddy [--write]`；用 `nebis export --pack workbuddy --write` 生成技能上传包（已验证辅助） | 用户（`~/.nebis`） |
 首批稳定试点宿主为 **Claude Code、Codex CLI 与 opencode**（正式承诺）。支持等级与能力层级分开展示。详见[宿主支持等级](#宿主支持等级)与[真实宿主验证记录](docs/testing/product-validation.zh-CN.md)。
 
-写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`T1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
+写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`H1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
 - **Codex CLI**：写入后在 Codex 中运行 `/hooks` 信任该钩子（修改 `--command` 后需重新信任）。
 - **opencode**：运行 `nebis export --tool opencode --write` 将 `nebis-memory` 与技能导出到 `.opencode/skill/` 供 2.x 原生加载（2.x 仅通过插件记录轮次；插件默认调用 `PATH` 上的 `nebis`，可通过 `NEBIS_CMD` / `NEBIS_CMD_ARGS` 覆盖）。
@@ -282,22 +282,22 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 ### 能力层级
 
-能力层级只描述宿主能做什么，与支持等级分开，且不代表已验证或正式承诺：
+能力层级（`H0`/`H0*`/`H1`，JSON 同时保留旧 `tier` 别名 `T0`/`T0*`/`T1`）只描述宿主能做什么，与闸门/证据档位 `T0–T3` 及支持等级分开，且不代表已验证或正式承诺：
 
-- `T0`：完整钩子，含可在轮次结束阻塞或续跑的钩子（Claude Code、Codex CLI）。
-- `T0*`：按轮次触发钩子，但没有 `SessionEnd`（ZCode）。
-- `T1`：无原生轮次结束钩子；通过插件或 MCP 采集（opencode、DeepSeek Harness、WorkBuddy 桌面端）。
+- `H0`：完整钩子，含可在轮次结束阻塞或续跑的钩子（Claude Code、Codex CLI）。
+- `H0*`：按轮次触发钩子，但没有 `SessionEnd`（ZCode）。
+- `H1`：无原生轮次结束钩子；通过插件或 MCP 采集（opencode、DeepSeek Harness、WorkBuddy 桌面端）。
 
 预览与未验证宿主的能力层级显示 `—`；即使厂商文档描述了 hooks，预览宿主仍保持**预览（仅配置生成）**。夹具测试与配置生成都不构成真实宿主证据。
 
 | 工具 | 支持等级 | 能力层级 | 说明 |
 |---|---|---|---|
-| Claude Code | **正式承诺** | **T0** | 完整钩子；`Stop` 退出码 `2` 可续跑 |
-| Codex CLI | **正式承诺** | **T0** | 完整钩子；`decision:"block"` 可续跑；首次使用需在 `/hooks` 授信 |
-| opencode | **正式承诺** | **T1** | 无轮次结束阻塞钩子；通过插件订阅执行事件 / `session.idle`（2.x 仅记录轮次） |
-| ZCode | 已验证辅助 | **T0\*** | 仅按轮次触发钩子；无 `SessionEnd` |
-| DeepSeek Harness | 已验证辅助 | **T1** | 无 hooks 文件；通过 Cordis 插件监听 `session/event`（`turn/end`） |
-| WorkBuddy 桌面端 | 已验证辅助 | **T1** | MCP-only（`recall` / `capture` / `list_assets`）；无公开 hooks，模型主动 `capture` 记为 `source: "agent"` |
+| Claude Code | **正式承诺** | **H0** | 完整钩子；`Stop` 退出码 `2` 可续跑 |
+| Codex CLI | **正式承诺** | **H0** | 完整钩子；`decision:"block"` 可续跑；首次使用需在 `/hooks` 授信 |
+| opencode | **正式承诺** | **H1** | 无轮次结束阻塞钩子；通过插件订阅执行事件 / `session.idle`（2.x 仅记录轮次） |
+| ZCode | 已验证辅助 | **H0\*** | 仅按轮次触发钩子；无 `SessionEnd` |
+| DeepSeek Harness | 已验证辅助 | **H1** | 无 hooks 文件；通过 Cordis 插件监听 `session/event`（`turn/end`） |
+| WorkBuddy 桌面端 | 已验证辅助 | **H1** | MCP-only（`recall` / `capture` / `list_assets`）；无公开 hooks，模型主动 `capture` 记为 `source: "agent"` |
 
 ### 实际验证状态
 

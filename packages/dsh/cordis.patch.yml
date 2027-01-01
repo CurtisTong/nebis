@@ -18,9 +18,10 @@
         commandArgs: []
         # Adapter id reported in the record.
         tool: deepseek-harness
-        # Count every finished turn, including clean ones, so N_TASKS means
-        # tasks rather than only failing turns.
-        alwaysRecord: true
+        # Record signal, billing, acceptance and human-minute turns. Clean
+        # no-op turns added ~55% of queue rows without any learnable signal.
+        # Set true only when every clean turn must be counted toward N_TASKS.
+        alwaysRecord: false
         # 仅显式开启时，首步才会向宿主添加用户存储中的匹配资料，宿主可能将其发给模型。
         autoRecall: false
         # 用户库面板可指定任务验收的项目目录，使用受信任的绝对路径。

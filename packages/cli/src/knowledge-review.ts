@@ -201,6 +201,7 @@ interface RetireSuggestion {
   reads: number
   recurrences: number
   recurrenceRate: number | null
+  recurrenceStatus?: string | null
   staleReasons: string[]
   reasonCodes: string[]
   recommendedAction: string | null
@@ -881,14 +882,69 @@ function buildDecay({ scope, cwd, now, days, versions, current, issues, governan
   })
 }
 
-function buildRetireSuggestions(scope: string, days: number, versions: ReviewVersion[]): RetireSuggestion[] {
+function buildRetireSuggestions(
+  scope: string,
+  days: number,
+  versions: ReviewVersion[],
+  { cwd, now, snapshot, current }: {
+    cwd: string
+    now: number
+    snapshot: ReviewSnapshot
+    current: Map<string, ReviewCurrentEntry>
+  },
+): RetireSuggestion[] {
   const suggestions: RetireSuggestion[] = []
   for (const v of versions) {
     const exposures = v.effects?.exposures ?? 0
     const reads = v.readSessions ?? 0
-    const recurrences = (v.effects?.failedSessions ?? 0) + (v.effects?.correctedSessions ?? 0)
-    const recurrenceRate = v.adoption?.recurrenceRate ?? null
     const staleReasons = Array.isArray(v.staleReasons) ? v.staleReasons : []
+    const [kind, versionedName] = v.knowledgeId.split('@')
+    const [type, name] = kind.split(':')
+    const linkedProposalId = (() => {
+      if (type === 'memory') {
+        const linked = current.get(v.knowledgeId)?.memory?.proposal
+        if (typeof linked === 'string' && PROPOSAL_ID.test(linked)) return linked
+        const memoryId = name
+        return snapshot.history.merged.find((p) =>
+          p.scope === 'memory' && p.memoryId === memoryId)?.id ?? null
+      }
+      if (type === 'skill') {
+        return snapshot.history.merged.find((p) =>
+          p.scope === 'skill' && p.target === name && p.afterHash === versionedName)?.id ?? null
+      }
+      return null
+    })()
+    // 退役判断要按同一失败指纹的后续复发来算。曝光后出现任意 S1 会把
+    // 无关故障（比如一条 Auto review 记忆后面跟着 PATCH_MISMATCH）算成
+    // 复发，所以有可关联提案时先用 `recurrence` 的同一套严格归因；没有
+    // 提案的手工/历史条目回退到效果计数，保留可解释的退役建议。
+    let recurrences = 0
+    let recurrenceRate: number | null = null
+    let recurrenceStatus: string | null = null
+    const rawRecurrences = (v.effects?.failedSessions ?? 0) + (v.effects?.correctedSessions ?? 0)
+    const rawRate = typeof v.adoption?.recurrenceRate === 'number' ? v.adoption.recurrenceRate : null
+    const rawEffectsSuggest = exposures >= 3 && (rawRecurrences >= 2 || (rawRate !== null && rawRate > 0))
+    if (rawEffectsSuggest) {
+      if (linkedProposalId) {
+        try {
+          const strict = buildRecurrence(scope, cwd, linkedProposalId, {
+            days, now, history: snapshot.history, rows: snapshot.rows, queueIncomplete: snapshot.queueIncomplete,
+          })
+          recurrenceStatus = strict.status
+          recurrences = strict.after.matchedSessions
+          recurrenceRate = strict.after.rate
+        } catch {
+          recurrenceStatus = 'insufficient-data'
+        }
+      } else {
+        // Hand-authored or pre-proposal knowledge has no merge to attribute a
+        // failure fingerprint to. Keep the historical effect count instead of
+        // silently dropping a suggestion the operator could see before.
+        recurrenceStatus = 'unattributed'
+        recurrences = rawRecurrences
+        recurrenceRate = rawRate
+      }
+    }
     let reason: string | null = null
     if (staleReasons.includes('expired')) reason = 'expired'
     else if (exposures >= 3 && (recurrences >= 2 || (typeof recurrenceRate === 'number' && recurrenceRate > 0))) {
@@ -907,6 +963,7 @@ function buildRetireSuggestions(scope: string, days: number, versions: ReviewVer
       reads,
       recurrences,
       recurrenceRate,
+      ...(recurrenceStatus === null ? {} : { recurrenceStatus }),
       staleReasons,
       reasonCodes,
       recommendedAction: v.decay?.recommendedAction ?? null,
@@ -1010,9 +1067,10 @@ function priorityItems(
       id: s.knowledgeId,
       action: 'suggest-retire',
       why: s.reason === 'recalled-still-recurring'
-        ? `Recalled ${s.exposures} times but errors still recurred (${s.recurrences}); consider retiring or rewriting.`
+        ? `Recalled ${s.exposures} times and the same failure fingerprint recurred (${s.recurrences}); consider retiring or rewriting.`
         : 'Long-inactive with zero recalls in the window; consider retiring.',
-      evidence: { reason: s.reason, exposures: s.exposures, reads: s.reads, recurrences: s.recurrences, staleReasons: s.staleReasons },
+      evidence: { reason: s.reason, exposures: s.exposures, reads: s.reads, recurrences: s.recurrences,
+        ...(s.recurrenceStatus ? { recurrenceStatus: s.recurrenceStatus } : {}), staleReasons: s.staleReasons },
       command: s.command,
       nextCommand: null,
       recommendedAction: s.recommendedAction ?? null,
@@ -1081,7 +1139,7 @@ export function buildKnowledgeReview(scope: string, cwd: string, { days = 30, no
     }
   }
   const flows = workflows(scope, cwd, snapshot, observed, issues, drafts, days, now, warnings)
-  const retireSuggestions = buildRetireSuggestions(scope, days, versions)
+  const retireSuggestions = buildRetireSuggestions(scope, days, versions, { cwd, now, snapshot, current })
   const priority = priorityItems(scope, days, issues, versions, flows, retireSuggestions, governance)
   return { scope, window: gaps.window, issues, versions, workflows: flows, retireSuggestions, priority: priority.items,
     priorityTotal: priority.total, truncated: priority.total > priority.items.length, governance, warnings: [...warnings],

@@ -153,6 +153,8 @@ test('P1 contract: every module that mutates durable product state either guards
   // host turn. Each exemption names why it is safe.
   const exempt = {
     'store.ts': 'storage primitives; callers own their mutations',
+    'store-core.ts': 'storage primitives; callers own their mutations',
+    'store-records.ts': 'storage primitives; callers own their mutations',
     'store-memory.ts': 'storage primitives; callers own their mutations',
     'store-lock.ts': 'lock/tx primitives',
     'proposal-apply.ts': 'internal accept/reject settlement called under proposal.js lock after recovery',

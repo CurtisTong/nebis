@@ -304,13 +304,16 @@ function sessionLegacyResolution(
   const scopes = usage.observedSessionScopes?.[session]
   if (Array.isArray(scopes) && scopes.length > 0) {
     const bound = scopes.some((scope) => {
-      // A legacy session citation in the same project store belongs to this
-      // project even when the checkout was relocated (the recorded project/cwd
-      // are historical). User-store rows always keep their project binding.
+      // A legacy session citation in the same store belongs to this proposal
+      // even when the checkout was relocated (the recorded project/cwd are
+      // historical). A user-scope proposal is cross-project by definition, so a
+      // user-store row resolves for it regardless of the project it ran in;
+      // project proposals citing user-store rows still keep their project
+      // binding below.
       const sameStore =
         proposalScope !== null &&
         scope.storeScope === proposalScope &&
-        scope.storeScope !== 'user'
+        (scope.storeScope !== 'user' || proposalScope === 'user')
       if (sameStore) return true
       const record: ObservedRecordLike = {
         project: scope.project ?? null,
@@ -400,9 +403,10 @@ export function resolveEvidenceEntry(
   const project = typeof record.project === 'string' ? record.project : null
   const sameStore = storeScope !== null && proposalScope !== null && storeScope === proposalScope
   // A user-store row aggregates several repositories, so citing it from another
-  // project must not satisfy that project's evidence gate. The project's own
-  // store is bound to the current project by construction.
-  const needsProjectCheck = !sameStore || storeScope === 'user'
+  // project must not satisfy that project's evidence gate. A user-scope
+  // proposal is not bound to a repository, so its own store is authoritative.
+  // The project's own store is bound to the current project by construction.
+  const needsProjectCheck = !sameStore || (storeScope === 'user' && proposalScope !== 'user')
   if (needsProjectCheck) {
     const matches = recordMatchesProject(record, root, label)
     if (matches === false) {
