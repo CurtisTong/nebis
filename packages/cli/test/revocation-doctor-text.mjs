@@ -46,7 +46,7 @@ test('REVOCATION-015: doctor text/JSON/problems show staleExports and --strict e
   assert.match(text, /WARNING — previously exported pack includes a revoked skill/i)
   assert.match(text, /team-helper/)
   assert.match(text, /runtimeConformance is unobserved/)
-  assert.match(text, /problems: 1/)
+  assert.match(text, /problems: \d+ — (?:[^\n]*, )?stale export artifact 1/)
   assert.match(text, /\[stale-export\]/)
   // Product decision: default doctor stays advisory (exit 0); --strict fails.
   const strict = runCli(['doctor', '--strict'], { cwd: fx.project, env })

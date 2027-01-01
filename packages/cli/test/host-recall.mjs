@@ -24,12 +24,22 @@ function sandbox(t) {
   const env = { ...process.env }
   for (const key of keys) delete process.env[key]
   Object.assign(process.env, { HOME: home, USERPROFILE: home })
-  t.after(() => {
+  t.after(async () => {
     for (const key of keys) {
       if (env[key] === undefined) delete process.env[key]
       else process.env[key] = env[key]
     }
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 3 })
+    // A plugin's spawned recorder may still be finishing its write just after
+    // the queue file appears; retry briefly instead of racing its ENOTEMPTY.
+    for (let attempt = 0; attempt < 100; attempt += 1) {
+      try {
+        fs.rmSync(root, { recursive: true, force: true })
+        return
+      } catch (err) {
+        if (attempt === 99) throw err
+        await wait(100)
+      }
+    }
   })
   assert.equal(os.homedir(), home)
   const run = (args, input, status = 0) => {

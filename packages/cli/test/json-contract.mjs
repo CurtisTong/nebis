@@ -76,10 +76,14 @@ const trustReportProbes = (prefix) => [
   [`${prefix}.skills[].checks.staticFindings[].code`, 'string'],
   [`${prefix}.skills[].checks.staticFindings[].severity`, 'enum:high|medium|low'],
   [`${prefix}.skills[].checks.staticFindings[].source`, 'enum:heuristic'],
-  [`${prefix}.skills[].checks.runtimeConformance`, 'enum:unobserved'],
+  [`${prefix}.skills[].checks.runtimeConformance`, 'enum:unobserved|observed-conformant|observed-violation'],
+  [`${prefix}.enforcementTier`, 'enum:tier0-admission-only|tier1-host-native|tier2-compiled-backends'],
   [`${prefix}.skills[].declarations.status`, TRUST_ENUMS.declaration],
   [`${prefix}.skills[].exemptions`, 'array'],
   [`${prefix}.skills[].reasons`, 'array'],
+  [`${prefix}.skills[].quarantined`, 'boolean'],
+  [`${prefix}.skills[].runtimeViolations`, 'array'],
+  [`${prefix}.skills[].advisoryFindings`, 'array'],
 ]
 
 const skillAdmissionsProbes = [
@@ -151,7 +155,7 @@ export const JSON_CONTRACT = {
   },
   init: {
     required: ['created', 'root', 'scope'],
-    allowed: ['created', 'root', 'scope', 'warnings'],
+    allowed: ['created', 'root', 'scope', 'preset', 'warnings'],
     probes: [['warnings', 'array']],
   },
   record: {
@@ -176,7 +180,7 @@ export const JSON_CONTRACT = {
     ],
     allowed: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'team',
+      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'team', 'securityControlPlane',
       'batch', 'config', 'configErrors', 'configWarnings',
     ],
     // `scopes[].knowledgeStates` (SPEC-19) is nested under `scopes`, which is
@@ -201,6 +205,10 @@ export const JSON_CONTRACT = {
       ['lifecycle.stages.review.pending', 'number'],
       ['lifecycle.stages.recall.activeMemory', 'number'],
       ['lifecycle.nextActions', 'array'],
+      ['securityControlPlane.preset', 'string'],
+      ['securityControlPlane.enforcementTier', 'string'],
+      ['securityControlPlane.pinnedSkills', 'number'],
+      ['securityControlPlane.quarantinedSkills', 'number'],
     ],
   },
   doctor: {
@@ -222,6 +230,7 @@ export const JSON_CONTRACT = {
       ['skillTrust.schema', 'number'],
       ['skillTrust.ok', 'boolean'],
       ['skillTrust.generatedAt', 'string'],
+      ['skillTrust.enforcementTier', 'enum:tier0-admission-only|tier1-host-native|tier2-compiled-backends'],
       ['skillTrust.team', 'object|null'],
       ['skillTrust.local', 'array'],
       ['ledgerReconciliation.project.ok', 'boolean'],
@@ -586,7 +595,7 @@ export const JSON_CONTRACT = {
   'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
-    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust', 'admissionResult', 'revocation', 'revocationUpdatedAt'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust', 'admissionResult', 'revocation', 'revocationUpdatedAt', 'localSkillLock', 'localSkillQuarantine', 'localSkillClosure', 'compiledPolicies'],
     probes: [
       ['skillTrust', 'object|null'],
       ...trustReportProbes('skillTrust'),
@@ -594,7 +603,7 @@ export const JSON_CONTRACT = {
   },
   'remote team validate': {
     required: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
-    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'publishedAt', 'revocationUpdatedAt', 'checked', 'errors', 'warnings', 'skillTrust'],
+    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'publishedAt', 'revocationUpdatedAt', 'checked', 'errors', 'warnings', 'skillTrust', 'policyExplanation'],
     probes: [
       ['ok', 'boolean'],
       ['dir', 'string'],
@@ -612,7 +621,7 @@ export const JSON_CONTRACT = {
   // without failing the whole run.
   'export --pack': {
     required: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings'],
-    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings', 'skillTrust', 'admissionResult', 'revocationUpdatedAt'],
+    allowed: ['pack', 'scope', 'dryRun', 'outDir', 'memory', 'files', 'skipped', 'warnings', 'skillTrust', 'admissionResult', 'revocationUpdatedAt', 'localSkillLock', 'localSkillQuarantine', 'localSkillClosure'],
     probes: [
       ['pack', 'string'],
       ['memory', 'object'],
