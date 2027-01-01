@@ -27,6 +27,7 @@ license: MIT
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。账本外部 Ed25519 锚点用 `nebis ops ledger checkpoint create\|sign\|verify`（`--out` 须在所有 store 之外）。 |
 | 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
 | 知识治理 / 团队发布 / 回放细则 | **按需阅读** `references/eval-and-governance.md`（对应命令归入 `nebis asset`、`nebis remote` 与 `nebis ops` 分组）。 |
+| 全生命周期安全控制平面（RFC-0005） | `nebis init --preset <strict\|balanced\|permissive>` 写入安全预设；`nebis remote team validate --explain` 解释有效策略；`nebis skills pin\|verify\|quarantine\|unquarantine\|ingest` 管理本地锁定、隔离与运行证据回流；`nebis export --policy-target <target>` 编译宿主与网关策略；`nebis report --skill-admissions --provenance` 输出离线准入声明。本地隔离或锁定失效时 `export` 写入以退出码 `3` 拒绝且无 `--force` 绕过；缺失遥测仍标 `runtimeConformance=unobserved`，不宣称技能安全。 |
 
 ## 不可信数据边界
 

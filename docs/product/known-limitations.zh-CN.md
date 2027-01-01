@@ -16,7 +16,7 @@
 
 - **静态发现是启发式诊断**：`doctor --skills` 与 `nebis remote team validate` 输出的 `bypass-phrase`、`second-control-layer` 等内容模式发现标注 `source: "heuristic"`；`secret` / `local-path` 是既有的硬红线。启发式发现只报告具体模式，不承诺召回率、准确率或安全评分，也不是通用 prompt-injection 检测。
 - **签名、摘要与准入证明覆盖 C1–C3**：发布签名、整包 `packageDigest`、团队策略准入和 frontmatter 诊断证明的是发布完整性、策略准入与内容诊断，不证明技能内容一定正确、技能安全，也不证明宿主实际执行了什么。
-- **运行时符合性固定未观测**：`runtimeConformance` 始终为 `"unobserved"`（未观测）。内核不读取宿主工具调用遥测、不拦截运行时权限、不做运行时安全监控；在宿主提供可验证的执行证据之前，C4 运行时权限符合性仍是未观测项，而不是已证明或已失败。
+- **运行时符合性默认未观测**：在没有通过 `nebis skills ingest` 显式导入外部运行证据时，`runtimeConformance` 始终为 `"unobserved"`（未观测）。内核不直接读取宿主工具调用遥测、不拦截运行时权限、不做运行时安全监控；外部扫描器 SARIF/advisory 结果始终标 `advisory` 且不改变未观测结论，只有显式导入的运行日志才进入 Declared vs Observed 比对；在缺乏可验证执行证据时，C4 运行时权限符合性仍是未观测项，而不是已证明或已失败。
 - **不替代宿主沙箱与策略系统**：nebis 位于编码智能体之上，不替代 Claude Code、Codex CLI、opencode 等宿主的权限控制、沙箱、网络隔离或凭据管理，也不承担整个 AI Coding Platform 的运行时控制面职责。
 
 ## 2. 宿主支持等级、能力层级与未验证项
@@ -106,3 +106,4 @@
 - **2026-12-30（SPEC-25）**：补充已准入团队技能视图（deny/static/mandatory denied/revoked 不再注入或列出、豁免仍生效）、继承父级技能与问题进入同一诊断/校验、页面检查使用合并有效策略，以及 `team-content-changed` 内容版本检查与 `skill:admission.contentDigests` 边界；**user scope 已纳入团队准入**（SPEC-26 REVOCATION-001 落地 preflight，SPEC-25 接入 export/pack 与测试），同名 user 技能不再绕过团队 deny/revoked，残余边界为不同名 user 技能、运行中 Agent 副本与撤销数据模型。
 - **2026-12-30（SPEC-27/28）**：记录发布一致性门禁、release manifest、dispatch/tag/权限/token 策略、v* 实际范围与 v0.6.3/0.6.4/0.6.5/0.6.2 历史及外部 GitHub 保护操作边界；同步 preview/UI 的 `wouldRefuse`/`runMissing`/`evidenceStatus`/`superseded` 投影说明与旧 `publishedAt` 签名兼容边界。
 - **2026-12-30（SPEC-26）**：实现版本化撤销 tombstone 与同 name 新版本语义、全 Export 入口（含 user scope）准入拒绝与 ledger/non-admit 结果、host 副本 `host-manifest`/`host-copy-unmanaged`、清理失败 ledger、pack manifest 自包含快照/时间戳/自摘要与自定义 `--out` 监控、快照安全目录名/撤销标记/GC、`revocationUpdatedAt`/`publishedAt` 签名与时间未知警告、team 源不可用缓存回退，以及运行中 Agent 仅下次加载/新会话生效的边界文档。
+- **2027-01-01（RFC-0005 / SPEC-29~32）**：补充全生命周期离线控制面能力与边界：`runtimeConformance` 在没有通过 `nebis skills ingest` 导入外部运行遥测前保持 `unobserved`（缺失遥测永不视为通过）；外部扫描器 SARIF/advisory JSON 严格标 `advisory`，Markdown 引用发现标 `heuristic`；`@nebis/cli` 仍不运行自有的沙箱、代理或常驻守护进程，也不宣称技能安全或通用 prompt-injection 已检测；分级预设、Lockfile、策略编译与隔离闭环仅在本地文件与账本内生效。

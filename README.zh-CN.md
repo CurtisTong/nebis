@@ -371,6 +371,7 @@ nebis remote provider doctor
 | `RECALL_SOURCES`、`RECALL_SEMANTIC_GROUPS`、`RECALL_TASK_TYPE`、`RECALL_TASK_BUDGETS` | 额外召回来源、本地同义词与分任务类型预算 |
 | `RECALL_STACK_TAGS` | 可选。写上本项目在用的技术栈（最多 16 个小写短名，如 `["react", "typescript"]`）。候选如果只标了别的技术栈，就不会被召回：记忆用 `stack:java` 这类标签，技能用 frontmatter 的 `stack`。没标技术栈的通用知识照常召回。 |
 | `SKILL_VERIFICATION` | 改技能时默认怎么验：`"before-after"`（默认）只要一对不一样的 `beforeAfter` 前后例子；`"replay"` 要求用 `nebis replay run` 跑出实测结果。 |
+| `SECURITY_PRESET` | 安全策略基线：`"balanced"`（默认）、`"strict"` 或 `"permissive"`；团队策略只能单调收紧，`nebis init --preset` 可写入。 |
 | `SKILL_VERIFICATION_RULES` | 可选，最多 32 条，用来给某些技能单独加严。按 `namePrefix`（技能名前缀）、`category`（分类）或 `tag`（标签）匹配，命中第一条就按它的 `require` 验；同一条规则里写多个条件要同时满足；都没命中就用 `SKILL_VERIFICATION`。 |
 | `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`REPLAY_PROJECT_MOUNT` | 团队/CI 的隔离要求（前两项默认关闭；`REPLAY_PROJECT_MOUNT` 默认 `null`，可选 `"ro"` / `"snapshot"` / `"rw"`）。打开 `REPLAY_REQUIRE_ISOLATION` 后，解析为本地 shell 的任务会在执行任何命令前被拒绝；Docker 回放只能断网运行，默认只读挂载项目目录（要写构建产物就用 `"snapshot"` 临时副本，每个样本都会重建干净副本，跑完删除），禁止 `"rw"`，并在超时时强制清理残留容器。再把 `REPLAY_REQUIRE_IMAGE_DIGEST` 打开，还要求镜像固定到 `@sha256` 摘要；它只在隔离开启时生效。任务卡还支持声明 `contract`（`fixturePaths`、`evaluatorPath`、`evaluatorVersion`、`assertions`、`minAssertions`、`rejectEmptyAssertions`、`receipt`、`evaluatorDigest`、`inputDigest`、`mode`、`executionScope`），在 `replay run` 与 `accept` 之间锁定测试夹具/评估脚本输入并要求断言回执。L2 还要求独立且由内核直接执行的评估器：必须声明 `evaluatorPath` 且内核直接启动经摘要校验的评估器快照（没有 `evaluatorPath` 的命令自报回执按 `replay-evaluator-self-reported` 拒绝）；`mode` 可显式声明 `independent` / `self-reported` / `legacy`（未知键拒绝），`executionScope` 为 `both`（默认）或 `candidate-only`。 |
 | `REPLAY_ALLOW_LEGACY_EVALUATOR`、`REPLAY_SAMPLE_ISOLATION`、`REPLAY_MIN_PASS_DELTA`、`REPLAY_ALPHA`、`REPLAY_ORDER_SEED` | Replay Evaluator Contract/统计配置。`REPLAY_ALLOW_LEGACY_EVALUATOR`（`false`）允许无断言/回执的旧卡保留旧 L2 行为，并在 run 记录 `evaluator.legacyAllowed`；`REPLAY_SAMPLE_ISOLATION`（`false`）让每个本地样本在独立工作区副本中运行，否则共享工作区被改写会记 `replay-state-contaminated`；`REPLAY_MIN_PASS_DELTA`（`null`）为 exit/binary 卡预注册最小通过率差；`REPLAY_ALPHA`（`0.05`，校验 `> 0` 且 `≤ 0.05`）是记录在 run 上的单侧显著性水平；`REPLAY_ORDER_SEED`（`null`）为平衡样本顺序设种子（卡片 `order_seed` 优先）。由本内核写入的 run 按它记录的参数（`alpha`、`minPassDelta`、legacy `sigmaMultiplier`）判定，不受之后修改配置影响；缺少这些字段的更早 run 的 legacy 规则回退到当前配置。 |
@@ -416,6 +417,15 @@ nebis remote provider doctor
 另外，团队模式下的发布校验证明的是：托管目录的清单与技能摘要与团队策略信任密钥签发的 Ed25519 签名一致、被撤销的技能已排除、生效策略已被应用；它不证明技能本身安全，也不证明技能运行时遵守其声明的权限。在宿主提供完整工具调用轨迹之前，运行时权限符合性仍属于未观测项。
 
 复盘时能带上 `observationId` 就带上：`nebis reflect` 会给每条失败或纠正标出这个 id，提案引用它以后，门禁核对的是“就是这一条”，不再只看整个会话里有没有出过问题。旧提案没写也照常能用。
+
+### 离线安全控制面能力（RFC-0005）
+
+离线内核新增 RFC-0005 控制面原语，同时保持 `@nebis/cli` 零网络、零模型调用、零常驻进程的边界：
+
+- `nebis init --preset <strict|balanced|permissive>` 写入 `SECURITY_PRESET`；`nebis remote team validate --explain` 输出单调继承的预设基线、显式覆盖与生效策略。
+- `nebis skills pin|unpin|verify|quarantine|unquarantine|ingest` 管理本地 lockfile、依赖图、能力清单、运行证据导入与原子隔离/撤销文件。
+- `nebis export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|all>` 离线编译宿主/沙箱策略文件（默认预览，`--write` 写入），`nebis report --skill-admissions --provenance` 生成离线准入 provenance。
+- 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
 

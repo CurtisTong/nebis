@@ -37,6 +37,7 @@
 - [RFC-0002：长期定位、瘦身终态与多包独立发版](./rfc-0002-long-term-positioning-and-slimming.zh-CN.md)：架构边界、命令面与发版策略。
 - [RFC-0003：定位调整为 Agent Skills 供应链与采纳闸门](./rfc-0003-agent-skills-trust-positioning.zh-CN.md)：C1–C4 信任能力边界与分阶段门槛（阶段 0–2 已实现，阶段 1→2 采用门槛待试点验证，阶段 3 未启动）。
 - [RFC-0004：Monorepo 渐进迁移至 TypeScript 实施计划](./rfc-0004-typescript-migration.zh-CN.md) · [TS 迁移执行交接记录](./ts-migration-handoff.zh-CN.md)：Phase 0–4 迁移与类型硬化已完成。
+- [RFC-0005：全生命周期默认安全控制平面](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md)：分级策略预设、依赖图与 Lockfile、宿主无关策略编译、运行证据回流与隔离闭环（SPEC-29 ~ SPEC-32 已落地；保持离线内核与证据边界）。
 - [产品可用性与能力补齐任务拆解（2026-12-26）](./plan-2026-12-26-product-capability-remediation.zh-CN.md) · [阶段 2 后续规划：采用门槛验证与阶段 3 决策](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [社区调研备忘](./research-2026-12-26-agent-skills-security-community.zh-CN.md)
 
 ### 2026-12-29 审计修复规格（SPEC-21…SPEC-28）
