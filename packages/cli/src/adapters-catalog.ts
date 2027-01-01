@@ -139,10 +139,25 @@ export interface RecallCapability {
   gap?: string
 }
 
-// Host support levels are intentionally separate from capability tiers (T0/T0*/T1):
-// a tier says what a host can do; a support level says what nebis has actually
-// exercised and promises to keep working. `committed` requires real-host E2E
-// evidence (trigger -> capture -> process -> return) recorded in VERIFICATION.
+export type HostCapabilityLevel = 'H0' | 'H0*' | 'H1'
+
+/**
+ * Map a host adapter capability tier (or legacy T0/T0*\/T1 alias) to the
+ * non-colliding host capability level (`H0`/`H0*`/`H1`), keeping proposal
+ * verification gate tiers (`T0–T3`) strictly separate.
+ */
+export function hostCapabilityLevelOf(tier: unknown): HostCapabilityLevel | null {
+  if (tier === 'H0' || tier === 'T0') return 'H0'
+  if (tier === 'H0*' || tier === 'T0*') return 'H0*'
+  if (tier === 'H1' || tier === 'T1') return 'H1'
+  return null
+}
+
+// Host support levels are intentionally separate from capability levels
+// (`H0`/`H0*`/`H1`, legacy JSON alias `tier`: `T0`/`T0*`/`T1`):
+// a capability level says what a host can do; a support level says what nebis
+// has actually exercised and promises to keep working. `committed` requires
+// real-host E2E evidence (trigger -> capture -> process -> return) recorded in VERIFICATION.
 export const SUPPORT_LEVELS: Record<SupportLevelName, SupportLevelInfo> = {
   committed: {
     label: 'Official commitment',

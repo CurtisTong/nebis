@@ -85,7 +85,7 @@ test('N-001: secrets in proposal and mandatory team policy shadowing are critica
   assert.equal(classified.risk, 'critical')
   assert.ok(classified.escalate.some((e) => e.startsWith('secret-in-proposal(')))
 
-  writeProposal('project', secretProposal, 'pending', { cwd: project })
+  writeProposal('project', secretProposal, { cwd: project })
   const judgedForced = judgeProposal('project', secretProposal, { cwd: project, config: {}, force: true })
   assert.equal(judgedForced.merge, false)
   assert.equal(judgedForced.code, 'secret-detected')

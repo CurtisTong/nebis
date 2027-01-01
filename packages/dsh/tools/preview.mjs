@@ -57,6 +57,7 @@ const report = reportFile
     )
 
 const source = fs.readFileSync(CLIENT, 'utf8')
+/** @type {any} */
 let registration = null
 new Function('window', 'fetch', 'document', 'module', source)(
   { __ModuleLoader__: { load: (entry) => (registration = entry) } },

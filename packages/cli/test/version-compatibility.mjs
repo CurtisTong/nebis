@@ -22,6 +22,7 @@ import {
   SUPPORT_LEVELS,
   VERIFICATION,
   allAdapters,
+  hostCapabilityLevelOf,
 } from '../dist/adapters.js'
 
 const repoRoot = path.resolve(fileURLToPath(new URL('../../../', import.meta.url)))
@@ -172,7 +173,7 @@ test('P0-07: host matrix matches adapter metadata, dates, evidence and P0-06 sup
     const supportLevel = codeToken(row[1])
     assert.equal(supportLevel, verification.supportLevel, `${id} support level matches VERIFICATION`)
     assert.ok(row[1].includes(SUPPORT_LEVELS[supportLevel].labelZh), `${id} row uses the matching Chinese level label`)
-    assert.equal(codeToken(row[2]) ?? '—', verification.tier ?? '—', `${id} tier matches VERIFICATION`)
+    assert.equal(codeToken(row[2]) ?? '—', hostCapabilityLevelOf(verification.tier) ?? '—', `${id} capability level matches VERIFICATION`)
     assert.equal(codeToken(row[3]) ?? row[3], verification.testedVersion ?? '未验证', `${id} testedVersion matches VERIFICATION`)
     assert.equal(codeToken(row[4]) ?? row[4], verification.testedAt ?? '—', `${id} testedAt matches VERIFICATION`)
 

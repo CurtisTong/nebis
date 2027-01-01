@@ -108,7 +108,7 @@ export function cmdPropose(flags: CliFlags, args: string[], cwd: string): void {
       proposal.baseHash = memoryHash(target)
     } else if (proposal.action === 'add') {
       delete proposal.memoryId
-      applyMemoryHistory(proposal, readMemory(scope, { cwd }))
+      applyMemoryHistory(proposal, readMemory(scope, { cwd }), { nearDuplicates: true })
     }
   }
 

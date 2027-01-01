@@ -104,7 +104,8 @@ function stableSnapshotValue(value) {
   return sorted
 }
 
-function runCli(args, { cwd, input } = {}) {
+/** @param {string[]} args @param {{ cwd?: string; input?: string | null }} [opts] */
+function runCli(args, { cwd = undefined, input = undefined } = {}) {
   return spawnSync(process.execPath, [CLI_BIN, ...args], {
     cwd,
     input: input ?? undefined,
@@ -489,7 +490,8 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
       return new Promise((resolve, reject) => {
         server.once('error', reject)
         server.listen(port, '127.0.0.1', () => {
-          boundPort = server.address().port
+          const addr = server.address()
+          boundPort = addr && typeof addr === 'object' ? addr.port : port
           resolve({ host: '127.0.0.1', port: boundPort, url: `http://127.0.0.1:${boundPort}` })
         })
       })

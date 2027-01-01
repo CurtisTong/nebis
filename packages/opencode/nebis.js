@@ -385,7 +385,7 @@ function emit(record, command, commandArgs = [], cwd = undefined) {
         }
         resolve()
       })
-      child.on('error', (err) => {
+      child.on('error', (/** @type {NodeJS.ErrnoException} */ err) => {
         clearTimeout(timer)
         if (canRetry && dir && err.code === 'ENOENT') {
           retrying = true
@@ -506,10 +506,11 @@ function currentTurn(messages, state) {
   return messages.slice(start)
 }
 
-async function recordTurn({ command, commandArgs, sessionID, messages, cwd, state, eventType, billingState }) {
+async function recordTurn({ command, commandArgs, sessionID, messages, cwd, state = null, eventType = null, billingState = null }) {
   const turn = state ? currentTurn(messages, state) : messages
   // 1.x 的旧信号和 tokens 仍按会话统计，只有计费使用本轮新增的消息。
   const start = billingState ? messages.length - currentTurn(messages, billingState).length : 0
+  /** @type {Record<string, any>} */
   const record = summarize(turn, sessionID, state?.sawAgentAction, start)
   if (record.billing || (state && (record.tokens.in > 0 || record.tokens.out > 0))) record.usageKind = 'turn'
   if (eventType === 'session.execution.failed') record.outcome = 'failed'

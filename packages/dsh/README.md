@@ -21,7 +21,7 @@ Register in `cordis.patch.yml` (reload the profile after editing; restart DSH if
     autoRecall: false          # set true after `nebis init --scope user`
     panel:
       enabled: true
-      scope: user              # or project (requires `root` if DSH starts in $HOME)
+      scope: user              # panel view + review/apply store; capture/recall always use the user store
       root: null
       ledger: null             # optional path to a pre-generated `nebis.ledger` JSON file
       # cwd: /absolute/path/to/project
@@ -30,9 +30,9 @@ Register in `cordis.patch.yml` (reload the profile after editing; restart DSH if
 
 ## How capture & recall work
 
-- **Turn recording (Tier T1)**: Listens to `session/event` (`turn/end`), pins `cwd` to `$HOME` (user store) with the session's working directory as project provenance, and accumulates per-message `billing`/`usage` when routes and counts are complete (`alwaysRecord: true` records clean turns too). Timeout is 30 s (`recordTimeoutMs`, max 30000 ms). Set `NEBIS_DEBUG=1` to log failures.
+- **Turn recording (capability level H1)**: Listens to `session/event` (`turn/end`), pins `cwd` to `$HOME` (user store) with the session's working directory as project provenance, and accumulates per-message `billing`/`usage` when routes and counts are complete (`alwaysRecord` defaults to false, keeping signal/billing/acceptance turns; set true to record clean no-op turns toward `N_TASKS`). Timeout is 30 s (`recordTimeoutMs`, max 30000 ms). Set `NEBIS_DEBUG=1` to log failures.
 - **Skill read tracking**: Records reads when the model calls the `skill` tool without error or when the user invokes a skill directly (`user/message` with `source.kind: "skill-invocation"`), via `nebis usage skill ... --any-scope --tool <id> --source plugin`. Set `usage: false` to disable.
-- **Optional pre-step recall (`autoRecall: true`)**: On step 1 of a root agent, sends user text (`source.kind: "user"`) to `nebis hook --tool deepseek-harness --source plugin --scope user` (2.5 s timeout). Excluded `nebis-dsh` reference messages never count as corrections.
+- **Optional pre-step recall (`autoRecall: true`)**: On step 1 of a root agent, sends user text (`source.kind: "user"`) to `nebis hook --tool deepseek-harness --source plugin --scope user` (2.5 s timeout). Excluded `nebis-dsh` reference messages never count as corrections. Capture and recall are both pinned to the user store; `panel.scope` selects which store the panel displays, reviews and writes proposals in. To let project-scope sessions recall promoted user memories, set `RECALL_SOURCES: ["user"]` in the project config.
 - **Chinese feedback classification**: Recognizes explicit corrections (e.g. `错了，应该用 pnpm`) and standing preferences (e.g. `以后提交前都要跑 npm test`), matching the CLI and opencode adapters.
 
 ## The panel

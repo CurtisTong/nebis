@@ -17,7 +17,10 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import test from 'node:test'
+import { PassThrough } from 'node:stream'
 import { fileURLToPath } from 'node:url'
+
+import { callMcpTool, serveMcpStdio } from '../dist/mcp.js'
 
 import { runReplay, validateReplayTask } from '../dist/replay.js'
 import { buildReplayEnv } from '../dist/replay-contract.js'
@@ -308,4 +311,43 @@ test('P0-CLI: ops ledger validates flags, --allow-unsafe-local is replay-only, h
   assert.equal(parsed.steps[4].refused, true)
   assert.equal(parsed.steps[4].exitCode, 3)
   assert.ok(parsed.steps[4].ledgerDenied >= 1)
+})
+
+test('TRACK3-SECURITY: MCP enforces stdio maxLineBytes cap and safe capture tool validation; Docker handles colon paths', async () => {
+  // 1. MCP capture rejects unsafe tool flags / control characters
+  const badTool = callMcpTool('capture', { claim: 'test rule', tool: '--force' })
+  assert.equal(badTool.isError, true)
+  assert.match(String(badTool.payload?.error ?? ''), /safe identifier/i)
+
+  // 2. MCP stdio rejects oversized single-line message cleanly with -32600 without OOM
+  const input = new PassThrough()
+  const output = new PassThrough()
+  let outText = ''
+  output.on('data', (chunk) => { outText += chunk.toString('utf8') })
+  const done = serveMcpStdio({ input, output, maxLineBytes: 128 })
+  input.write(`${'x'.repeat(200)}\n`)
+  input.write(`${JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'ping' })}\n`)
+  input.end()
+  await done
+  const lines = outText.trim().split('\n').map((line) => JSON.parse(line))
+  assert.equal(lines.length, 2)
+  assert.equal(lines[0].error?.code, -32600)
+  assert.match(lines[0].error?.message, /maximum size/)
+  assert.equal(lines[1].id, 1)
+
+  // 3. Docker mount switches to --mount syntax when path contains ":"
+  const colonArgs = dockerArgs({
+    cwd: '/tmp/work:v1',
+    image: 'alpine:3.20',
+    mount: 'ro',
+    receiptMount: { hostDir: '/tmp/rcpt:1', containerDir: '/nebis-receipt' },
+    cmd: 'echo ok',
+  })
+  assert.ok(colonArgs.includes('--mount'))
+  assert.ok(colonArgs.includes('type=bind,source=/tmp/work:v1,target=/tmp/work:v1,readonly'))
+  assert.ok(colonArgs.includes('type=bind,source=/tmp/rcpt:1,target=/nebis-receipt'))
+  assert.throws(
+    () => dockerArgs({ cwd: '/tmp/bad:a,b', image: 'alpine:3.20', cmd: 'echo ok' }),
+    /not supported/,
+  )
 })

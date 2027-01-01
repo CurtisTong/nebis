@@ -133,7 +133,7 @@ nebis init
 | WorkBuddy desktop | `nebis mcp --examples --host workbuddy`, then `nebis adapters --apply --tool workbuddy [--write]`; upload skills from `nebis export --pack workbuddy --write` (verified auxiliary) | User (`~/.nebis`) |
 The first-batch stable pilot hosts are **Claude Code, Codex CLI and opencode** (official commitment). Support levels are separate from capability tiers. See [Host support levels](#host-support-levels) and the [real-host validation record](docs/testing/product-validation.zh-CN.md).
 
-Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`. WorkBuddy has no public hook surface, so it is MCP-only (`T1`): `capture` is model-called and recorded as `source: "agent"`, never as a native hook. See [the WorkBuddy quickstart](docs/workbuddy-quickstart.zh-CN.md).
+Preview before writing (`nebis setup --tool zcode`, `nebis adapters --apply --tool codex --scope project`), and preview removal with `--uninstall` before adding `--write`. WorkBuddy has no public hook surface, so it is MCP-only (`H1`): `capture` is model-called and recorded as `source: "agent"`, never as a native hook. See [the WorkBuddy quickstart](docs/workbuddy-quickstart.zh-CN.md).
 
 - **Codex CLI**: After `--write`, open Codex and run `/hooks` to trust the hook (and re-trust if `--command` changes).
 - **opencode**: Run `nebis export --tool opencode --write` so opencode 2.x loads `nebis-memory` and skills natively from `.opencode/skill/` (2.x records turns via plugin only; the plugin invokes `nebis` on `PATH` unless `NEBIS_CMD` / `NEBIS_CMD_ARGS` are set).
@@ -277,22 +277,22 @@ First-batch stable pilots: **Claude Code, Codex CLI and opencode**.
 
 ### Capability tiers
 
-Capability tiers describe what a host can do; they are separate from support levels and never imply verification or commitment:
+Capability levels (`H0`/`H0*`/`H1`; JSON also keeps the legacy `tier` alias `T0`/`T0*`/`T1`) describe what a host can do; they are separate from gate verification tiers (`T0–T3`) and support levels, and never imply verification or commitment:
 
-- `T0`: full hooks, including an end-of-turn hook that can block or continue (Claude Code, Codex CLI).
-- `T0*`: per-turn hooks without `SessionEnd` (ZCode).
-- `T1`: no native end-of-turn hook; plugin or MCP capture (opencode, DeepSeek Harness, WorkBuddy desktop).
+- `H0`: full hooks, including an end-of-turn hook that can block or continue (Claude Code, Codex CLI).
+- `H0*`: per-turn hooks without `SessionEnd` (ZCode).
+- `H1`: no native end-of-turn hook; plugin or MCP capture (opencode, DeepSeek Harness, WorkBuddy desktop).
 
-Preview and unverified hosts show `—` instead of a tier. A preview host stays **preview (config only)** even if its vendor schema documents hooks; fixture tests and config generation are not real-host evidence.
+Preview and unverified hosts show `—` instead of a capability level. A preview host stays **preview (config only)** even if its vendor schema documents hooks; fixture tests and config generation are not real-host evidence.
 
-| Tool | Support level | Capability tier | Why |
+| Tool | Support level | Capability level | Why |
 |---|---|---|---|
-| Claude Code | **Official commitment** | **T0** | Full hooks; `Stop` exit `2` can continue |
-| Codex CLI | **Official commitment** | **T0** | Full hooks; `decision:"block"` can continue; `/hooks` trust required once |
-| opencode | **Official commitment** | **T1** | No end-of-turn hook; plugin on execution events / `session.idle` (2.x records turns only) |
-| ZCode | Verified auxiliary | **T0\*** | Per-turn hooks; no `SessionEnd` |
-| DeepSeek Harness | Verified auxiliary | **T1** | No hooks file; Cordis plugin on `session/event` (`turn/end`) |
-| WorkBuddy desktop | Verified auxiliary | **T1** | MCP-only (`recall` / `capture` / `list_assets`); no public hooks, model-called capture is `source: "agent"` |
+| Claude Code | **Official commitment** | **H0** | Full hooks; `Stop` exit `2` can continue |
+| Codex CLI | **Official commitment** | **H0** | Full hooks; `decision:"block"` can continue; `/hooks` trust required once |
+| opencode | **Official commitment** | **H1** | No end-of-turn hook; plugin on execution events / `session.idle` (2.x records turns only) |
+| ZCode | Verified auxiliary | **H0\*** | Per-turn hooks; no `SessionEnd` |
+| DeepSeek Harness | Verified auxiliary | **H1** | No hooks file; Cordis plugin on `session/event` (`turn/end`) |
+| WorkBuddy desktop | Verified auxiliary | **H1** | MCP-only (`recall` / `capture` / `list_assets`); no public hooks, model-called capture is `source: "agent"` |
 
 ### What has actually been verified
 

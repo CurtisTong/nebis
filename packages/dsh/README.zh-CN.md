@@ -21,7 +21,7 @@ npm i -D @nebis/dsh
     autoRecall: false          # 运行 `nebis init --scope user` 后可设为 true
     panel:
       enabled: true
-      scope: user              # 或 project（若 DSH 从 $HOME 启动则需填 `root`）
+      scope: user              # 面板查看与审阅/写回使用的库；采集与召回固定使用 user 库
       root: null
       ledger: null             # 可选，指向已生成的 `nebis.ledger` JSON 文件
       # cwd: /absolute/path/to/project
@@ -30,9 +30,9 @@ npm i -D @nebis/dsh
 
 ## 采集与召回机制
 
-- **轮次采集（T1 层级）**：监听 `session/event`（`turn/end`），将存储写入 `$HOME`（个人库）并记录会话工作目录作为项目归属；在路由和计数字段完整时按消息累加 `billing`/`usage`（`alwaysRecord: true` 时也记录无报错轮次）。默认超时 30 秒（`recordTimeoutMs` 上限 30000 ms）；设置 `NEBIS_DEBUG=1` 可查看失败日志。
+- **轮次采集（能力层级 H1）**：监听 `session/event`（`turn/end`），将存储写入 `$HOME`（个人库）并记录会话工作目录作为项目归属；在路由和计数字段完整时按消息累加 `billing`/`usage`（`alwaysRecord` 默认 false，只保留信号、计费与验收轮次；设为 true 才把无信号干净轮次计入 `N_TASKS`）。默认超时 30 秒（`recordTimeoutMs` 上限 30000 ms）；设置 `NEBIS_DEBUG=1` 可查看失败日志。
 - **技能读取追踪**：当模型成功调用 `skill` 工具或用户直接触发技能（`source.kind: "skill-invocation"`）时，调用 `nebis usage skill ... --any-scope --tool <id> --source plugin` 记录读取；设 `usage: false` 可关闭。
-- **可选任务前召回（`autoRecall: true`）**：根智能体第 1 步将用户文本（`source.kind: "user"`）传给本地 `nebis hook`（2.5 秒超时）；插件附加的 `nebis-dsh` 参考消息不计入用户纠正。
+- **可选任务前召回（`autoRecall: true`）**：根智能体第 1 步将用户文本（`source.kind: "user"`）传给本地 `nebis hook`（2.5 秒超时）；插件附加的 `nebis-dsh` 参考消息不计入用户纠正。采集与召回都固定在 user 库，`panel.scope` 决定面板查看、审阅与写回提案使用哪个库。若要让项目作用域会话召回已晋升的用户记忆，在项目配置中设置 `RECALL_SOURCES: ["user"]`。
 - **中文反馈识别**：与 CLI 及 OpenCode 适配器一致，识别明确纠正（如「错了，应该用 pnpm」）与长期偏好（如「以后提交前都要跑 npm test」）。
 
 ## 面板功能

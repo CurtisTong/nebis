@@ -9,7 +9,8 @@
   ],
   "scripts": {
     "build": "tsc -b --force && npm run client:build",
-    "typecheck": "tsc -b --noEmit && npm run typecheck:client",
+    "typecheck": "tsc -b --noEmit && npm run typecheck:client && npm run typecheck:js",
+    "typecheck:js": "tsc -p tsconfig.scripts.json --noEmit",
     "clean": "tsc -b --clean",
     "pretest": "npm run build",
     "pretest:governance": "npm run build",

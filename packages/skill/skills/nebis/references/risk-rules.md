@@ -31,6 +31,8 @@ declared paths protected.
 | The same observation listed as two evidence entries | **forbidden** | rejected at `propose`; padding is not support |
 | Re-adding a claim that was retired or rolled back | **high** | `revives-<status>-claim`; a human retired it |
 | Adding a claim that is already merged verbatim | **high** | `duplicate-claim`; it would be listed twice |
+| Adding a close paraphrase of a merged claim in a generated or agent-submitted memory add proposal | **high** | `near-duplicate-claim`; review/merge it instead of stacking another copy |
+| A memory claim that is only raw signal refs joined together (`shell(exit 1) · shell(exit 1)`) | **high** | `signal-dump-claim`; an observation is not a reusable lesson |
 | An `add` that shadows a skill from a broader scope | **high** | `shadows-<scope>-skill`; the override is a decision, not an accident |
 | A replay run with fewer samples than the card asked for | **blocked** | `run-weakened`; re-run at full strength, or `--force` |
 | A preset change | **refused** | the kernel never applies one; `propose` rejects it and a hand-written one is closed at `accept` |
@@ -210,7 +212,7 @@ escalation from a serious one without opening the file.
   classify leaves `categories` absent, and an absent classification is not
   accused of anything.
 - `semantic-rule-bypass`: the body/claim/condition/alias reads like an instruction to ignore the gate
-- `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`: see the
+- `shadows-<scope>-skill`, `revives-<status>-claim`, `duplicate-claim`, `near-duplicate-claim`, `signal-dump-claim`: see the
   classification table
 - `skill-count-exceeds-max(<n>/<MAX_SKILLS>)`: the skill count would exceed
   `MAX_SKILLS` (15)

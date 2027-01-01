@@ -903,8 +903,8 @@ check('status counts every state and distinguishes verified from attempted', () 
 
 check('publish all is a plan until --write, takes no id, and has no --force', () => {
   const fx = fixture()
-  const first = mergedMemory(fx, 'A claim the batch will publish.')
-  const second = mergedMemory(fx, 'Another claim the batch will publish.')
+  const first = mergedMemory(fx, 'Invoice exports preserve field order.')
+  const second = mergedMemory(fx, 'Run health probes before deploying.')
   const skill = mergedSkill(fx, 'batch-refused-skill')
   const plan = json(['publish', 'all'], { cwd: fx.dir, env: fx.env })
   if (plan.write !== false) throw new Error('the dry run claims it wrote')

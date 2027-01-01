@@ -1,7 +1,7 @@
 # WorkBuddy 快速开始（一页纸）
 
 > 适用：职能团队在 WorkBuddy 桌面端里用 nebis 复用已审经验/SOP，并把纠正沉淀为待审提案。
-> 能力边界：WorkBuddy 桌面端没有公开 hooks，nebis 以 **MCP + Skill** 接入（T1）；`capture` 只会生成待审提案，不会自动生效。已在 **WorkBuddy 5.13.2** 桌面端实机验证（schema/runtime/events/e2e 四层均通过）。
+> 能力边界：WorkBuddy 桌面端没有公开 hooks，nebis 以 **MCP + Skill** 接入（H1）；`capture` 只会生成待审提案，不会自动生效。已在 **WorkBuddy 5.13.2** 桌面端实机验证（schema/runtime/events/e2e 四层均通过）。
 
 ## 1. 安装与初始化
 

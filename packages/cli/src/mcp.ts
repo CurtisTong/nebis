@@ -267,11 +267,18 @@ export function callMcpTool(
       const scope = assertScope(args.scope) ?? defaultScope
       const isPlaybook = args.kind === 'playbook'
       const fallbackTool = normalizeMcpHost(host) ?? DEFAULT_HOST
+      let captureTool = fallbackTool
+      if (args.tool !== undefined && args.tool !== null && args.tool !== '') {
+        if (typeof args.tool !== 'string' || !/^[a-z0-9][a-z0-9._-]{0,63}$/i.test(args.tool.trim())) {
+          return { isError: true, payload: { error: 'capture tool must be a safe identifier (alphanumeric, ., _, -; max 64 chars)' } }
+        }
+        captureTool = args.tool.trim()
+      }
       const entry: CaptureEntry = {
         scope: isPlaybook ? 'skill' : 'memory',
         kind: args.kind ?? 'rule',
         claim: claim.trim(),
-        tool: typeof args.tool === 'string' && args.tool.trim() ? args.tool.trim() : fallbackTool,
+        tool: captureTool,
       }
       if (typeof args.title === 'string' && args.title.trim()) entry.title = args.title.trim()
       if (typeof args.body === 'string' && args.body.trim()) entry.body = args.body.trim()
@@ -401,6 +408,8 @@ export function handleMcpMessage(msg: unknown, ctx: McpToolContext = {}): McpRes
   return hasId ? { jsonrpc: '2.0', id, error: { code: -32601, message: `Method not found: ${method}` } } : null
 }
 
+export const MAX_MCP_LINE_BYTES = 1024 * 1024
+
 export function serveMcpStdio({
   cwd = process.cwd(),
   defaultScope = null,
@@ -408,6 +417,7 @@ export function serveMcpStdio({
   input = process.stdin,
   output = process.stdout,
   runCli = defaultRunCli,
+  maxLineBytes = MAX_MCP_LINE_BYTES,
 }: {
   cwd?: string
   defaultScope?: string | null
@@ -415,13 +425,13 @@ export function serveMcpStdio({
   input?: NodeJS.ReadableStream
   output?: NodeJS.WritableStream
   runCli?: RunCli
+  maxLineBytes?: number
 } = {}): Promise<void> {
-  const rl = readline.createInterface({ input, crlfDelay: Infinity })
   const write = (obj: McpResponse | null) => {
     if (obj) output.write(JSON.stringify(obj) + '\n')
   }
-  rl.on('line', (line: string) => {
-    const trimmed = line.trim()
+  const handleLine = (rawLine: string) => {
+    const trimmed = rawLine.trim()
     if (!trimmed) return
     let parsed: unknown
     try {
@@ -431,9 +441,77 @@ export function serveMcpStdio({
       return
     }
     write(handleMcpMessage(parsed, { cwd, defaultScope, host, runCli }))
-  })
+  }
+
+  // Bound per-line buffering in bytes so an untrusted or malformed stdin stream
+  // without newlines cannot exhaust memory.
+  let chunks: Buffer[] = []
+  let bufferedBytes = 0
+  let oversized = false
+
+  const emitOversized = () => {
+    write({
+      jsonrpc: '2.0',
+      id: null,
+      error: { code: -32600, message: `Message exceeds maximum size (${maxLineBytes} bytes)` },
+    })
+  }
+
+  const processData = (chunk: Buffer | string) => {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk, 'utf8')
+    let offset = 0
+    while (offset < buf.length) {
+      const nl = buf.indexOf(0x0a, offset)
+      if (nl === -1) {
+        const tail = buf.subarray(offset)
+        if (!oversized) {
+          bufferedBytes += tail.length
+          if (bufferedBytes > maxLineBytes) {
+            oversized = true
+            chunks = []
+            bufferedBytes = 0
+          } else {
+            chunks.push(tail)
+          }
+        }
+        break
+      }
+      const part = buf.subarray(offset, nl)
+      offset = nl + 1
+      if (oversized) {
+        emitOversized()
+        oversized = false
+        chunks = []
+        bufferedBytes = 0
+        continue
+      }
+      if (bufferedBytes + part.length > maxLineBytes) {
+        emitOversized()
+        chunks = []
+        bufferedBytes = 0
+        continue
+      }
+      chunks.push(part)
+      const line = Buffer.concat(chunks).toString('utf8')
+      chunks = []
+      bufferedBytes = 0
+      handleLine(line)
+    }
+  }
+
   return new Promise<void>((resolve) => {
-    rl.on('close', resolve)
+    input.on('data', processData)
+    input.on('end', () => {
+      if (oversized) {
+        emitOversized()
+      } else if (chunks.length > 0) {
+        handleLine(Buffer.concat(chunks).toString('utf8'))
+      }
+      chunks = []
+      bufferedBytes = 0
+      resolve()
+    })
+    input.on('close', () => resolve())
   })
 }
 

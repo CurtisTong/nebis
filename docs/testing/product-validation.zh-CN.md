@@ -8,7 +8,7 @@
 | **单一事实源** | `packages/cli/src/adapters.ts`（元数据在 `adapters-catalog.ts`） |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
-> **一句话口径**：`T0 / T0* / T1` 只说明宿主**能做什么**；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
+> **一句话口径**：`H0 / H0* / H1` 只说明宿主**能做什么**（JSON `tier` 保留旧别名 `T0 / T0* / T1`）；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
 
 ---
 
@@ -18,19 +18,19 @@
 | --- | --- | --- | --- |
 | `committed` | **正式承诺** | Official commitment | 首批稳定试点宿主；已记录真实宿主“触发 → 采集 → 处理 → 返回结果”证据，并由 `VERIFICATION` 元数据与测试守卫。 |
 | `verified-auxiliary` | **已验证辅助** | Verified auxiliary | 有历史验证记录，但不属于首批稳定试点承诺；不因历史记录自动升级为正式承诺。 |
-| `preview` | **预览（仅配置生成）** | Preview (config only) | 可依据厂商文档生成配置，但没有真实宿主运行证据；不得展示为 T0 或正式承诺。 |
+| `preview` | **预览（仅配置生成）** | Preview (config only) | 可依据厂商文档生成配置，但没有真实宿主运行证据；不得展示为 H0 或正式承诺。 |
 | `unverified` | **未验证** | Unverified | 仅用于发现列表；运行行为与配置结构均未在本地验证。 |
 
 首批三个稳定试点宿主为 **Claude Code、Codex CLI、opencode**。当前矩阵：
 
 | 宿主 | 支持等级 | 能力层级 | 状态说明 |
 | --- | --- | --- | --- |
-| Claude Code | 正式承诺 | T0 | 2026-12-27 完成真实宿主验证（2.1.358，回环模型桩）。 |
-| Codex CLI | 正式承诺 | T0 | 2026-12-27 完成真实宿主验证（0.179.0，`/hooks` 持久授信后运行，无绕过参数）。 |
-| opencode | 正式承诺 | T1 | 2026-12-27 完成真实宿主验证（2.6.4，`opencode run --standalone`，修复 headless 退出时记录子进程被终止的问题）。 |
-| ZCode | 已验证辅助 | T0* | 历史证据 0.18.0 / 4.2.0 桌面端回环测试（2026-12-21）；P0-06 未复跑。 |
-| DeepSeek Harness | 已验证辅助 | T1 | 0.4.0-rc.1（2026-12-29，隔离桌面端 `@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`）实测通过 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集。 |
-| WorkBuddy 桌面端 | 已验证辅助 | T1 | 历史证据 5.13.2（2026-12-21）；P0-06 未复跑。 |
+| Claude Code | 正式承诺 | H0 | 2026-12-27 完成真实宿主验证（2.1.358，回环模型桩）。 |
+| Codex CLI | 正式承诺 | H0 | 2026-12-27 完成真实宿主验证（0.179.0，`/hooks` 持久授信后运行，无绕过参数）。 |
+| opencode | 正式承诺 | H1 | 2026-12-27 完成真实宿主验证（2.6.4，`opencode run --standalone`，修复 headless 退出时记录子进程被终止的问题）。 |
+| ZCode | 已验证辅助 | H0* | 历史证据 0.18.0 / 4.2.0 桌面端回环测试（2026-12-21）；P0-06 未复跑。 |
+| DeepSeek Harness | 已验证辅助 | H1 | 0.4.0-rc.1（2026-12-29，隔离桌面端 `@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`）实测通过 `agent/pre-step` `autoRecall` 注入与 `turn/end` 采集。 |
+| WorkBuddy 桌面端 | 已验证辅助 | H1 | 历史证据 5.13.2（2026-12-21）；P0-06 未复跑。 |
 
 **边界提醒**：
 
@@ -165,7 +165,7 @@ node scripts/verify-host-e2e.mjs all --json
 5. **脱敏并落档**：只记录宿主版本、日期、命令、隔离方式与脱敏后的结果；禁止提交真实路径、用户名、API Key、私有会话正文或完整对话转录。更新 `VERIFICATION` 的 `testedVersion`、`testedAt`、`verifiedOn`、`evidence` 与 `supportLevel`。
 6. **同步所有矩阵**：同步 `packages/cli/src/adapters-catalog.ts`、`README.md`、`README.zh-CN.md`、本文件与 `docs/README.md` 索引；必要时更新 [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) 的修订记录。
 7. **测试守卫**：运行受影响 adapter 测试与 `npm test`，确保 `rfc-guards.mjs`、`host-support.mjs`、`smoke.mjs`、`smoke-adapters.mjs` 通过。
-8. **失败即降级**：无法运行或无法观察到完整四段证据时，将支持等级降为 `preview` 或 `unverified`，补齐 `gaps` 与文档说明；不得保留“正式承诺”或未经验证的 T0 展示。
+8. **失败即降级**：无法运行或无法观察到完整四段证据时，将支持等级降为 `preview` 或 `unverified`，补齐 `gaps` 与文档说明；不得保留“正式承诺”或未经验证的 H0 展示。
 9. **跨 Agent 复用**：需要验证同一 store 规则在三宿主间迁移/导出/召回/不回退时，运行 `node scripts/verify-cross-agent-reuse.mjs all --json`；按[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)记录实际版本、opencode 2.x 仅记录轮次与手动召回验证的能力差异，以及回环模型桩的证据边界。
 
 ### 4.1 手工复核要点（脚本之外）

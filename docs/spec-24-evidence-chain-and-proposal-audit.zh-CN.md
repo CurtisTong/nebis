@@ -71,7 +71,7 @@
 ### 3.3 引用归属与重复 ID（EVIDENCE-003/004）
 
 - `observedSessions`/`observedRecords`：保留 `project/cwd/storeScope`；key 命名空间化（`${storeScope}:${id}` 或数组）；重复 ID 不 last-writer-wins，返回 `ambiguous`。
-- `risk.ts`：解析 evidence 时按 proposal scope + record store/project 校验；跨项目 user-scope → `evidence-project-mismatch`（high）或显式 `crossProject` 升级；重复 ID → `evidence-observation-ambiguous`（high）。
+- `risk.ts`：解析 evidence 时按 proposal scope + record store/project 校验；project 提案引用其他项目/user 行的观测 → `evidence-project-mismatch`（high）或显式 `crossProject` 升级；user-scope 提案引用 user 库观测按同库解析（2026-12-31 修订，user 库本身跨项目聚合）；重复 ID → `evidence-observation-ambiguous`（high）。
 - `proposal.ts` 的 `evidenceProvenance` 复用同一解析函数，校验 session/signal/source；失配 → `resolved:false`/reason，不再显示 host-hook/observed=1。
 - 测试：`evidence-cross-scope.mjs`（跨项目 user 行 → high；project 行仍 missing；同 ID 重复 → ambiguous；同 store 正常 low）；`evidence-provenance.mjs` 或扩展现有测试。
 
@@ -112,7 +112,7 @@
 ## 5. 测试计划
 
 - `evidence-gc-retention.mjs`：queue GC 后 evidenceSnapshot 仍在、`evidenceStatus=pruned-by-retention`（或 pin 住不删）、ledger 有 `gc:queue-pruned`/pin；show/list/knowledge 一致；删 observation 显示 `missing` 且 accept 拒绝。
-- `evidence-cross-scope.mjs`：repo B user 行 → repo A project 提案 high/`evidence-project-mismatch`；project 行仍 missing；跨 store 同 ID → ambiguous；同 store 正常 low。
+- `evidence-cross-scope.mjs`：repo B user 行 → repo A project 提案 high/`evidence-project-mismatch`；user-scope 提案引用 user 行（任意项目 cwd）→ low/complete；project 行仍 missing；跨 store 同 ID → ambiguous；同 store 正常 low。
 - `evidence-preview-revalidation.mjs`：改 pending evidence 后 show/list 显示 `riskNow=high`/`evidenceStatus=incomplete`，与 explain/accept 一致；--force 记录 forced/overrode。
 - `proposal-ledger-digest.mjs`：正常 accept digest 匹配；改 merged proposal evidence/afterHash → `proposal verify` 报 mismatch（退出码 3）/`audit` 报不一致（退出码 5）；forced 行含 forced/overrode。
 - `replay-show-consistency.mjs`：artifact-stdin pending show=L2 与 accept 一致；非 stdin 同样；篡改/不完整 run show 与 accept 都 unverified/拒绝。

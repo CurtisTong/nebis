@@ -63,7 +63,7 @@ license: MIT
 | **T2** | 模板 / SOP（`skill`，默认） | 默认 `SKILL_VERIFICATION: "before-after"`；提案声明 `verification: "before-after"` 且附非空且不同的 `beforeAfter: { before, after }` 对比案例即可通过。只对应 **L1** 结构材料，**不是 L2**。 |
 | **T3** | 自动化/代码技能（`skill`，可选） | 当配置 `SKILL_VERIFICATION: "replay"`、命中要求 `replay` 的 `SKILL_VERIFICATION_RULES`，或未提供 `beforeAfter` 时，需 `nebis replay run` 实测（`candidateHash === sha256(patch.after)`；Evaluator Contract 的 `assertions` + 有效回执；exit/binary 用单侧 Fisher 精确检验或预注册 `min_pass_delta`，number/ratio 用 Welch t 与 `min_effect`）。只对应 **L2** 行为验证，**不是 L3** 效果证明。 |
 
-- **复盘要点**：`due: false` 时直接停止；仅使用当前批次快照，不从实时队列补证据；无足够证据允许零提案；提交前核对 `references/risk-rules.md` 与 `references/proposal.schema.json`，ID 格式为 `p-YYYYMMDD-NNN`（不得复用已结案 ID）。
+- **复盘要点**：`due: false` 时直接停止；仅使用当前批次快照，不从实时队列补证据；无足够证据允许零提案；提案 claim 必须写成可复用的诊断或规则，不要把信号名称/错误码直接拼成主张（`shell(exit 1) · shell(exit 1)` 会被 `signal-dump-claim` 升级）；与已有记忆近似重复时复用/合并已有条目或写明新边界，不要另立一条（`near-duplicate-claim`）；提交前核对 `references/risk-rules.md` 与 `references/proposal.schema.json`，ID 格式为 `p-YYYYMMDD-NNN`（不得复用已结案 ID）。
 - **审阅与回滚**：`nebis proposal show <id> --json` 核对完整正文与 `evidenceProvenance`；接受失败退出码 `3` 时先查 `bucket`，不盲目重试；回滚用 `nebis proposal rollback <id>` 或 `nebis versions <skill> --restore <hash>`。
 - **使用记录**：由已接入的宿主插件自动上报，无需每次手动执行 `nebis usage skill`。
 

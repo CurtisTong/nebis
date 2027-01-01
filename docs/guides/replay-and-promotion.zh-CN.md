@@ -15,7 +15,7 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 1. **生命周期状态**（`Captured` / `Proposed` / `Active` / `Expiring` / `Paused` / `Archived` / `Revoked`）——记录处于什么阶段；
 2. **验证等级 L1 / L2 / L3**——一条验证声明最多能证明到什么程度；
 3. **闸门/证据档位 T0–T3**——提案或晋级来源被什么证据档位检查；
-4. **其他同名 `tier`**——宿主能力层级（`T0`/`T0*`/`T1`）与技能加载层级（`core`/`domain`/`case`）。
+4. **其他同名 `tier`**——宿主能力层级（`H0`/`H0*`/`H1`，JSON `tier` 旧别名 `T0`/`T0*`/`T1`）与技能加载层级（`core`/`domain`/`case`）。
 
 本文档把第 2、3 类分开定义，并说明 Replay 与 Promotion 的输出字段、基线对照流程和可复现步骤。**T2 不是 L2，T3 也不是 L3**；这是 P1-05 最需要消除的误读。
 
@@ -26,7 +26,7 @@ nebis 里同时存在几套容易混淆的“等级/档位”：
 | 生命周期状态 | `Captured` / `Proposed` / `Active` / `Expiring` / `Paused` / `Archived` / `Revoked` | 这条知识/提案现在处于什么阶段？ | `knowledgeState.state`；`status --json` 的 `knowledgeStates` |
 | **验证等级** | `L1` / `L2` / `L3`（另有 `unverified` / `not-applicable`） | 这条验证声明**最多能证明到什么程度**？ | `knowledgeState.verification.level`、`verificationStatus.verificationLevel`、`replay run` 的 `verification.level` |
 | **闸门/证据档位** | `T0` / `T1` / `T2` / `T3` | 提案/晋级来源按什么**证据档位**被检查？ | `promote` / Registry `promotions[].verificationTier`；`SKILL.md` 的 T0–T3 表 |
-| 其他 `tier` | 宿主能力 `T0`/`T0*`/`T1`；技能加载 `core`/`domain`/`case` | 宿主能做什么？技能是否常驻链接？ | README “Capability tiers”；`nebis skills` 的 `tiers` |
+| 其他 `tier` | 宿主能力 `H0`/`H0*`/`H1`（JSON `tier` 旧别名 `T0`/`T0*`/`T1`）；技能加载 `core`/`domain`/`case` | 宿主能做什么？技能是否常驻链接？ | README “Capability tiers”；`nebis skills` 的 `tiers` |
 
 这些字段可以同时出现，但**不能互相替代**：一条 `Active` 知识可以是 `L1`、`L2`、`unverified` 或 `not-applicable`；一个 `T3` 回放来源最多对应 `L2` 行为验证，不会自动成为 `L3` 效果证明。
 
