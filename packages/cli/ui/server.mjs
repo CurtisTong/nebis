@@ -32,6 +32,10 @@ const CLI_BIN = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..',
 const PROPOSAL_ID = /^p-\d{8}-\d{3}$/
 const GOVERN_ID = /^(?:memory:[A-Za-z0-9][A-Za-z0-9_-]*|skill:[a-z0-9][a-z0-9-]{0,63})@[a-f0-9]{12}$/
 const GOVERN_ACTIONS = new Set(['revise', 'pause', 'demote', 'archive', 'resume'])
+const SKILL_NAME = /^[a-z0-9][a-z0-9-]{0,63}$/
+const QUARANTINE_ACTIONS = new Set(['quarantine', 'unquarantine'])
+const QUARANTINE_TOKEN_TTL_MS = 10 * 60 * 1000
+const MAX_QUARANTINE_TOKENS = 64
 const REVIEW_TOKEN = /^[a-f0-9]{64}$/
 const CALENDAR_DAY = /^\d{4}-\d{2}-\d{2}$/
 const MAX_BODY = 256 * 1024
@@ -75,6 +79,36 @@ function validateGovernInput(raw) {
     throw new Error('invalid reviewToken')
   }
   return raw
+}
+
+function validateQuarantineInput(raw, { requireReviewToken = false } = {}) {
+  if (!plainObject(raw)) throw new Error('request body must be a JSON object')
+  const allowed = new Set(['skill', 'action', 'reason', 'reviewToken'])
+  for (const key of Object.keys(raw)) {
+    if (!allowed.has(key)) throw new Error(`unknown field: ${key}`)
+  }
+  if (typeof raw.skill !== 'string' || !SKILL_NAME.test(raw.skill)) throw new Error('invalid skill name')
+  if (!QUARANTINE_ACTIONS.has(raw.action)) throw new Error('invalid action')
+  if (typeof raw.reason !== 'string') {
+    throw new Error('reason is required (1-300 chars, no control characters)')
+  }
+  if (/[\x00-\x1f\x7f]/.test(raw.reason)) {
+    throw new Error('reason must not contain control characters')
+  }
+  const reason = raw.reason.trim()
+  if (!reason || reason.length > 300) {
+    throw new Error('reason is required (1-300 chars, no control characters)')
+  }
+  if (raw.reviewToken !== undefined && (typeof raw.reviewToken !== 'string' || !REVIEW_TOKEN.test(raw.reviewToken))) {
+    throw new Error('invalid reviewToken')
+  }
+  if (requireReviewToken && !raw.reviewToken) throw new Error('reviewToken is required')
+  return {
+    skill: raw.skill,
+    action: raw.action,
+    reason,
+    ...(raw.reviewToken ? { reviewToken: raw.reviewToken } : {}),
+  }
 }
 
 function auditSnapshot(report) {
@@ -198,6 +232,8 @@ function bridgeJs(token) {
     governApply: function (input) { return post('/api/knowledge/govern/apply', input); },
     rollbackPreview: function () { return post('/api/audit/rollback/preview', {}); },
     rollbackApply: function (input) { return post('/api/audit/rollback/apply', input); },
+    quarantinePreview: function (input) { return post('/api/quarantine/preview', input); },
+    quarantineApply: function (input) { return post('/api/quarantine/apply', input); },
   };
   window.dispatchEvent(new Event('nebis-bridge-ready'));
 })();
@@ -220,6 +256,7 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
     return { scope: current, root: scopeRoot(current, { cwd }), args: ['--scope', current] }
   }
   const rollbackTokens = new Map()
+  const quarantineTokens = new Map()
 
   let boundPort = 0
   // Per-server secret injected into the bridge script. Host validation is the
@@ -404,6 +441,71 @@ export function createUiServer({ cwd = process.cwd(), scope = null, locale = 'zh
           runCli(['knowledge', 'govern', ...scopeArgs(), '--write', '--json'], { cwd, input: JSON.stringify(payload) }),
         )
         return sendJson(res, out.status, out.data)
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/quarantine/preview') {
+      try {
+        const input = validateQuarantineInput(JSON.parse((await readBody(req)) || '{}'))
+        const resolved = auditScope()
+        const out = parseJsonResult(
+          runCli(['skills', input.action, input.skill, '--reason', input.reason, ...resolved.args, '--json'], { cwd }),
+        )
+        if (!out.ok) return sendJson(res, out.status, out.data)
+        const now = Date.now()
+        for (const [token, entry] of quarantineTokens) {
+          if (entry.expiresAt <= now) quarantineTokens.delete(token)
+        }
+        while (quarantineTokens.size >= MAX_QUARANTINE_TOKENS) {
+          const oldest = quarantineTokens.keys().next().value
+          if (oldest === undefined) break
+          quarantineTokens.delete(oldest)
+        }
+        const reviewToken = randomBytes(32).toString('hex')
+        quarantineTokens.set(reviewToken, {
+          skill: input.skill,
+          action: input.action,
+          reason: input.reason,
+          scope: resolved.scope,
+          root: resolved.root,
+          expiresAt: now + QUARANTINE_TOKEN_TTL_MS,
+        })
+        return sendJson(res, 200, { ok: true, preview: out.data, reviewToken })
+      } catch (err) {
+        return sendJson(res, 400, { error: err.message })
+      }
+    }
+
+    if (method === 'POST' && url === '/api/quarantine/apply') {
+      try {
+        const input = validateQuarantineInput(JSON.parse((await readBody(req)) || '{}'), { requireReviewToken: true })
+        const issued = quarantineTokens.get(input.reviewToken)
+        if (!issued || issued.expiresAt <= Date.now()) {
+          quarantineTokens.delete(input.reviewToken)
+          return sendJson(res, 409, { error: 'invalid or expired reviewToken; preview again', code: 409 })
+        }
+        const resolved = auditScope()
+        if (
+          issued.skill !== input.skill ||
+          issued.action !== input.action ||
+          issued.reason !== input.reason ||
+          issued.scope !== resolved.scope ||
+          issued.root !== resolved.root
+        ) {
+          quarantineTokens.delete(input.reviewToken)
+          return sendJson(res, 409, { error: 'quarantine preview does not match this request; preview again', code: 409 })
+        }
+        quarantineTokens.delete(input.reviewToken)
+        const out = parseJsonResult(
+          runCli(
+            ['skills', input.action, input.skill, '--reason', input.reason, ...resolved.args, '--write', '--json'],
+            { cwd },
+          ),
+        )
+        if (!out.ok) return sendJson(res, out.status, out.data)
+        return sendJson(res, 200, { ok: true, applied: out.data })
       } catch (err) {
         return sendJson(res, 400, { error: err.message })
       }

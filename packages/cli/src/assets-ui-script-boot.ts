@@ -230,6 +230,8 @@ export function buildAssetsClientBoot({ iconDataUri }: AssetsClientBootDeps) {
 
     var healthIssues = (d.health && d.health.issueCount) || 0;
     var conflictCount = (d.conflicts && d.conflicts.total) || 0;
+    var cpSummary = d.controlPlane || {};
+    var cpAlerts = (cpSummary.quarantinedSkills || 0) + (cpSummary.observedViolations || 0);
     if (healthIssues + conflictCount > 0) {
       app.appendChild(el('div', { class: 'warn-note health-alert', style: 'display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;' }, [
         el('span', { text: T.healthAlert(healthIssues, conflictCount) }),
@@ -252,6 +254,10 @@ export function buildAssetsClientBoot({ iconDataUri }: AssetsClientBootDeps) {
           T.tabHealth,
           el('span', { class: 'count-dot' + (((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) ? ' alert' : ''), text: ((d.health && d.health.issueCount) || 0) + ((d.conflicts && d.conflicts.total) || 0) }),
         ]),
+        el('button', { class: 'tab' + (state.tab === 'controlPlane' ? ' active' : ''), onClick: function () { state.tab = 'controlPlane'; render(); } }, [
+          T.tabControlPlane,
+          el('span', { class: 'count-dot' + (cpAlerts ? ' alert' : ''), text: cpAlerts }),
+        ]),
         el('button', { class: 'tab' + (state.tab === 'audit' ? ' active' : ''), onClick: function () { state.tab = 'audit'; render(); } }, [
           T.tabAudit,
           el('span', { class: 'count-dot' + (((d.auditEntries && d.auditEntries.length) || 0) + ((d.decaySuggestions && d.decaySuggestions.length) || 0) ? ' alert' : ''), text: ((d.auditEntries && d.auditEntries.length) || 0) + ((d.decaySuggestions && d.decaySuggestions.length) || 0) }),
@@ -262,6 +268,7 @@ export function buildAssetsClientBoot({ iconDataUri }: AssetsClientBootDeps) {
     if (state.tab === 'assets') app.appendChild(renderAssetsTab(d));
     else if (state.tab === 'pending') app.appendChild(renderPendingTab(d));
     else if (state.tab === 'health') app.appendChild(renderHealthTab(d));
+    else if (state.tab === 'controlPlane') app.appendChild(renderControlPlaneTab(d));
     else if (state.tab === 'audit') app.appendChild(renderAuditCell(d));
     else app.appendChild(renderTeamTab(d));
 

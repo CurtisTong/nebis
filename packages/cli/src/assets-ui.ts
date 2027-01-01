@@ -439,6 +439,43 @@ export function exampleAssetView(locale: string = 'zh', now: number = Date.now()
       },
       ineffectiveSkills: [],
     },
+    controlPlane: {
+      preset: 'balanced',
+      enforcementTier: 'tier0-admission-only',
+      pinnedSkills: 1,
+      quarantinedSkills: 1,
+      observedViolations: 1,
+      skills: [
+        {
+          name: 'weekly-check',
+          scope: 'project',
+          admission: 'admitted',
+          lockStatus: 'verified',
+          capabilityStatus: 'restricted-baseline',
+          deterministicDeps: 1,
+          heuristicDeps: 0,
+          runtimeConformance: 'unobserved',
+          advisoryCount: 0,
+          quarantined: false,
+          quarantineReason: null,
+        },
+        {
+          name: 'release-helper',
+          scope: 'project',
+          admission: 'denied',
+          lockStatus: 'drifted',
+          capabilityStatus: 'denied',
+          deterministicDeps: 0,
+          heuristicDeps: 1,
+          runtimeConformance: 'observed-violation',
+          advisoryCount: 1,
+          quarantined: true,
+          quarantineReason: zh
+            ? '示例：检测到未声明的外部写入'
+            : 'Sample: undeclared external write detected',
+        },
+      ],
+    },
     audit: {
       version: VERSION,
       storePath: '(example preview)',
@@ -480,7 +517,7 @@ export function renderAssetsHtml(view: AssetViewPayload, { exampleView = null, r
   const locale = view.locale === 'zh' ? 'zh' : 'en'
   const zh = locale === 'zh'
   const isExample = view.source === 'example'
-  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, governance: { team: { configured: false, usable: false, chain: [], mandatoryCount: 0, revokedCount: 0, requireDigest: false, requireSignature: false, requireIsolation: false }, channels: { capture: { captured: 0, dropped: 0, total: 0, successRate: null }, recall: { sessionsWithCapture: 0, sessionsWithRecall: 0, usageEvents: 0, injectionRate: null } }, ineffectiveSkills: [] }, auditEntries: [], decaySuggestions: [], governanceHistory: { memory: [], policies: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
+  const emptyReal = { ...view, source: 'store', assets: [], pending: [], team: { configured: false, usable: false, assets: [] }, health: { scope: view.scope, window: view.health?.window ?? null, days: view.days, totalSkills: 0, issueCount: 0, issues: [], warnings: [], note: '' }, conflicts: { scope: view.scope, total: 0, count: 0, items: [], warnings: [], note: '' }, governance: { team: { configured: false, usable: false, chain: [], mandatoryCount: 0, revokedCount: 0, requireDigest: false, requireSignature: false, requireIsolation: false }, channels: { capture: { captured: 0, dropped: 0, total: 0, successRate: null }, recall: { sessionsWithCapture: 0, sessionsWithRecall: 0, usageEvents: 0, injectionRate: null } }, ineffectiveSkills: [] }, controlPlane: { preset: 'balanced', enforcementTier: 'tier0-admission-only', pinnedSkills: 0, quarantinedSkills: 0, observedViolations: 0, skills: [] }, auditEntries: [], decaySuggestions: [], governanceHistory: { memory: [], policies: [] }, summary: { totalAssets: 0, rules: 0, playbooks: 0, reusesInWindow: 0, reusesTotal: 0, pendingCount: 0, teamCount: 0, verifiedCount: 0, generatedSkipped: 0 } }
   // `--examples` renders a shareable page. Embedding the real store in it (the
   // old behaviour, via `realView`) leaked real claims, pending proposals and
   // internal paths into the HTML even though the initial tab was the example.

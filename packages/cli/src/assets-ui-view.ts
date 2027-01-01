@@ -13,10 +13,15 @@ import { buildAuditReport } from './inspect-audit.js'
 import { buildKnowledgeReview } from './knowledge-review.js'
 import { activeMemory } from './lifecycle.js'
 import { projectCapturedState, projectKnowledgeState, projectMemoryState, projectProposalState, projectSkillState, projectVerification } from './knowledge-state.js'
+import { detectEnforcementTier } from './policy-compiler.js'
+import { explainEffectivePolicy } from './policy-presets.js'
 import { hydrateReplay, judgeProposal, proposalUsage, verificationStatusOf } from './proposal-validate.js'
 import { evidenceStatusOf } from './evidence-chain.js'
 import { evaluateMandatoryBudget } from './recall.js'
 import { isLearnable } from './record.js'
+import { readQuarantinedSkills } from './skill-quarantine.js'
+import { readSkillLock } from './skill-lock.js'
+import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
 import {
   StoreRecoveryError,
   batchAge,
@@ -42,6 +47,7 @@ import type { PolicyEntry } from './govern-policy.js'
 import type { MandatoryBudgetCheck } from './recall-helpers.js'
 import type { ResolvedConfig } from './scope.js'
 import type { BatchRecord, MemoryRecord, QueueRecord, QueueSignal, StoreError, StoredProposal, UsageRecord } from './store.js'
+import type { SkillTrustSkill } from './skill-trust.js'
 import type { LoadedTeam } from './team.js'
 
 const GENERATED_SKILLS = new Set([MEMORY_SKILL, INDEX_SKILL])
@@ -192,6 +198,29 @@ export interface GovernanceView {
   ineffectiveSkills: IneffectiveSkillView[]
 }
 
+export interface ControlPlaneSkillView {
+  name: string
+  scope: string
+  admission: string
+  lockStatus: string
+  capabilityStatus: string
+  deterministicDeps: number
+  heuristicDeps: number
+  runtimeConformance: string
+  advisoryCount: number
+  quarantined: boolean
+  quarantineReason: string | null
+}
+
+export interface ControlPlaneView {
+  preset: string
+  enforcementTier: string
+  pinnedSkills: number
+  quarantinedSkills: number
+  observedViolations: number
+  skills: ControlPlaneSkillView[]
+}
+
 export type HealthView = ReturnType<typeof healthSummary>
 export type ConflictsView = ReturnType<typeof conflictsSummary>
 export type AuditRowView = ReturnType<typeof buildAuditReport>['rows'][number]
@@ -228,6 +257,7 @@ export interface AssetViewPayload {
   health: HealthView
   conflicts: ConflictsView
   governance: GovernanceView
+  controlPlane: ControlPlaneView
   auditEntries: AuditRowView[]
   decaySuggestions: DecaySuggestionView[]
   governanceHistory: GovernanceHistoryView
@@ -290,6 +320,132 @@ export interface BuildAssetViewOptions {
   locale?: string
   home?: string
   env?: NodeJS.ProcessEnv
+}
+
+export interface BuildControlPlaneViewOptions {
+  scope: string
+  cwd: string
+  home?: string
+  env?: NodeJS.ProcessEnv
+  config?: unknown
+  team?: Partial<LoadedTeam> | null
+}
+
+function controlPlaneSkillRow(skill: SkillTrustSkill): ControlPlaneSkillView {
+  const capabilityStatus =
+    typeof skill.capabilities?.status === 'string' && skill.capabilities.status
+      ? skill.capabilities.status
+      : typeof skill.capabilitySummary === 'string' && skill.capabilitySummary.trim()
+        ? skill.capabilitySummary.trim().split(/\s+/)[0]
+        : 'unknown'
+  const dependencyCounts = skill.dependencies as { deterministicCount?: unknown; heuristicCount?: unknown } | undefined
+  const quarantine = skill.quarantine as { reason?: unknown } | null | undefined
+  const quarantineReason =
+    typeof skill.quarantineReason === 'string' && skill.quarantineReason
+      ? skill.quarantineReason
+      : typeof quarantine?.reason === 'string' && quarantine.reason
+        ? quarantine.reason
+        : null
+  const runtimeConformance =
+    typeof skill.checks?.runtimeConformance === 'string' && skill.checks.runtimeConformance
+      ? skill.checks.runtimeConformance
+      : 'unobserved'
+  return {
+    name: String(skill.skill ?? ''),
+    scope: String(skill.scope ?? ''),
+    admission: String(skill.admission ?? 'unknown'),
+    lockStatus: typeof skill.lockStatus === 'string' && skill.lockStatus ? skill.lockStatus : 'unpinned',
+    capabilityStatus,
+    deterministicDeps: typeof dependencyCounts?.deterministicCount === 'number' ? dependencyCounts.deterministicCount : 0,
+    heuristicDeps: typeof dependencyCounts?.heuristicCount === 'number' ? dependencyCounts.heuristicCount : 0,
+    runtimeConformance,
+    advisoryCount: Array.isArray(skill.advisoryFindings) ? skill.advisoryFindings.length : 0,
+    quarantined: Boolean(skill.quarantined),
+    quarantineReason,
+  }
+}
+
+/**
+ * Read-only security control-plane summary sourced entirely from the existing
+ * kernel primitives (no writes, no network). Any individual diagnostic failure
+ * degrades to an empty section rather than breaking the asset library page.
+ */
+export function buildControlPlaneView({
+  scope,
+  cwd,
+  home,
+  env,
+  config,
+  team,
+}: BuildControlPlaneViewOptions): ControlPlaneView {
+  const storeOpts = { cwd, ...(home !== undefined ? { home } : {}) }
+  const effective = explainEffectivePolicy({
+    preset: (config as { SECURITY_PRESET?: unknown } | undefined)?.SECURITY_PRESET,
+    teamPolicy: team?.policy ?? null,
+    localConfig: config,
+  })
+  const preset = effective.preset
+  const enforcementTier = detectEnforcementTier(layout(scope, storeOpts).root)
+
+  const pinnedNames = new Set<string>()
+  const quarantinedNames = new Set<string>()
+  for (const localScope of ['project', 'user']) {
+    const lock = readSkillLock(localScope, storeOpts)
+    if (lock.ok && lock.lock) {
+      for (const name of Object.keys(lock.lock.skills)) pinnedNames.add(name)
+    }
+    for (const name of Object.keys(readQuarantinedSkills(localScope, storeOpts))) {
+      quarantinedNames.add(name)
+    }
+  }
+
+  const rows: ControlPlaneSkillView[] = []
+  const pushRows = (skills: readonly SkillTrustSkill[] | undefined) => {
+    for (const skill of skills ?? []) rows.push(controlPlaneSkillRow(skill))
+  }
+
+  try {
+    const reports = diagnoseLocalSkills({
+      cwd,
+      ...(home !== undefined ? { home } : {}),
+      scopes: ['project', 'user'],
+      preset,
+    })
+    for (const report of reports) pushRows(report.skills)
+  } catch {
+    /* fail closed: an unreadable local store leaves the table empty */
+  }
+
+  if (team?.configured && typeof team.root === 'string' && team.root) {
+    try {
+      const report = diagnoseTeamSkills({
+        root: team.root,
+        cwd,
+        ...(home !== undefined ? { home } : {}),
+        ...(env !== undefined ? { env } : {}),
+        preset,
+        sourceProblems: team.problems ?? [],
+        node: team,
+        ...(team.usable
+          ? { manifest: team.manifest ?? undefined, effectivePolicy: team.policy ?? null }
+          : {}),
+      })
+      pushRows(report.skills)
+    } catch {
+      /* team diagnosis is additive */
+    }
+  }
+
+  rows.sort((a, b) => a.scope.localeCompare(b.scope) || a.name.localeCompare(b.name))
+  const observedViolations = rows.filter((row) => row.runtimeConformance === 'observed-violation').length
+  return {
+    preset,
+    enforcementTier,
+    pinnedSkills: pinnedNames.size,
+    quarantinedSkills: quarantinedNames.size,
+    observedViolations,
+    skills: rows,
+  }
 }
 
 function parseFrontmatter(text: unknown): { meta: Record<string, string>; body: string } {
@@ -1010,6 +1166,26 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
     pendingTransaction,
     ineffectiveSkills: [...penalties.entries()].map(([name, info]) => ({ name, ...info })),
   }
+  let controlPlane: ControlPlaneView
+  try {
+    controlPlane = buildControlPlaneView({
+      scope,
+      cwd,
+      ...(home !== undefined ? { home } : {}),
+      ...(env !== undefined ? { env } : {}),
+      config,
+      team: loadedTeam,
+    })
+  } catch {
+    controlPlane = {
+      preset: 'balanced',
+      enforcementTier: 'tier0-admission-only',
+      pinnedSkills: 0,
+      quarantinedSkills: 0,
+      observedViolations: 0,
+      skills: [],
+    }
+  }
 
   return {
     scope,
@@ -1035,6 +1211,7 @@ export function buildAssetView(scope: string, cwd: string, { days = 30, now = Da
     health,
     conflicts,
     governance,
+    controlPlane,
     auditEntries,
     decaySuggestions,
     governanceHistory,

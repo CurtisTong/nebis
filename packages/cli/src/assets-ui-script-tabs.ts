@@ -739,4 +739,191 @@ export const ASSETS_CLIENT_TABS = `
     }
     return container;
   }
+
+  function quarantineCommandFor(skill, reason) {
+    var action = skill.quarantined ? 'unquarantine' : 'quarantine';
+    var typed = reason && String(reason).trim() ? String(reason).trim() : '...';
+    var safeReason = typed.split('"').join("'");
+    var scopeFlag = skill.scope === 'project' || skill.scope === 'user' ? ' --scope ' + skill.scope : '';
+    return 'nebis skills ' + action + ' ' + skill.name + ' --reason "' + safeReason + '"' + scopeFlag + ' --write';
+  }
+
+  function renderControlPlaneTab(d) {
+    var cp = d.controlPlane || {};
+    var skills = Array.isArray(cp.skills) ? cp.skills : [];
+    var container = el('div');
+
+    var summaryItems = [
+      [T.cpPreset, cp.preset || '—'],
+      [T.cpEnforcementTier, cp.enforcementTier || '—'],
+      [T.cpPinnedSkills, String(cp.pinnedSkills == null ? 0 : cp.pinnedSkills)],
+      [T.cpQuarantinedSkills, String(cp.quarantinedSkills == null ? 0 : cp.quarantinedSkills)],
+      [T.cpObservedViolations, String(cp.observedViolations == null ? 0 : cp.observedViolations)],
+    ];
+    container.appendChild(el('div', { class: 'cp-summary' }, summaryItems.map(function (item) {
+      return el('div', { class: 'cp-summary-item' }, [
+        el('div', { class: 'cp-summary-label', text: item[0] }),
+        el('div', { class: 'cp-summary-val', text: item[1] }),
+      ]);
+    })));
+
+    var b = bridge();
+    if (!b) {
+      container.appendChild(el('p', { class: 'card-summary', text: T.cpOfflineHint }));
+    }
+
+    if (!skills.length) {
+      container.appendChild(el('div', { class: 'empty', style: 'padding: 24px;' }, [
+        el('p', { style: 'margin:0;', text: T.cpEmpty }),
+      ]));
+      return container;
+    }
+
+    var headCells = [
+      T.cpColSkill, T.cpColScope, T.cpColAdmission, T.cpColLock, T.cpColCapability,
+      T.cpColDeps, T.cpColRuntime, T.cpColAdvisories, T.cpColQuarantine, T.cpColActions,
+    ].map(function (label) { return el('th', { text: label }); });
+
+    var rows = skills.map(function (skill) {
+      var key = String(skill.scope || '') + ':' + String(skill.name || '');
+      var reasonValue = state.quarantineReasons[key] || '';
+      var action = skill.quarantined ? 'unquarantine' : 'quarantine';
+
+      var admissionClass = skill.admission === 'admitted' ? 'T3' : (skill.admission === 'denied' ? 'T0' : 'T1');
+      var runtimeClass = skill.runtimeConformance === 'observed-violation'
+        ? 'T0'
+        : (skill.runtimeConformance === 'observed-conformant' ? 'T3' : 'T1');
+      var quarantineChildren = [
+        el('span', {
+          class: 'badge ' + (skill.quarantined ? 'T0' : 'T3'),
+          text: skill.quarantined ? T.cpQuarantined : T.cpNotQuarantined,
+        }),
+      ];
+      if (skill.quarantined && skill.quarantineReason) {
+        quarantineChildren.push(el('div', { class: 'cp-reason', text: skill.quarantineReason }));
+      }
+
+      var actionChildren = [];
+      if (b && b.quarantinePreview && b.quarantineApply) {
+        actionChildren.push(el('input', {
+          type: 'text',
+          class: 'cp-reason-input',
+          maxlength: '300',
+          placeholder: T.cpReasonPlaceholder,
+          value: reasonValue,
+          onInput: function (e) { state.quarantineReasons[key] = e.target.value; },
+        }));
+        actionChildren.push(el('div', { class: 'card-actions', style: 'margin-top: 6px;' }, [
+          el('button', {
+            class: 'soft sm',
+            text: skill.quarantined ? T.cpUnquarantineAction : T.cpQuarantineAction,
+            onClick: function () {
+              var reason = String(state.quarantineReasons[key] || '').trim();
+              if (!reason || reason.length > 300) { showToast(T.cpNeedReason); return; }
+              var currentBridge = bridge();
+              if (!currentBridge || !currentBridge.quarantinePreview) return;
+              currentBridge.quarantinePreview({ skill: skill.name, action: action, reason: reason }).then(function (preview) {
+                state.quarantinePreview = {
+                  key: key,
+                  input: { skill: skill.name, action: action, reason: reason },
+                  preview: preview,
+                };
+                render();
+              }).catch(function (err) {
+                showToast((locale === 'zh' ? '预览失败：' : 'Preview failed: ') + err.message);
+              });
+            },
+          }),
+        ]));
+      } else {
+        var offlineCmd = quarantineCommandFor(skill, reasonValue);
+        actionChildren.push(el('div', { class: 'cp-command', text: offlineCmd }));
+        actionChildren.push(el('button', {
+          class: 'sm',
+          style: 'margin-top: 6px;',
+          text: T.copyCmd,
+          onClick: function () { copyText(offlineCmd); },
+        }));
+      }
+
+      return el('tr', null, [
+        el('td', null, [el('strong', { text: skill.name })]),
+        el('td', { text: skill.scope || '—' }),
+        el('td', null, [el('span', { class: 'badge ' + admissionClass, text: skill.admission || 'unknown' })]),
+        el('td', { text: skill.lockStatus || '—' }),
+        el('td', { text: skill.capabilityStatus || '—' }),
+        el('td', { text: String(skill.deterministicDeps == null ? 0 : skill.deterministicDeps) + ' / ' + String(skill.heuristicDeps == null ? 0 : skill.heuristicDeps) }),
+        el('td', null, [el('span', { class: 'badge ' + runtimeClass, text: skill.runtimeConformance || 'unobserved' })]),
+        el('td', { text: String(skill.advisoryCount == null ? 0 : skill.advisoryCount) }),
+        el('td', null, quarantineChildren),
+        el('td', null, actionChildren),
+      ]);
+    });
+
+    container.appendChild(el('div', { class: 'cp-table-wrap' }, [
+      el('table', { class: 'cp-table' }, [
+        el('thead', null, [el('tr', null, headCells)]),
+        el('tbody', null, rows),
+      ]),
+    ]));
+
+    if (state.quarantinePreview) {
+      var qp = state.quarantinePreview;
+      var resp = qp.preview || {};
+      var pv = resp.preview || {};
+      var reviewToken = resp.reviewToken || '';
+      var previewLines = [
+        (locale === 'zh' ? '动作：' : 'Action: ') + qp.input.action + ' · ' + qp.input.skill,
+        (locale === 'zh' ? '原因：' : 'Reason: ') + qp.input.reason,
+        'dryRun: ' + String(pv.dryRun !== undefined ? pv.dryRun : true),
+        'quarantine: ' + String(pv.quarantinePath || '—'),
+        'revokedTokens: ' + String(pv.revokedTokensPath || '—'),
+        'plannedExports: ' + String(Array.isArray(pv.plannedExports) ? pv.plannedExports.length : 0),
+        'reviewToken: ' + String(reviewToken || '—'),
+      ];
+      var confirmBtn = el('button', {
+        class: 'primary sm',
+        text: T.cpConfirm,
+        disabled: state.busy || !reviewToken ? 'disabled' : null,
+        onClick: function () {
+          var currentBridge = bridge();
+          if (!currentBridge || !currentBridge.quarantineApply || state.busy) return;
+          var current = state.quarantinePreview;
+          if (!current) return;
+          var currentResp = current.preview || {};
+          var token = currentResp.reviewToken || '';
+          if (!token) return;
+          state.busy = true;
+          render();
+          currentBridge.quarantineApply({
+            skill: current.input.skill,
+            action: current.input.action,
+            reason: current.input.reason,
+            reviewToken: token,
+          }).then(function () {
+            state.busy = false;
+            state.quarantinePreview = null;
+            delete state.quarantineReasons[current.key];
+            showToast(locale === 'zh' ? '隔离状态已更新' : 'Quarantine updated');
+            syncFromBridge();
+          }).catch(function (err) {
+            state.busy = false;
+            state.quarantinePreview = null;
+            render();
+            showToast((locale === 'zh' ? '写入失败：' : 'Write failed: ') + err.message);
+            syncFromBridge();
+          });
+        },
+      });
+      container.appendChild(el('article', { class: 'card', style: 'margin-top: 16px;' }, [
+        el('h3', { class: 'card-title', text: T.cpPreviewTitle }),
+        el('div', { class: 'card-summary' }, previewLines.map(function (line) { return el('div', { text: line }); })),
+        el('div', { class: 'card-actions' }, [
+          confirmBtn,
+          el('button', { class: 'sm ghost', text: T.cancel, onClick: function () { state.quarantinePreview = null; render(); } }),
+        ]),
+      ]));
+    }
+    return container;
+  }
 `

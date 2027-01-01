@@ -312,6 +312,39 @@ footer.foot {
 .diff-line.del { background: #fef2f2; color: #b91c1c; }
 .diff-line.equal { color: var(--muted); }
 
+.cp-summary {
+  display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 10px;
+  margin-bottom: 16px;
+}
+@media (max-width: 860px) { .cp-summary { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.cp-summary-item {
+  background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px; min-width: 0;
+}
+.cp-summary-label { font-size: 11.5px; color: var(--muted); margin-bottom: 3px; }
+.cp-summary-val {
+  font-size: 14px; font-weight: 650; word-break: break-word;
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+.cp-table-wrap { overflow-x: auto; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); }
+.cp-table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+.cp-table th, .cp-table td {
+  text-align: left; vertical-align: top; padding: 9px 10px;
+  border-bottom: 1px solid var(--border); word-break: break-word;
+}
+.cp-table th { font-size: 11.5px; color: var(--muted); font-weight: 600; background: var(--surface-2); white-space: nowrap; }
+.cp-table tbody tr:last-child td { border-bottom: none; }
+.cp-reason { margin-top: 5px; font-size: 11.5px; color: var(--t1); }
+.cp-command {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 11.5px;
+  background: var(--surface-2); border: 1px solid var(--border); border-radius: 6px;
+  padding: 5px 7px; word-break: break-all;
+}
+.cp-reason-input {
+  width: 100%; min-width: 170px; padding: 5px 8px; font-size: 12px;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface);
+}
+
 @media print {
   body { background: #fff; }
   .banner, .top-actions, .tabs-bar, .toolbar, .card-actions, footer.foot, .toast { display: none !important; }
