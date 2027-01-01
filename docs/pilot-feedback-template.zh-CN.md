@@ -54,15 +54,35 @@
 - 在 1–2 个活跃场景中沉淀出 **15–20 条真实高频复用资产**（其中职能侧至少 3 条通过默认 T2 `before-after` 前后对比核验）。
 - P1-09 的“命令与概念负担有用户试用反馈”以本表第 4 题收集到的真实反馈为准；在反馈收集前按**未验证**处理，不写成真实用户验证。
 
-## RFC-0003 阶段 1→2 门槛试点清单（SPEC-16）
+## RFC-0003 阶段 1→2 门槛试点清单（SPEC-16，含 RFC-0005 字段）
 
 > 至少 **3 个独立真实团队** 满足下方证据才可判定阶段 1→2 门槛达成；仓库测试夹具、demo 与未实际触发拒绝的配置不计入。当前仓库代码不能替代此清单。
 
-| 团队 / 组织（脱敏） | 团队仓库 + commit | 启用的策略字段 | `policyHash` | 实际拒绝入口与命令（CI validate 或 export / export-pack） | 退出码 + 时间 + 原因码 | 证据位置（CI 日志 / artifact / ledger 脱敏片段） | 诊断漂移（doctor/validate/export 不一致） | 核对人 / 核对日期 |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- |
-|  |  | `requireSignature` / `requireDigest` / `requireMandatoryDigest` |  |  |  |  | 无 / issue 链接 |  |
-|  |  |  |  |  |  |  |  |  |
-|  |  |  |  |  |  |  |  |  |
+| 团队 / 组织（脱敏） | 团队仓库 + commit | 启用的策略字段 | `preset` | `dependencyClosure` | `policyHash` | 实际拒绝入口与命令（CI validate 或 export / export-pack） | 退出码 + 时间 + 原因码 | `provenance`（`nebis-admission-provenance/v1` 摘要或 artifact 位置） | 证据位置（CI 日志 / artifact / ledger 脱敏片段） | 诊断漂移（doctor/validate/export 不一致） | 核对人 / 核对日期 |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+|  |  | `requireSignature` / `requireDigest` / `requireMandatoryDigest` | `strict` / `balanced` / `permissive` | 通过 / 阻断原因码 / 传递依赖列表 |  |  |  | `nebis report --skill-admissions --provenance --json` 脱敏摘要或 artifact 路径 |  | 无 / issue 链接 |  |
+|  |  |  |  |  |  |  |  |  |  |  |  |
+|  |  |  |  |  |  |  |  |  |  |  |  |
 
 - 计数规则：同一团队多个仓库去重；同一拒绝重复触发只计一次；必须存在真实不合规提交或导出被拒绝的记录。
+- RFC-0005 字段说明：
+  - `preset`：`nebis remote team validate --dir . --explain --json` 输出的生效预设（`policyExplanation.preset`），或 `nebis init --preset` 写入的本地预设；团队与本地冲突时按 `strict > balanced > permissive` 单调收紧。
+  - `dependencyClosure`：`nebis doctor --skills --json` 中依赖闭包的结论，记录是否通过、阻断原因码（如 `dependency-node-missing`、`dependency-cycle`、`dependency-node-drifted`）与传递依赖技能列表；没有依赖时写“通过（无传递依赖）”。
+  - `provenance`：`nebis report --skill-admissions --provenance --json` 产出的离线 `nebis-admission-provenance/v1` 决策链摘要或 CI artifact 位置（通常为 `admission-provenance.json`）；只需记录脱敏摘要或可核验位置，不要把技能正文、密钥或绝对路径贴进本表。它是离线 attestation 风格摘要，不是远程签名或透明日志。
 - 若门槛未达成：优先修复可用性、误报与诊断一致性，不按 RFC-0003 §6 扩张策略面；不得把本清单未填满写成“已完成”。
+
+### 只读脱敏证据采集脚本
+
+在仓库根目录运行只读采集脚本，可生成可粘贴到上表的 Markdown 行与结构化 JSON 摘要：
+
+```bash
+node scripts/collect-pilot-evidence.mjs \
+  --team-dir <团队仓库目录> \
+  [--project-dir <项目目录>] \
+  [--team-alias <脱敏标签>] \
+  [--json]
+```
+
+- 脚本只运行 `nebis remote team validate --dir <dir> --explain --json` 与 `nebis doctor --skills --json` 并读取结果，不修改团队仓库或项目 store。
+- 文本模式输出一行脱敏 Markdown；`--json` 输出完整 JSON 摘要（包含 `markdownRow`、`policyHash`、`preset`、`enforcementTier`、拒绝退出码与原因码、`dependencyClosure`，以及 `validate` 与 `doctor` 的漂移检查结果）。
+- 所有 `/Users/...`、`/home/...`、`C:\...` 及输入目录等本机路径会被替换为占位符；输出固定标记 `sanitized: true` 与 `realTeamRequired: true`，不会伪造真实团队试点。真实采用门槛仍需人工核对真实仓库/commit、真实拒绝日志/artifact 与核对人/日期。

@@ -58,7 +58,7 @@ nebis demo --mode team --locale zh
 > 历史 BI/评测命令（`eval` 分组、`reflection-usage` 与 `@nebis/ledger`）已按 [RFC-0002](../../docs/rfc-0002-long-term-positioning-and-slimming.zh-CN.md) 归档移除。低层机器别名（`hook`、`record`、`usage`、`reflect-submit`、`propose`）长期保留顶层兼容，但不在默认 `--help` 中展示。
 
 ```text
-init / setup / demo / status / doctor / adapters / export   初始化、宿主接入、诊断与导出（demo 支持 --mode loop|team）
+init / setup / demo / status / doctor / adapters / export   初始化、宿主接入、诊断与导出（demo 支持 --mode loop|team|control-plane）
 doctor --skills                                            输出逐技能信任报告（JSON 与文本）
 doctor --recover-tx / --repair-ledger                      预览或恢复/隔离卡住的事务日志 / 修复 ledger.jsonl 残行（加 --write 生效；--abandon 强制放弃恢复）
 doctor --strict                                              Store↔Ledger 对账漂移时退出码 3

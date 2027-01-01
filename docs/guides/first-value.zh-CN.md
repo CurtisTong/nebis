@@ -10,15 +10,15 @@
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
-> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 提供两条临时目录演示（默认本地学习闭环；`--mode team` 签名团队技能供应链校验），它们都只是演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
+> **这份指南不证明什么**：手工 `add` / `import` 产生的是 `source: "human"`（或显式 `"agent"`）记录，**不是真实宿主 Hook 采集**；本指南也不会让 `doctor` 的宿主适配器变成 `live`。真实宿主的“触发 → 采集 → 处理 → 返回结果”证据见[宿主验证记录](../testing/product-validation.zh-CN.md)。`demo` 提供三条临时目录演示（默认本地学习闭环；`--mode team` 签名团队技能供应链校验；`--mode control-plane` 控制平面预设、策略编译与运行证据隔离闭环），它们都只是演示，本指南的路径不依赖 `demo`。知识生命周期剧本测试（`packages/cli/test/knowledge-lifecycle.mjs`）同样只是维护者隔离自动测试，不是真实宿主 E2E、真实新用户试用或 L3 效果验证。
 >
 > 本指南对应[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)中的**场景 1（个人首次闭环）**；团队 Git 知识库、多 Agent 跨宿主共享、回放/提升与保留/审计分别见该文档的场景 3–6。
 
 ---
 
-## 0. 30 秒体验两条价值工作流（零副作用）
+## 0. 30 秒体验三条价值工作流（零副作用）
 
-两条演示都在隔离临时目录中运行并自动清理，不触达你的项目或 `~/.nebis`：
+三条演示都在隔离临时目录中运行并自动清理，不触达你的项目或 `~/.nebis`：
 
 ```bash
 # Entry A — 签名团队技能供应链闸门（Ed25519 + packageDigest + 篡改拒绝退出码 3）
@@ -26,12 +26,16 @@ npx @nebis/nebis demo --mode team --locale zh
 
 # Entry B — 本地学习闭环（record → recall → reflect → 0/3 → 3/3 回放 → 待审提案）
 npx @nebis/nebis demo --locale zh
+
+# Entry C — 30 秒控制平面演示（strict 预设、策略编译、运行越界自动隔离与离线 provenance）
+npx @nebis/nebis demo --mode control-plane --locale zh
 ```
 
 **成功判定**：
 
 - `demo --mode team` 退出码 `0`，依次输出 `remote team validate: PASS`、`doctor --skills: admitted=1`、`export --write: 通过（exit 0）`、模拟篡改后 `export --write: 拒绝（exit 3）`，且临时团队仓与主目录已清理；它证明离线验签、整包摘要准入与篡改拦截，不证明真实宿主运行时合规。
 - `demo --locale zh` 退出码 `0`，输出 `0/3 → 3/3` 通过并生成一份待审提案，临时目录已清理。
+- `demo --mode control-plane --locale zh` 退出码 `0`，依次展示 `strict` 预设锁定与校验、5 个策略目标编译（`tier2-compiled-backends`）、运行证据发现 `runtime-undeclared-egress` 后自动隔离并清理宿主导出链接、隔离后导出拒绝（exit `3`）以及 `nebis-admission-provenance/v1` 决策链证明；它只是离线演示，不替代真实团队试点，也不宣称运行时权限符合性。CI 接入见 [5 分钟 CI 控制平面快速上手](./ci-control-plane-quickstart.zh-CN.md)。
 
 ---
 

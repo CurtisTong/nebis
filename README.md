@@ -40,9 +40,12 @@ npx @nebis/nebis demo --mode team --locale en
 
 # Entry B — Local learning loop (record → recall → reflect → 0/3 → 3/3 replay → pending proposal)
 npx @nebis/nebis demo --locale en
+
+# Entry C — 30s control-plane demo (strict preset, policy compile, runtime violation quarantine exit 3, provenance)
+npx @nebis/nebis demo --mode control-plane --locale en
 ```
 
-Both demos run completely offline and clean up temporary files automatically.
+All demos run completely offline and clean up temporary files automatically.
 
 **Use nebis in 5 steps:**
 

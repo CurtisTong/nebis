@@ -1,0 +1,46 @@
+# GitLab CI offline control-plane gate for a Nebis team knowledge repository.
+#
+# Copy this job into your repository's .gitlab-ci.yml (or include it as a
+# template) and keep admission-provenance.json as a job artifact.
+# The three Nebis gates are offline (no network, no model calls); only the
+# ordinary package install step resolves the CLI from your registry.
+
+stages:
+  - verify
+
+nebis-control-plane-gate:
+  stage: verify
+  image: node:20
+  variables:
+    NEBIS_TEAM_DIR: "$CI_PROJECT_DIR"
+  script:
+    - npm install --global @nebis/nebis
+    - nebis init --scope project --json > /dev/null
+    - |
+      set +e
+      nebis remote team validate --dir . --explain --json > nebis-validate.json
+      validate_status=$?
+      nebis doctor --skills --strict --json > nebis-doctor.json
+      doctor_status=$?
+      nebis report --skill-admissions --provenance --json > admission-provenance.json
+      report_status=$?
+      set -e
+
+      printf 'validate_exit=%s doctor_exit=%s report_exit=%s\n' \
+        "$validate_status" "$doctor_status" "$report_status"
+
+      first_failure=0
+      for status in "$validate_status" "$doctor_status" "$report_status"; do
+        if [ "$status" -ne 0 ]; then
+          first_failure=$status
+          break
+        fi
+      done
+      exit "$first_failure"
+  artifacts:
+    when: always
+    expire_in: 30 days
+    paths:
+      - admission-provenance.json
+      - nebis-validate.json
+      - nebis-doctor.json

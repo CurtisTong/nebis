@@ -63,7 +63,7 @@ hook --tool <id>        translate a native tool hook payload and queue it
 record                  read a normalized record on stdin, queue, decide trigger
 setup [--tool <id>]      preview host wiring and local versions, add --write to apply
 setup --uninstall [--tool <id>] [--write]  preview or remove managed hooks
-demo [--mode loop|team]  try the learning loop or signed team supply-chain gate in a temporary store
+demo [--mode loop|team|control-plane]  try the learning loop, signed team supply-chain gate or 30s control-plane demo in a temporary store
 today                     show pending proposals, repeated corrections and knowledge review actions
 knowledge [--days <n>]    review guidance versions, recurring issues, retire suggestions and skill changes
 stale [--file baseline.json] [--days 30]  flag guidance for review

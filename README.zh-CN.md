@@ -40,9 +40,12 @@ npx @nebis/nebis demo --mode team --locale zh
 
 # 入口 B — 本地学习与回放闭环（采集 → 召回 → 复盘 → 0/3 → 3/3 回放 → 待审提案）
 npx @nebis/nebis demo --locale zh
+
+# 入口 C — 30 秒控制平面演示（strict 预设、策略编译、运行越界隔离退出码 3、离线 provenance）
+npx @nebis/nebis demo --mode control-plane --locale zh
 ```
 
-两个演示均完全离线运行，结束后自动清理临时目录。
+三个演示均完全离线运行，结束后自动清理临时目录。
 
 **5 步接入项目：**
 

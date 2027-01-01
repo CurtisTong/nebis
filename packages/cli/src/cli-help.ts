@@ -20,7 +20,7 @@ Core commands:
   export [--write]        export active rules and skills into host directories
   setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
   mcp [--scope|--host|--list|--examples] run the stdio MCP server (recall, capture, list_assets)
-  demo [--mode loop|team] try the learning loop or signed team supply-chain gate in a temp dir
+  demo [--mode loop|team|control-plane] try the learning loop, signed team gate or 30s control-plane demo in a temp dir
 
 Command groups:
   asset <cmd>             skills, knowledge, proposal, replay, versions, gaps, health
@@ -142,7 +142,7 @@ Options:
   --command <cmd>         override the hook command (default: nebis hook --tool ...);
                           taken verbatim, so a path with spaces must be quoted
   --tool <id>             adapter id (claude-code, codex, cursor, zcode, opencode, deepseek-harness, workbuddy)
-  --mode <loop|team>      with demo: run the learning loop (default) or signed team supply-chain gate demo
+  --mode <loop|team|control-plane>  with demo: run the learning loop (default), signed team supply-chain gate or 30s control-plane demo
   --host <id>             with mcp: default source host for capture (default mcp; workbuddy recommended for WorkBuddy)
   --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
   --policy-target <t>     with export: compile policies for claude-code, codex, openshell,

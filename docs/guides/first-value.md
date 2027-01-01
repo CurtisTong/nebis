@@ -6,9 +6,9 @@ This guide takes you from zero to a verified offline store, reviewed rule, host 
 
 ---
 
-## 0. Try Both Workflows in 30 Seconds (Zero Side Effects)
+## 0. Try the Workflows in 30 Seconds (Zero Side Effects)
 
-Run either demo in an isolated temporary directory (automatically cleaned up):
+Run any demo in an isolated temporary directory (automatically cleaned up):
 
 ```bash
 # Entry A — Signed team skill supply-chain gate (Ed25519 + packageDigest + tamper refusal exit 3)
@@ -16,7 +16,12 @@ npx @nebis/nebis demo --mode team --locale en
 
 # Entry B — Local learning loop (record → recall → reflect → replay 0/3 → 3/3 → proposal)
 npx @nebis/nebis demo --locale en
+
+# Entry C — 30s control-plane demo (strict preset, policy compile, runtime quarantine, offline provenance)
+npx @nebis/nebis demo --mode control-plane --locale en
 ```
+
+The control-plane demo complements the [5-minute CI control-plane quickstart](./ci-control-plane-quickstart.zh-CN.md); it is an isolated demonstration, not a real team adoption record.
 
 ---
 

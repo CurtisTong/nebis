@@ -1,0 +1,131 @@
+# GitHub Actions offline control-plane gate for a Nebis team knowledge repository.
+#
+# Copy this file into your repository as:
+#   .github/workflows/nebis-gate.yml
+#
+# All external actions are pinned to full 40-character commit SHAs.
+# The three Nebis gates are offline (no network, no model calls); only the
+# ordinary package install step resolves the CLI from your registry.
+
+name: Nebis Control-Plane Gate
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  nebis-control-plane-gate:
+    runs-on: ubuntu-latest
+    env:
+      NEBIS_TEAM_DIR: .
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '20'
+
+      - name: Install nebis CLI
+        run: npm install --global @nebis/nebis
+
+      - name: Prepare local project store
+        run: nebis init --scope project --json > /dev/null
+
+      - name: Run offline control-plane gates
+        run: |
+          set +e
+          nebis remote team validate --dir . --explain --json > nebis-validate.json
+          validate_status=$?
+          nebis doctor --skills --strict --json > nebis-doctor.json
+          doctor_status=$?
+          nebis report --skill-admissions --provenance --json > admission-provenance.json
+          report_status=$?
+          set -e
+
+          printf 'validate_exit=%s doctor_exit=%s report_exit=%s\n' \
+            "$validate_status" "$doctor_status" "$report_status"
+
+          VALIDATE_STATUS="$validate_status" \
+          DOCTOR_STATUS="$doctor_status" \
+          REPORT_STATUS="$report_status" \
+          node <<'NODE'
+          const fs = require('node:fs')
+
+          const readJson = (file) => {
+            try {
+              return JSON.parse(fs.readFileSync(file, 'utf8'))
+            } catch {
+              return null
+            }
+          }
+          const status = (name) => Number(process.env[name] ?? '-1')
+          const validate = readJson('nebis-validate.json')
+          const doctor = readJson('nebis-doctor.json')
+          const report = readJson('admission-provenance.json')
+          const provenance = report?.provenance ?? null
+
+          const vStatus = status('VALIDATE_STATUS')
+          const dStatus = status('DOCTOR_STATUS')
+          const rStatus = status('REPORT_STATUS')
+
+          const lines = []
+          lines.push('## Nebis control-plane gate')
+          lines.push('')
+          lines.push('| Gate | Exit code | Result | Evidence |')
+          lines.push('| --- | --- | --- | --- |')
+
+          const validateCodes = Array.isArray(validate?.errors)
+            ? validate.errors.map((item) => String(item?.code ?? 'unknown'))
+            : []
+          const validateEvidence = validate
+            ? `ok=${validate.ok === true}; preset=${validate.policyExplanation?.preset ?? 'unknown'}; policyHash=${validate.policyHash ?? 'unknown'}; errors=${validateCodes.length}${validateCodes.length > 0 ? ` (${validateCodes.join(', ')})` : ''}; warnings=${(validate.warnings ?? []).length}`
+            : 'no JSON report'
+          lines.push(
+            `| remote team validate --explain | ${vStatus} | ${vStatus === 0 && validate?.ok === true ? 'pass' : 'fail'} | ${validateEvidence} |`,
+          )
+
+          const teamTrust = doctor?.skillTrust?.team
+          const summary = teamTrust?.summary ?? {}
+          const doctorEvidence = doctor
+            ? `skillTrust.ok=${doctor.skillTrust?.ok === true}; enforcementTier=${doctor.skillTrust?.enforcementTier ?? 'unknown'}; team admitted=${summary.admitted ?? 0} denied=${summary.denied ?? 0} excluded=${summary.excluded ?? 0} unknown=${summary.unknown ?? 0}`
+            : 'no JSON report'
+          lines.push(
+            `| doctor --skills --strict | ${dStatus} | ${dStatus === 0 && doctor?.skillTrust?.ok === true ? 'pass' : 'fail'} | ${doctorEvidence} |`,
+          )
+
+          const provenanceEvidence = provenance
+            ? `format=${provenance.format ?? 'unknown'}; subjects=${(provenance.subject ?? []).length}; decisions=${(provenance.predicate?.decisions ?? []).length}`
+            : report
+              ? 'report JSON has no provenance block'
+              : 'no JSON report'
+          lines.push(
+            `| report --skill-admissions --provenance | ${rStatus} | ${rStatus === 0 && provenance?.format === 'nebis-admission-provenance/v1' ? 'pass' : 'fail'} | ${provenanceEvidence} |`,
+          )
+
+          lines.push('')
+          lines.push('Evidence boundary: these are offline file-based checks. They do not prove runtime permission conformance or skill safety, and a passing fixture/demo is not a real team adoption record.')
+          lines.push('')
+
+          const text = lines.join('\n') + '\n'
+          process.stdout.write(text)
+          try {
+            fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY || '/dev/null', text)
+          } catch {
+            /* summary is best effort; the gate exit code below remains authoritative */
+          }
+          NODE
+
+          first_failure=0
+          for status in "$validate_status" "$doctor_status" "$report_status"; do
+            if [ "$status" -ne 0 ]; then
+              first_failure=$status
+              break
+            fi
+          done
+          exit "$first_failure"

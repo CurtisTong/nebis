@@ -16,7 +16,8 @@
   - [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓目录结构、策略覆盖、发布/回读与 CI 门禁模板（[PR 门禁模板](./templates/team-repo-pr-gate.yml)）。
   - [多团队协作与治理规范](./team-multi-team-governance.zh-CN.md)：组织基线 + 多团队继承、变更/豁免/撤销流程与 27 步演练（明确无内置 RBAC、`approvedBy` 仅作声明）。
   - [AI Coding Platform 集成契约（v1）](./platform-integration.zh-CN.md)：Git+CI 门禁、MCP/宿主分发与数据消费三大集成面契约。
-  - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式团队试点反馈与阶段验收门槛。
+  - [5 分钟 CI 控制平面快速上手](./guides/ci-control-plane-quickstart.zh-CN.md)：选择 `strict`/`balanced`/`permissive` 预设、复制 [GitHub Actions 模板](./templates/github-actions-nebis-gate.yml) 或 [GitLab CI 模板](./templates/gitlab-ci-nebis-gate.yml)、本地验证 `skills pin` / `export --policy-target all`、检查 `admission-provenance.json` 与退出码边界。
+  - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式团队试点反馈、阶段验收门槛与只读脱敏证据采集脚本使用说明。
 - **日常运维与验证**
   - [错误恢复矩阵与运营手册](./guides/recovery.zh-CN.md)：安装/PATH、Hook 未触发、MCP 无效、导出退出码 `3`、事务/账本/记忆损坏、锁超时等症状与恢复命令（对应 `doctor` 的 `guide` 字段）。
   - [存储备份、恢复与误操作保护规程](./guides/backup-restore.zh-CN.md)：`nebis ops backup` / `ops restore` 的预览、校验、Safe/Exact 模式与隔离演练。
