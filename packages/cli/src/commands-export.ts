@@ -20,6 +20,7 @@ import { preflightLocalSkillClosure, preflightLocalSkillLock, preflightLocalSkil
 import { diagnoseLocalSkills } from './skill-trust.js'
 import { explainEffectivePolicy } from './policy-presets.js'
 import { POLICY_TARGETS, compilePolicies, parsePolicyTargets, writeCompiledPolicies } from './policy-compiler.js'
+import { applyHostPolicyUnwiring, applyHostPolicyWiring } from './host-policy-wire.js'
 import { computeSkillPackage } from './skill-package.js'
 import { canonicalJson } from './skill-deps.js'
 import { SKILL_NAME, ValidationError } from './validate.js'
@@ -28,7 +29,8 @@ import { exists, sha256 } from './util.js'
 import { createZip } from './zip.js'
 import { EXIT_CODES, KERNEL_ROOT, VERSION, die, finish, loadConfig, out, resolvedScope } from './cli-core.js'
 import { cmdExportPack } from './export-pack.js'
-import type { CompilePolicySkillEntry } from './policy-compiler.js'
+import type { CompilePolicySkillEntry, PolicyTarget } from './policy-compiler.js'
+import type { HostPolicyWiringResult } from './host-policy-wire.js'
 import type { AppliedExportPlan } from './export.js'
 import type { ExportTarget } from './export-links.js'
 import type { LoadedTeam } from './team.js'
@@ -92,13 +94,173 @@ function memoryNoteSuffix(memory: MemoryNoteMemory) {
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
 
-function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: string; cwd: string; home: string }) {
-  const requested = parsePolicyTargets(String(flags['policy-target'] ?? ''))
-  if (!requested) {
+const TIER1_TARGET_IDS = ['claude-code', 'codex'] as const
+type Tier1Target = (typeof TIER1_TARGET_IDS)[number]
+
+function isTier1Target(value: string): value is Tier1Target {
+  return (TIER1_TARGET_IDS as readonly string[]).includes(value)
+}
+
+function tier1TargetsFromPolicyTarget(raw: unknown): Tier1Target[] {
+  const parsed = parsePolicyTargets(String(raw ?? ''))
+  if (!parsed) {
     die(
-      `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+      `invalid --policy-target: ${String(raw ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
       2,
     )
+  }
+  return parsed.filter(isTier1Target)
+}
+
+function deriveHostTargets(
+  flags: CliFlags,
+  { cwd, home, forUninstall }: { cwd: string; home: string; forUninstall: boolean },
+): Tier1Target[] {
+  if (flags.tool !== undefined) {
+    let targets: ReturnType<typeof selectTargets>
+    try {
+      targets = selectTargets({ tool: flags.tool, all: Boolean(flags.all) }, { cwd, home })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (!targets) die(`unknown --tool: ${flags.tool}`, 2)
+    return [...new Set(targets.map((target) => target.id).filter(isTier1Target))]
+  }
+  if (flags.all) return [...TIER1_TARGET_IDS]
+  if (forUninstall) return [...TIER1_TARGET_IDS]
+  let detected: ReturnType<typeof selectTargets>
+  try {
+    detected = selectTargets({}, { cwd, home })
+  } catch (err) {
+    if (err instanceof ValidationError) die(err.message, 2)
+    throw err
+  }
+  return [...new Set((detected ?? []).map((target) => target.id).filter(isTier1Target))]
+}
+
+function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: string; cwd: string; home: string }) {
+  const applyHostPolicy = Boolean(flags['apply-host-policy'])
+  if (applyHostPolicy && flags.uninstall) {
+    const hostTargets =
+      flags['policy-target'] !== undefined
+        ? tier1TargetsFromPolicyTarget(flags['policy-target'])
+        : deriveHostTargets(flags, { cwd, home, forUninstall: true })
+    if (hostTargets.length === 0) {
+      die(`no Tier 1 host target selected: --apply-host-policy supports ${TIER1_TARGET_IDS.join(', ')}`, 2)
+    }
+    let result = applyHostPolicyUnwiring({ scope, cwd, home, targets: hostTargets, write: false })
+    if (!result.ok) {
+      const message = result.error ?? result.errors[0] ?? 'host policy unwiring refused'
+      const payload = {
+        scope,
+        dryRun: !flags.write,
+        uninstall: true,
+        compiledPolicies: null,
+        hostPolicyWiring: result,
+      }
+      const lines = [
+        'export policies unwire refused — host policy',
+        `scope: ${scope}`,
+        `refused: ${message}`,
+      ]
+      return finish(payload, flags.json, lines.join('\n'), { code: EXIT_CODES.REFUSED, error: message })
+    }
+    if (flags.write) {
+      try {
+        withStoreLock(
+          scope,
+          () => {
+            assertNoPendingStoreTx(scope, { cwd, home })
+            result = applyHostPolicyUnwiring({ scope, cwd, home, targets: hostTargets, write: true })
+            if (!result.ok) {
+              throw new ValidationError(result.error ?? result.errors[0] ?? 'host policy unwiring refused')
+            }
+            appendLedger(
+              scope,
+              {
+                ts: new Date().toISOString(),
+                scope,
+                event: 'policy:host-unwired',
+                targets: result.targets.map((target) => target.target),
+                files: result.targets.map((target) => ({
+                  target: target.target,
+                  path: target.targetFile,
+                  targetFile: target.targetFile,
+                  action: target.action,
+                  removed: target.removed,
+                  backupFile: target.backupFile,
+                  written: target.written,
+                })),
+              },
+              { cwd, home },
+            )
+          },
+          { cwd, home },
+        )
+      } catch (err) {
+        if (err instanceof StoreRecoveryError || err instanceof ValidationError) die(err.message, 3)
+        throw err
+      }
+    }
+    const payload = {
+      scope,
+      dryRun: !flags.write,
+      uninstall: true,
+      compiledPolicies: null,
+      hostPolicyWiring: result,
+    }
+    const lines = [
+      flags.write
+        ? 'export policies host unwiring (files updated)'
+        : 'export policies host unwiring plan (dry run — add --write to apply)',
+      `scope: ${scope}`,
+      ...result.targets.map(
+        (target) =>
+          `  ${target.target}  ${target.action}  ${target.targetFile}` +
+          `${target.backupFile ? `  backup=${target.backupFile}` : ''}` +
+          `${target.removed.length > 0 ? `  removed=${target.removed.length}` : ''}`,
+      ),
+    ]
+    return finish(payload, flags.json, lines.join('\n'))
+  }
+
+  let requested: PolicyTarget[]
+  let hostTargets: Tier1Target[] = []
+  if (flags['policy-target'] !== undefined) {
+    const parsed = parsePolicyTargets(String(flags['policy-target'] ?? ''))
+    if (!parsed) {
+      die(
+        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+        2,
+      )
+    }
+    requested = parsed
+    if (applyHostPolicy) {
+      hostTargets = requested.filter(isTier1Target)
+      if (hostTargets.length === 0) {
+        die(`no Tier 1 host target selected: --apply-host-policy supports ${TIER1_TARGET_IDS.join(', ')}`, 2)
+      }
+    }
+  } else if (applyHostPolicy) {
+    hostTargets = deriveHostTargets(flags, { cwd, home, forUninstall: false })
+    if (hostTargets.length === 0) {
+      die(
+        `no Tier 1 host target selected: --apply-host-policy supports ${TIER1_TARGET_IDS.join(', ')} ` +
+          '(pass --tool, --policy-target or --all)',
+        2,
+      )
+    }
+    requested = hostTargets
+  } else {
+    const parsed = parsePolicyTargets(String(flags['policy-target'] ?? ''))
+    if (!parsed) {
+      die(
+        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+        2,
+      )
+    }
+    requested = parsed
   }
   const config = loadConfig(cwd, home)
   const resolvedTeam = teamForConfig(config, { cwd, home })
@@ -203,6 +365,7 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
       compiledPolicies: null,
       skillTrust: teamTrust,
       admissionResult: teamTrust?.admissionResult ?? null,
+      ...(applyHostPolicy ? { hostPolicyWiring: null } : {}),
       ...(localLockPreflight.applicable || !localLockPreflight.ok
         ? { localSkillLock: localLockPreflight }
         : {}),
@@ -305,6 +468,27 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
     },
     requested,
   )
+  let hostPolicyWiring: HostPolicyWiringResult | null = null
+  if (applyHostPolicy) {
+    hostPolicyWiring = applyHostPolicyWiring({ scope, cwd, home, compiledArtifacts: artifacts, write: false })
+    if (!hostPolicyWiring.ok) {
+      const message = hostPolicyWiring.error ?? hostPolicyWiring.errors[0] ?? 'host policy wiring refused'
+      const payload = {
+        scope,
+        dryRun: !flags.write,
+        compiledPolicies: null,
+        skillTrust: teamTrust,
+        admissionResult: teamTrust?.admissionResult ?? null,
+        hostPolicyWiring,
+      }
+      const lines = [
+        'export policies refused — host policy wiring',
+        `scope: ${scope}`,
+        `refused: ${message}`,
+      ]
+      return finish(payload, flags.json, lines.join('\n'), { code: EXIT_CODES.REFUSED, error: message })
+    }
+  }
   const storeRoot = layout(scope, { cwd, home }).root
   let writeResult = writeCompiledPolicies(storeRoot, artifacts, { write: false })
   if (flags.write) {
@@ -336,6 +520,34 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
             },
             { cwd, home },
           )
+          if (applyHostPolicy) {
+            const applied = applyHostPolicyWiring({ scope, cwd, home, compiledArtifacts: artifacts, write: true })
+            hostPolicyWiring = applied
+            if (!applied.ok) {
+              throw new ValidationError(applied.error ?? applied.errors[0] ?? 'host policy wiring refused')
+            }
+            appendLedger(
+              scope,
+              {
+                ts: new Date().toISOString(),
+                scope,
+                event: 'policy:host-wired',
+                targets: applied.targets.map((target) => target.target),
+                policyHash,
+                files: applied.targets.map((target) => ({
+                  target: target.target,
+                  path: target.targetFile,
+                  targetFile: target.targetFile,
+                  action: target.action,
+                  added: target.added,
+                  removed: target.removed,
+                  backupFile: target.backupFile,
+                  written: target.written,
+                })),
+              },
+              { cwd, home },
+            )
+          }
         },
         { cwd, home },
       )
@@ -368,6 +580,7 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
     compiledPolicies,
     skillTrust: teamTrust,
     admissionResult: teamTrust?.admissionResult ?? null,
+    ...(applyHostPolicy ? { hostPolicyWiring } : {}),
   }
   const lines = [
     flags.write
@@ -380,6 +593,18 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
     ...writeResult.files.map(
       (file) => `  ${file.target}  ${file.enforcementTier}  ${file.path}  sha256=${file.sha256}`,
     ),
+    ...(applyHostPolicy && hostPolicyWiring
+      ? [
+          `hostPolicyWiring: ${flags.write ? 'written' : 'dry run'} (${hostPolicyWiring.targets.length} target(s))`,
+          ...hostPolicyWiring.targets.map(
+            (target) =>
+              `  host ${target.target}  ${target.action}  ${target.targetFile}` +
+              `${target.backupFile ? `  backup=${target.backupFile}` : ''}` +
+              `${target.added.length > 0 ? `  added=${target.added.length}` : ''}` +
+              `${target.removed.length > 0 ? `  removed=${target.removed.length}` : ''}`,
+          ),
+        ]
+      : []),
   ]
   return finish(payload, flags.json, lines.join('\n'))
 }
@@ -395,7 +620,7 @@ export function cmdExport(flags: CliFlags, cwd: string) {
   if (!exists(layout(scope, { cwd: base, home }).root)) {
     die(`no ${scope} store at ${layout(scope, { cwd: base, home }).root} — run nebis init --scope ${scope} first`, 2)
   }
-  if (flags['policy-target'] !== undefined) {
+  if (flags['policy-target'] !== undefined || flags['apply-host-policy']) {
     return cmdExportPolicyTargets(flags, { scope, cwd: base, home })
   }
   let targets: ExportTarget[] | null

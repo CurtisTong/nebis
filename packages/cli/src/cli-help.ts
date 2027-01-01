@@ -75,6 +75,9 @@ Usage: nebis <command> [options]
   export --pack <host>    package uploadable skills (currently workbuddy; --skill, --out, --write)
   export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|all>
                           preview or compile host/sandbox policy files (--write to apply)
+  export --apply-host-policy
+                          wire Tier 1 compiled policy into claude-code/codex host config
+                          (--write applies with .bak backup; --uninstall removes nebis entries)
   ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
   import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
   mcp [--scope project|user] [--host <id>] run the stdio MCP server (recall, capture, list_assets; --examples for WorkBuddy setup)
@@ -147,6 +150,8 @@ Options:
   --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
   --policy-target <t>     with export: compile policies for claude-code, codex, openshell,
                           mcp-gateway, ahp (comma-separated) or all; --write applies
+  --apply-host-policy    with export: wire Tier 1 compiled policy into host-native
+                          claude-code/codex config (--write applies; --uninstall removes)
   --out <dir>             with export --pack: output directory (default <store>/exports/<host>);
                           with ops ledger checkpoint create|sign: output file outside the store
   --source <id>           with record: native-hook, plugin or agent (default: agent);

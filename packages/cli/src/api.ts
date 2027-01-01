@@ -25,6 +25,12 @@ export { analyzeSkillDependencies } from './skill-deps.js'
 export { parseSkillCapabilities, evaluateSkillCapabilities } from './skill-capabilities.js'
 export { pinSkills, unpinSkill, verifySkillLock } from './skill-lock.js'
 export { POLICY_TARGETS, compilePolicies, detectEnforcementTier } from './policy-compiler.js'
+export {
+  planHostPolicyWiring,
+  applyHostPolicyWiring,
+  planHostPolicyUnwiring,
+  applyHostPolicyUnwiring,
+} from './host-policy-wire.js'
 export { parseEvidenceInput, evaluateRuntimeEvidence } from './runtime-evidence.js'
 export { quarantineSkill, unquarantineSkill, readQuarantinedSkills } from './skill-quarantine.js'
 export {

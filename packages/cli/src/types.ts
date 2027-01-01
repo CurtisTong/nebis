@@ -94,6 +94,7 @@ export interface CliFlags {
   'skill-admissions'?: boolean
   preset?: string
   'policy-target'?: string
+  'apply-host-policy'?: boolean
   explain?: boolean
   provenance?: boolean
   help?: boolean

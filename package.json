@@ -27,6 +27,7 @@
     "client:check": "node packages/dsh/tools/build-client.mjs --check",
     "verify:install": "node scripts/verify-install.mjs",
     "verify:host-e2e": "node scripts/verify-host-e2e.mjs",
+    "verify:runtime-backends": "node scripts/verify-runtime-backends.mjs --backend all --json",
     "verify:cross-agent-reuse": "node scripts/verify-cross-agent-reuse.mjs",
     "verify:team-governance": "node scripts/verify-team-governance.mjs --json",
     "smoke": "node packages/cli/test/smoke.mjs",

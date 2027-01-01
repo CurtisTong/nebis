@@ -25,6 +25,7 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     'skill-admissions': 'report',
     preset: 'init',
     'policy-target': 'export',
+    'apply-host-policy': 'export',
     explain: 'team',
     provenance: 'report',
   }

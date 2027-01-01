@@ -595,7 +595,7 @@ export const JSON_CONTRACT = {
   'schedule --emit': { required: ['emit', 'job', 'unit', 'note'], allowed: ['emit', 'job', 'unit', 'note'] },
   export: {
     required: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index'],
-    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust', 'admissionResult', 'revocation', 'revocationUpdatedAt', 'localSkillLock', 'localSkillQuarantine', 'localSkillClosure', 'compiledPolicies'],
+    allowed: ['dryRun', 'scope', 'targets', 'plans', 'memory', 'uninstall', 'index', 'skillTrust', 'admissionResult', 'revocation', 'revocationUpdatedAt', 'localSkillLock', 'localSkillQuarantine', 'localSkillClosure', 'compiledPolicies', 'hostPolicyWiring'],
     probes: [
       ['skillTrust', 'object|null'],
       ...trustReportProbes('skillTrust'),
