@@ -428,6 +428,7 @@ nebis remote provider doctor
 - `nebis init --preset <strict|balanced|permissive>` 写入 `SECURITY_PRESET`；`nebis remote team validate --explain` 输出单调继承的预设基线、显式覆盖与生效策略。
 - `nebis skills pin|unpin|verify|quarantine|unquarantine|ingest` 管理本地 lockfile、依赖图、能力清单、运行证据导入与原子隔离/撤销文件。
 - `nebis export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|all>` 离线编译宿主/沙箱策略文件（默认预览，`--write` 写入），`nebis report --skill-admissions --provenance` 生成离线准入 provenance。
+- `nebis export --apply-host-policy` 预览或写入 Tier 1 宿主原生策略条目（既有文件备份为 `.bak`，保留未托管条目，`--uninstall` 仅移除 nebis 托管项）；`nebis ui` / `nebis-ui` 提供「安全控制面 / Control Plane」视图与两步确认的隔离/解除隔离桥接；`npm run verify:runtime-backends` 运行离线 OpenShell/Conduit 回环校验（外部二进制探测模式缺失时如实标记 `skipped`）；详见[5 分钟 CI 控制平面快速上手](docs/guides/ci-control-plane-quickstart.zh-CN.md)。
 - 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
@@ -532,7 +533,7 @@ nebis remote provider doctor
 
 ## 已知局限
 
-集中清单见 [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md)。关键边界：静态发现是启发式的（不是运行时权限符合性证明，也不是通用 prompt-injection 检测），Windows 分支仅在 macOS 下完成测试覆盖，容器回放与真实宿主检查存在下文所述限制，且用户反馈不会静默改变召回排序。
+集中清单见 [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md)。关键边界：静态发现是启发式的（不是运行时权限符合性证明，也不是通用 prompt-injection 检测），Windows 路径/联接行为由 GitHub Actions CI（`windows-latest`）中的 `windows-e2e` 任务覆盖 `SPEC-29`~`SPEC-37` 与 Windows 路径回环而非本地实体 Windows 机器，容器回放与真实宿主检查存在下文所述限制，且用户反馈不会静默改变召回排序。
 
 - **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。已记录指标见 [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md)。
 - **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。
@@ -549,7 +550,7 @@ nebis remote provider doctor
 - **Claude Code、Codex CLI、opencode**：运行 `node scripts/verify-host-e2e.mjs all --json`（或单个宿主 id）。脚本隔离 `HOME`/`USERPROFILE` 与宿主配置目录，让真实宿主调用本地回环模型桩（不调用真实模型、不使用凭据或外网），并要求“触发 → 采集 → 处理 → 返回结果”四段证据；宿主不在 `PATH` 时用 `NEBIS_CLAUDE_BIN`、`NEBIS_CODEX_BIN` 或 `NEBIS_OPENCODE_BIN` 指定可执行文件。当前版本/日期/命令证据见 [docs/testing/product-validation.zh-CN.md](docs/testing/product-validation.zh-CN.md)；夹具测试不是真实宿主证据。
 - **跨 Agent 知识复用（P1-04）**：运行 `node scripts/verify-cross-agent-reuse.mjs all --json`（或单个宿主 id），把同一本地 store 迁移/导出到三个真实宿主项目，校验同版本召回、过期诱饵排除与跨项目隔离。缺少宿主二进制时如实标记 `skipped`（绝不伪造通过）；离线夹具在 `npm test` 中运行。证据见 [docs/testing/cross-agent-reuse-validation.zh-CN.md](docs/testing/cross-agent-reuse-validation.zh-CN.md)；opencode 2.x 不支持自动召回注入，按手动 CLI 召回记录。
 - **Codex CLI**：`nebis adapters --apply --write --tool codex` 写入 `~/.codex/hooks.json`，需在交互界面运行 `/hooks` 手动信任（命令行无法代为授信）。
-- **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已在 macOS 下完成测试覆盖，尚未在 Windows 实机运行。
+- **Windows**：目录联接（`junction`）、Shell（`cmd.exe /d /s /c`）、命令引号（`CommandLineToArgvW`）与重定向检测（`isLink`）分支已实现，并由 GitHub Actions CI（`windows-latest`）中的 `windows-e2e` 任务覆盖 `SPEC-29`~`SPEC-37` 控制面套件与 Windows 路径/联接回环；尚未在本地实体 Windows 机器上运行验证。
 - **DeepSeek Harness**：已在隔离的 DSH 0.4.0-rc.1 桌面端 profile（`@nebis/dsh@0.6.6`、`@nebis/cli@0.6.9`、启用 `autoRecall: true`、本地回环模型桩）完成实测（`2026-12-29`）：`agent/pre-step` 命中并注入 3 条活跃用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`nebis doctor --json` 返回 `verdict=live` 且 `ledgerReconciliation` 通过（已验证辅助）。
 - **ZCode**：可选的桌面真机测试（不计入 `npm test`；`node packages/cli/test/zcode-desktop.mjs /Applications/ZCode.app/Contents/Resources`）使用回环模型桩验证钩子、召回、S1/S2、复发证据、健康度与卸载流程；已验证辅助（历史证据，P0-06 未复跑）。
 - **WorkBuddy 桌面端**：已在 WorkBuddy 5.13.2（macOS）实机验证：`~/.workbuddy/mcp.json` 被识别，在 MCP 服务管理首次点击「信任」后 3/3 工具启用（`recall`、`capture`、`list_assets`），真实模型 `capture(write: true)` 写入 `tool=workbuddy, source=agent` 记录；`proposal accept` 后 `export --pack workbuddy --write` 生成的两个 zip 通过「上传技能」安装（安全扫描未检出风险），下一任务成功加载 `nebis-memory` 且 `recall` 命中新记忆。已验证辅助（历史证据，P0-06 未复跑）。详见 [快速开始](docs/workbuddy-quickstart.zh-CN.md)。

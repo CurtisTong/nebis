@@ -142,6 +142,12 @@ function stateFileFor(scope: string, cwd: string, home: string): string {
   return path.join(layout(scope, { cwd, home }).root, 'policies', 'host-policy-state.json')
 }
 
+/** Persist one canonical target path spelling (spaces preserved, separators normalized). */
+function normalizeStatePath(value: string): string {
+  if (typeof value !== 'string' || value.trim() === '') return ''
+  return path.resolve(value)
+}
+
 function readHostPolicyState(file: string): HostPolicyState {
   const empty: HostPolicyState = {
     format: HOST_POLICY_STATE_FORMAT,
@@ -170,7 +176,7 @@ function readHostPolicyState(file: string): HostPolicyState {
     hosts[target] = {
       ...raw,
       target: (typeof raw.target === 'string' ? raw.target : target) as Tier1HostTarget,
-      targetFile: typeof raw.targetFile === 'string' ? raw.targetFile : '',
+      targetFile: normalizeStatePath(typeof raw.targetFile === 'string' ? raw.targetFile : ''),
       policyHash: typeof raw.policyHash === 'string' ? raw.policyHash : null,
       managedAllow: stringArray(raw.managedAllow) ?? [],
       managedDeny: stringArray(raw.managedDeny) ?? [],
@@ -408,9 +414,10 @@ function planClaudeCodeWiring(
   ])
 
   const targetChange = !isDeepStrictEqual(existing, merged)
+  const stateTargetFile = normalizeStatePath(targetFile)
   const nextState: ManagedHostPolicyState = {
     target: 'claude-code',
-    targetFile,
+    targetFile: stateTargetFile,
     policyHash,
     managedAllow: nextManagedAllow,
     managedDeny: nextManagedDeny,
@@ -421,7 +428,7 @@ function planClaudeCodeWiring(
     !isDeepStrictEqual(previous.managedAllow ?? [], nextManagedAllow) ||
     !isDeepStrictEqual(previous.managedDeny ?? [], nextManagedDeny) ||
     (previous.policyHash ?? null) !== policyHash ||
-    previous.targetFile !== targetFile
+    previous.targetFile !== stateTargetFile
   const wouldWrite = targetChange || stateChange
   const backupFile = exists && targetChange ? `${targetFile}.bak` : null
   const action: HostPolicyTargetResult['action'] = targetChange ? (exists ? 'update' : 'create') : 'unchanged'
@@ -508,9 +515,10 @@ function planCodexWiring(
     }
   }
   const targetChange = !exists || existingText !== artifact.content
+  const stateTargetFile = normalizeStatePath(targetFile)
   const nextState: ManagedHostPolicyState = {
     target: 'codex',
-    targetFile,
+    targetFile: stateTargetFile,
     policyHash,
     managedAllow: [],
     managedDeny: [],
@@ -521,7 +529,7 @@ function planCodexWiring(
     !previous ||
     (previous.policyHash ?? null) !== policyHash ||
     (previous.appliedSha256 ?? null) !== artifact.sha256 ||
-    previous.targetFile !== targetFile
+    previous.targetFile !== stateTargetFile
   const wouldWrite = targetChange || stateChange
   const backupFile = exists && targetChange ? `${targetFile}.bak` : null
   const action: HostPolicyTargetResult['action'] = targetChange ? (exists ? 'update' : 'create') : 'unchanged'

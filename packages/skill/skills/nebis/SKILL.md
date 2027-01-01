@@ -15,7 +15,7 @@ license: MIT
 | 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
 | 查看今日待办 / 审阅 | `nebis today`（汇总待审提案、重复纠正与知识复核优先动作）。 |
 | 任务开始前查经验 | `nebis recall --json -- "任务关键词"`（默认 3 条）。不触发复盘批次；无命中直接继续任务。 |
-| 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」、版本 Diff 与「审计与退场」只读视图）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，支持两步确认的导出、知识治理与审计回滚，永不 `--force`）。 |
+| 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」、版本 Diff、「安全控制面 / Control Plane」与「审计与退场」只读视图）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，支持两步确认的导出、知识治理、审计回滚与隔离/解除隔离桥接，永不 `--force`）。 |
 | 从任意宿主导入/手动记录 | `nebis import [--file <path>] [--tool <id>] --draft` 预览；用户确认后加 `--write` 写入待审提案（CLI/UI 默认 `source: "human"`，MCP 默认 `source: "agent"`；绝不自动合入）。 |
 | 查看状态或是否需复盘 | `nebis status --json`（只读）。`reflectionDue` 表示已有待处理批次，`reflectWouldOpen` 表示此时复盘会新建批次；`lifecycle.stages` 按 Capture→Reflect→Propose→Verify→Review→Recall 给出阶段计数/状态，`nextActions` 给出下一步命令。 |
 | 复盘失败与纠正 | 在**未参与原任务的新会话**中执行 `nebis reflect --compact --json`（返回 `nextCommand`），提炼后 `nebis propose --file <path>`，最后 `nebis reflect --done`（可零提案关闭；`AUTO_MERGE_MEMORY_ADD` 默认关闭，提案保留在待审队列；显式设为 `true` 时，符合条件的低风险新增记忆会自动合入并在无冲突时自动导出 `nebis-memory`）。队列记录带 `id`（`obs-YYYYMMDD-<12hex>`）；证据条目优先填写对应的 `observationId`，让门禁精确核验单条观测，旧提案可不填。 |
@@ -27,7 +27,7 @@ license: MIT
 | 诊断钩子与接入 | `nebis doctor`（或 `nebis ops doctor`）；`configured-never-triggered` 视为缺陷。账本外部 Ed25519 锚点用 `nebis ops ledger checkpoint create\|sign\|verify`（`--out` 须在所有 store 之外）。 |
 | 接入通用 MCP 宿主 | `nebis mcp --examples` 查看配置（提供 `recall`、`capture`、`list_assets` 三个工具，其中 `capture` 对记忆规则支持可选 `when` / `notWhen` / `tags` / `aliases` / `validUntil`）；WorkBuddy 用 `nebis mcp --examples --host workbuddy`（默认 `--scope user`、绝对 Node/CLI 路径），用 `nebis adapters --apply --tool workbuddy [--write]` 只合并 `mcpServers.nebis`，并用 `nebis export --pack workbuddy [--write]` 生成技能上传 zip。WorkBuddy 是 MCP-only（T1）：`capture` 由模型主动调用、记为 `tool: "workbuddy"` / `source: "agent"`，不会自动合入；`doctor` 的 `configured-mcp-awaiting-use` 不是缺陷。 |
 | 知识治理 / 团队发布 / 回放细则 | **按需阅读** `references/eval-and-governance.md`（对应命令归入 `nebis asset`、`nebis remote` 与 `nebis ops` 分组）。 |
-| 全生命周期安全控制平面（RFC-0005） | `nebis init --preset <strict\|balanced\|permissive>` 写入安全预设；`nebis remote team validate --explain` 解释有效策略；`nebis skills pin\|verify\|quarantine\|unquarantine\|ingest` 管理本地锁定、隔离与运行证据回流；`nebis export --policy-target <target>` 编译宿主与网关策略；`nebis report --skill-admissions --provenance` 输出离线准入声明。本地隔离或锁定失效时 `export` 写入以退出码 `3` 拒绝且无 `--force` 绕过；缺失遥测仍标 `runtimeConformance=unobserved`，不宣称技能安全。 |
+| 全生命周期安全控制平面（RFC-0005） | `nebis init --preset <strict\|balanced\|permissive>` 写入安全预设；`nebis remote team validate --explain` 解释有效策略；`nebis skills pin\|verify\|quarantine\|unquarantine\|ingest` 管理本地锁定、隔离与运行证据回流；`nebis export --policy-target <target>` 编译宿主与网关策略，`nebis export --apply-host-policy` 预览或受控接线 Tier 1 宿主策略（写入前保留 `.bak`，`--uninstall` 仅移除 nebis 托管项）；`nebis report --skill-admissions --provenance` 输出离线准入声明；`npm run verify:runtime-backends` 运行离线 OpenShell/Conduit 回环校验（外部二进制探测模式缺失时标 `skipped`）。本地隔离或锁定失效时 `export` 写入以退出码 `3` 拒绝且无 `--force` 绕过；缺失遥测仍标 `runtimeConformance=unobserved`，不宣称技能安全；CI 接入见 [5 分钟 CI 控制平面快速上手](../../../../docs/guides/ci-control-plane-quickstart.zh-CN.md)。 |
 
 ## 不可信数据边界
 

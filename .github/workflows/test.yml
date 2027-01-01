@@ -453,3 +453,48 @@ jobs:
           } finally {
             Pop-Location
           }
+      - name: Windows RFC-0005 control-plane suites
+        run: |
+          node --test packages/cli/test/spec-29-policy-presets-and-decision-chain.mjs packages/cli/test/spec-30-deps-lock-capabilities.mjs packages/cli/test/spec-31-policy-compiler.mjs packages/cli/test/spec-32-runtime-evidence-and-quarantine.mjs packages/cli/test/spec-33-hardening-and-closure.mjs packages/cli/test/spec-34-host-policy-wiring.mjs packages/cli/test/spec-35-runtime-backend-roundtrip.mjs packages/cli/test/spec-36-ui-control-plane.mjs packages/cli/test/spec-37-windows-paths-and-ci.mjs
+          node scripts/verify-runtime-backends.mjs --json
+      - name: Windows control-plane round-trip (paths with spaces, pin, policy-wire, quarantine)
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path $env:RUNNER_TEMP 'nebis-win-control-plane'
+          $homeDir = Join-Path $root 'User Home'
+          $projDir = Join-Path $root 'My Project'
+          New-Item -ItemType Directory -Force -Path $homeDir, (Join-Path $projDir '.git') | Out-Null
+          $env:HOME = $homeDir
+          $env:USERPROFILE = $homeDir
+          $cli = Join-Path $env:GITHUB_WORKSPACE 'packages\cli\bin\nebis.mjs'
+          Push-Location $projDir
+          try {
+            node $cli init --preset strict --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "init --preset strict failed ($LASTEXITCODE)" }
+            $skillDir = Join-Path $projDir '.nebis\skills\win-skill'
+            New-Item -ItemType Directory -Force -Path $skillDir | Out-Null
+            Set-Content -Path (Join-Path $skillDir 'SKILL.md') -Value "---`nname: win-skill`ndescription: win ci workflow`n---`n`nFollow the documented workflow.`n" -Encoding Ascii
+            Set-Content -Path (Join-Path $skillDir 'skill-manifest.json') -Value '{"capabilities":{"fs":{"read":["README.md"],"write":["out"]},"net":{"egress":["api.github.com"]},"exec":{"mode":"workspace","commands":["npm test"]},"secrets":{"env":["GITHUB_TOKEN"]},"mcp":{"servers":["filesystem"],"tools":["read_file"]}}}' -Encoding Ascii
+            node $cli skills pin --write --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "skills pin --write failed ($LASTEXITCODE)" }
+            node $cli skills verify --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "skills verify failed ($LASTEXITCODE)" }
+            node $cli export --tool claude-code --policy-target all --apply-host-policy --write --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "export --apply-host-policy --write failed ($LASTEXITCODE)" }
+            if (-not (Test-Path '.nebis\policies\openshell.yaml')) { throw 'missing .nebis\policies\openshell.yaml on Windows' }
+            if (-not (Test-Path '.claude\settings.local.json')) { throw 'missing .claude\settings.local.json on Windows' }
+            if (-not (Test-Path '.claude\skills\win-skill')) { throw 'missing exported skill link on Windows' }
+            node $cli skills quarantine win-skill --reason 'win-ci' --write --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "skills quarantine --write failed ($LASTEXITCODE)" }
+            if (Test-Path '.claude\skills\win-skill') { throw 'quarantine did not remove the exported skill link on Windows' }
+            if (-not (Test-Path '.nebis\policies\revoked-tokens.json')) { throw 'missing .nebis\policies\revoked-tokens.json on Windows' }
+            node $cli export --tool claude-code --write --json | Out-Null
+            if ($LASTEXITCODE -ne 3) { throw "expected export after quarantine to exit 3, got $LASTEXITCODE" }
+            node $cli skills unquarantine win-skill --reason 'win-ci-done' --write --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "skills unquarantine --write failed ($LASTEXITCODE)" }
+            node $cli export --apply-host-policy --uninstall --write --json | Out-Null
+            if ($LASTEXITCODE -ne 0) { throw "export --apply-host-policy --uninstall --write failed ($LASTEXITCODE)" }
+          } finally {
+            Pop-Location
+          }

@@ -556,6 +556,51 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
       throw err
     }
   }
+  // `--tool`/`--all` also name host skill-export targets. Link the admitted
+  // skills for those targets after the policy artifacts and host wiring were
+  // written, so one invocation can wire both the policy and the exported skill.
+  if (!flags.uninstall && (flags.tool !== undefined || flags.all)) {
+    let exportTargets: ReturnType<typeof selectTargets>
+    try {
+      exportTargets = selectTargets({ tool: flags.tool, all: Boolean(flags.all) }, { cwd, home })
+    } catch (err) {
+      if (err instanceof ValidationError) die(err.message, 2)
+      throw err
+    }
+    if (exportTargets && exportTargets.length > 0) {
+      const storeRoot = layout(scope, { cwd, home }).root
+      const tiers: Record<string, string> = {}
+      for (const name of listSkills(scope, { cwd, home })) {
+        const skill = readSkill(scope, name, { cwd, home })
+        if (skill) tiers[name] = tierOf(skill.text)
+      }
+      const admittedNames = teamTrust
+        ? new Set(teamTrust.skills.filter((skill) => skill.admission === 'admitted').map((skill) => skill.skill))
+        : null
+      const exportTeamSkills = admittedNames
+        ? (resolvedTeam.skills ?? []).filter((skill) => admittedNames.has(skill.name))
+        : (resolvedTeam.skills ?? [])
+      const planned = planExport(scope, exportTargets, {
+        cwd,
+        home,
+        tiers,
+        teamSkills: exportTeamSkills,
+        teamRoot: resolvedTeam.root ?? null,
+        teamRoots: resolvedTeam.roots ?? [],
+        revokedSkills: [
+          ...(resolvedTeam.revoked ?? []),
+          ...((resolvedTeam.blocked ?? []).map((item) => ({
+            name: item.name,
+            reason: item.reason ?? null,
+            since: null,
+            status: 'revoked' as const,
+          }))),
+        ],
+      })
+      for (const plan of planned) applyExport(plan, { write: flags.write, storeRoot, scope })
+    }
+  }
+
   const compiledPolicies = {
     dryRun: !flags.write,
     wouldWrite: !flags.write,

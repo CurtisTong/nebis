@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | GUIDE-CI-CONTROL-PLANE |
-| **状态** | Active（2027-01-01；对应 RFC-0005 / SPEC-29 ~ SPEC-33） |
+| **状态** | Active（2027-01-01；对应 RFC-0005 / SPEC-29 ~ SPEC-37） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 5 分钟内把 `nebis` 的策略预设、准入诊断与离线 provenance 接进 CI |
 | **相关入口** | [GitHub Actions 模板](../templates/github-actions-nebis-gate.yml) · [GitLab CI 模板](../templates/gitlab-ci-nebis-gate.yml) · [试用反馈表与试点证据采集](../pilot-feedback-template.zh-CN.md) · [RFC-0005 控制平面](../rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [团队 Git 仓库接入指南](../team-git-repo.zh-CN.md) · [文档索引](../README.md) |
@@ -67,6 +67,8 @@ nebis skills verify
 
 # 2) 离线编译 Tier 1 / Tier 2 宿主策略文件（预览可去掉 --write）
 nebis export --policy-target all --write
+# 2b) 受控接线 Tier 1 宿主策略（默认预览；既有文件保留 .bak；--uninstall 仅移除托管项）
+nebis export --tool claude-code --policy-target claude-code --apply-host-policy --write
 
 # 3) 同步运行 CI 的三条离线门禁
 nebis remote team validate --dir . --explain --json

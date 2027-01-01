@@ -199,6 +199,11 @@ function sortedUnique(values: readonly string[]): string[] {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))].sort()
 }
 
+/** Filesystem capability patterns are compared/compiled with POSIX separators so digests match across platforms. */
+function normalizeFsPattern(value: string): string {
+  return value.trim().replace(/\\/g, '/')
+}
+
 function emptyAccess(): CapabilityAccess {
   return {
     fsRead: [],
@@ -216,8 +221,8 @@ function readAccessFromShape(raw: unknown): CapabilityAccess {
   const out = emptyAccess()
   if (!plainObject(raw)) return out
   const fs = plainObject(raw.fs) ? raw.fs : {}
-  out.fsRead = sortedUnique(stringList(fs.read))
-  out.fsWrite = sortedUnique(stringList(fs.write))
+  out.fsRead = sortedUnique(stringList(fs.read).map(normalizeFsPattern))
+  out.fsWrite = sortedUnique(stringList(fs.write).map(normalizeFsPattern))
   const net = plainObject(raw.net) ? raw.net : {}
   out.netEgress = sortedUnique(stringList(net.egress))
   const exec = plainObject(raw.exec) ? raw.exec : {}

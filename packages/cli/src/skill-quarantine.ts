@@ -7,7 +7,8 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { hostCopyMatchesEntry, readHostManifest, removeHostExport, selectTargets, targetRoot } from './export-links.js'
-import { linkTarget, lstat, realOrSelf, sameTarget } from './export-primitives.js'
+import type { HostManifest, HostManifestEntry } from './export-links.js'
+import { isLink, linkTarget, lstat, realOrSelf, sameTarget } from './export-primitives.js'
 import { appendLedger, layout, withStoreLock, writeMode, type StoreScopeOptions } from './store-lock.js'
 import { sha256, writeJsonAtomic } from './util.js'
 import { SKILL_NAME, ValidationError, assertSkillName } from './validate.js'
@@ -244,6 +245,40 @@ function insideRoot(root: string, candidate: string): boolean {
   return rel !== '' && !rel.startsWith('..') && !path.isAbsolute(rel)
 }
 
+/** Canonical comparison key for host-manifest keys across POSIX and Windows separators. */
+function pathKey(value: string): string {
+  const normalized = path.resolve(value).replace(/\\/g, '/')
+  return process.platform === 'win32' ? normalized.toLowerCase() : normalized
+}
+
+function findHostManifestEntry(
+  manifest: HostManifest,
+  dest: string,
+): { key: string; entry: HostManifestEntry } | null {
+  if (Object.hasOwn(manifest.entries, dest)) {
+    return { key: dest, entry: manifest.entries[dest] }
+  }
+  const wanted = pathKey(dest)
+  for (const [key, entry] of Object.entries(manifest.entries)) {
+    if (pathKey(key) === wanted) return { key, entry }
+  }
+  return null
+}
+
+function removeLinkEntry(dest: string, stat: fs.Stats): void {
+  if (stat.isSymbolicLink()) {
+    fs.unlinkSync(dest)
+    return
+  }
+  // Windows directory junctions are reparse-point directories: rmdir removes
+  // the junction itself without descending into the target directory.
+  try {
+    fs.unlinkSync(dest)
+  } catch {
+    fs.rmdirSync(dest)
+  }
+}
+
 function planHostExportCleanup(
   scope: string,
   name: string,
@@ -266,16 +301,21 @@ function planHostExportCleanup(
       continue
     }
     const dest = path.join(root, name)
-    if (seenDests.has(dest)) continue
-    seenDests.add(dest)
+    const destKey = pathKey(dest)
+    if (seenDests.has(destKey)) continue
+    seenDests.add(destKey)
     const stat = lstat(dest)
     if (!stat) continue
-    if (stat.isSymbolicLink()) {
+    if (isLink(dest, stat)) {
       let resolved: string
       try {
         resolved = linkTarget(dest, fs.readlinkSync(dest))
       } catch {
-        continue
+        // Some Windows directory junctions may not expose a readable reparse
+        // target through readlink; resolve the path itself so the ownership
+        // check below can still recognise a store link without deleting
+        // foreign links.
+        resolved = realOrSelf(dest)
       }
       const pointsToStoreSkill =
         sameTarget(resolved, path.join(storeSkills, name)) ||
@@ -294,7 +334,7 @@ function planHostExportCleanup(
     // A real directory/file is only removed when the host manifest records it
     // as a managed copy whose digest still matches. Unmanaged user files with
     // the same name are never deleted.
-    const entry = hostManifest.entries[dest]
+    const entry = findHostManifestEntry(hostManifest, dest)?.entry ?? null
     const entrySkill = entry && typeof entry.skill === 'string' ? entry.skill : null
     const entryScope = entry && typeof entry.scope === 'string' ? entry.scope : null
     const managed =
@@ -331,22 +371,28 @@ function removePlannedExports(
   const removedExports: PlannedExportRemoval[] = []
   const failed: Array<{ dest: string; error: string }> = []
   const hostManifest = readHostManifest(storeRoot)
+  const removeManifestRows = (dest: string): void => {
+    const wanted = pathKey(dest)
+    for (const key of Object.keys(hostManifest.entries)) {
+      if (key === dest || pathKey(key) === wanted) removeHostExport(storeRoot, key)
+    }
+  }
   for (const plan of planned) {
     try {
       const stat = lstat(plan.dest)
       if (!stat) {
-        removeHostExport(storeRoot, plan.dest)
+        removeManifestRows(plan.dest)
         continue
       }
       if (plan.kind === 'symlink') {
-        if (!stat.isSymbolicLink()) continue
-        fs.unlinkSync(plan.dest)
+        if (!isLink(plan.dest, stat)) continue
+        removeLinkEntry(plan.dest, stat)
       } else {
-        const entry = hostManifest.entries[plan.dest] ?? null
-        if (stat.isSymbolicLink() || !hostCopyMatchesEntry(entry, plan.dest)) continue
+        const entry = findHostManifestEntry(hostManifest, plan.dest)?.entry ?? null
+        if (isLink(plan.dest, stat) || !hostCopyMatchesEntry(entry, plan.dest)) continue
         fs.rmSync(plan.dest, { recursive: true, force: true })
       }
-      removeHostExport(storeRoot, plan.dest)
+      removeManifestRows(plan.dest)
       removedExports.push(plan)
     } catch (err: unknown) {
       failed.push({ dest: plan.dest, error: errorMessage(err) })

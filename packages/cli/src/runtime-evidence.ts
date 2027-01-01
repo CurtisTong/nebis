@@ -165,12 +165,16 @@ const SKILL_IN_PATH = /(?:^|\/)skills\/([a-z0-9][a-z0-9-]{0,63})(?:\/|$)/i
 
 function skillFromPath(value: unknown): string | null {
   if (typeof value !== 'string' || value.trim() === '') return null
-  let text = value.trim().replace(/\\/g, '/')
-  try {
-    if (text.startsWith('file://')) text = decodeURIComponent(text.slice('file://'.length))
-  } catch {
-    /* keep the raw path when it is not valid URL encoding */
+  let text = value.trim()
+  if (/^file:\/\//i.test(text)) {
+    const raw = text.replace(/^file:\/\//i, '')
+    try {
+      text = decodeURIComponent(raw)
+    } catch {
+      /* keep the raw path when it is not valid URL encoding */
+    }
   }
+  text = text.replace(/\\/g, '/')
   const match = SKILL_IN_PATH.exec(text)
   return match ? match[1].toLowerCase() : null
 }
@@ -637,7 +641,10 @@ function isSensitiveWritePath(target: string): boolean {
   const lower = target.trim().replace(/\\/g, '/').toLowerCase()
   if (lower === '') return false
   if (lower.includes('~/.ssh') || lower.includes('~/.aws')) return true
+  if (lower.includes('%userprofile%/.ssh') || lower.includes('%userprofile%/.aws')) return true
+  if (lower.includes('%appdata%/.env')) return true
   if (lower.includes('/etc/') || lower.startsWith('/etc/') || lower === '/etc') return true
+  if (lower.includes('windows/system32')) return true
   if (/(^|\/)\.ssh(\/|$)/.test(lower) || /(^|\/)\.aws(\/|$)/.test(lower)) return true
   if (/(^|\/)\.env($|\.|\/)/.test(lower)) return true
   return false
