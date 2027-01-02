@@ -149,7 +149,23 @@ check('核心命令的中文显示不改变英文 JSON', () => {
     assert(!pattern.test(runAny([...args, '--locale', 'en'], { env }).stdout), '语言覆盖失败')
     const en = runAny([...args, '--json'])
     const zh = runAny([...args, '--json', '--locale', 'zh'])
-    assert(en.status === 0 && zh.stdout === en.stdout, args.join(' '))
+    assert(en.status === 0 && zh.status === 0, args.join(' '))
+    const normalizeVolatile = (raw) => {
+      const parsed = JSON.parse(raw)
+      if (parsed?.observability) {
+        if (typeof parsed.observability.generatedAt === 'string') {
+          assert(Number.isFinite(Date.parse(parsed.observability.generatedAt)), `${args.join(' ')} generatedAt`)
+          parsed.observability.generatedAt = '<ts>'
+        }
+        const ki = parsed.observability.dimensions?.knowledgeInjection?.metrics
+        if (ki && typeof ki.asOf === 'string') {
+          assert(Number.isFinite(Date.parse(ki.asOf)), `${args.join(' ')} asOf`)
+          ki.asOf = '<ts>'
+        }
+      }
+      return JSON.stringify(parsed)
+    }
+    assert(normalizeVolatile(zh.stdout) === normalizeVolatile(en.stdout), args.join(' '))
   }
 })
 

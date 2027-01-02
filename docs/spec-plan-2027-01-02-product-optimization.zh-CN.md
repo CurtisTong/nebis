@@ -3,7 +3,7 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | SPEC-PLAN-2027-01-02-PRODUCT-OPTIMIZATION |
-| **状态** | Active（2027-01-02 启动执行） |
+| **状态** | Completed（2027-01-02；`SPEC-44` ~ `SPEC-52` 全部由 `opencode-cli` 实现并通过主控全仓验收） |
 | **承接基线** | `v0.7.0-beta.1`（已完成 `SPEC-01` ~ `SPEC-43`、[RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md)、[RFC-0006](./rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md)） |
 | **范围** | 10 项核心产品优化问题、五项架构统一改造（A–E）、六层用户任务文档重构与 4 篇新增文档，拆分为 `SPEC-44` ~ `SPEC-52` |
 | **执行模式** | 主控编排 + OpenCode 按 Spec 顺序独立实施 + 主控双轴（Standards / Spec）验收门禁 |
@@ -54,4 +54,4 @@
 | SPEC-49 | Implemented & Verified | Pass | Pass (5/5) | Pass (46/46) |
 | SPEC-50 | Implemented & Verified | Pass | Pass (4/4) | Pass (48/48) |
 | SPEC-51 | Implemented & Verified | Pass | Pass (6/6) | Pass (22/22) |
-| SPEC-52 | Implemented & Verified | Pass | Pass | Pass |
+| SPEC-52 | Implemented & Verified | Pass | Pass (42/42) | Pass (全仓测试 + eval:gate) |
