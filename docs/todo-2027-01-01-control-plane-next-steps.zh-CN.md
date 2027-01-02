@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | TODO-2027-01-01 |
 | **状态** | Active（2027-01-02 更新，按优先级跟踪） |
-| **基线** | `v0.7.0-beta.1` + `RFC-0005`（`SPEC-29` ~ `SPEC-37`）+ `RFC-0006`（`SPEC-38` ~ `SPEC-43`）+ 产品优化计划（`SPEC-44` ~ `SPEC-52`） |
+| **基线** | `v0.7.0` + `RFC-0005`（`SPEC-29` ~ `SPEC-37`）+ `RFC-0006`（`SPEC-38` ~ `SPEC-43`）+ 产品优化计划（`SPEC-44` ~ `SPEC-52`） |
 | **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006](./rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [产品优化拆分计划（SPEC-44~52）](./spec-plan-2027-01-02-product-optimization.zh-CN.md) · [平台集成契约（v1/v1.1）](./platform-integration.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [团队从零接入指南](./guides/team-onboarding.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
 
 > **口径说明**：`SPEC-29` ~ `SPEC-52` 的离线控制平面、统一事件协议、宿主能力矩阵、场景验证、三臂评测框架、知识新鲜度与冲突治理、六维健康观测与六层文档体系均已完成并通过全仓验收（含本机隔离实测 Codex CLI `0.179.0` 与 OpenCode `2.6.4` 原生协议校准与真机回环回归）。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
@@ -32,13 +32,13 @@
 ## 1. P0：近期必须完成（发版准备与真实环境验证）
 
 ### 1.1 补齐真机三宿主与 Windows CI 实跑核对
-- [ ] **GitHub Actions `test.yml` 全绿确认**：在远端仓库确认最新 `main` 提交（含 `SPEC-44` ~ `SPEC-52` 与扩展后的 `windows-e2e` 矩阵）触发的 `test`（Node 20/22）、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）** 全部绿灯。
+- [x] **GitHub Actions `test.yml` 全绿确认（2027-01-02）**：已确认远端仓库最新 `main` 提交（含 `SPEC-44` ~ `SPEC-52` 与扩展后的 `windows-e2e` 矩阵）触发的 [test.yml run 53255577886](https://github.com/CurtisTong/nebis/actions/runs/53255577886) 全部 7 个 job 绿灯（含 `test` Node 20/22、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）**）。
 - [x] **补跑 Claude Code 真机 E2E 与全三宿主回环回归（2027-01-02）**：已在隔离前缀安装 `@anthropic-ai/claude-code@2.1.358` 并通过 `NEBIS_CLAUDE_BIN` 在 `v0.7.0-beta.1` 上完成 `verify-host-e2e.mjs claude-code --json`（`live`/`SAW_RECALL`）、`verify-cross-agent-reuse.mjs all --json`（三宿主 3/3 通过、`sameExportedAsset=true`）与 `verify-scenarios.mjs --real-hosts --json`（9/9 通过、0 跳过），脱敏结果已同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
 
 ### 1.2 `v0.7.0-beta.1` 预发布与 `v0.7.0` 正式发版准备（按 SPEC-27 门禁执行）
 - [x] **`v0.7.0-beta.1` 预发布升版与 npm `next` 发布（2027-01-02）**：首次 `v0.7.0-beta.0` 被 `windows-e2e` 阻断未发布；修复 Windows CI（`70bfd52`）全绿后，核心锁步组（`@nebis/cli`、`@nebis/nebis` → `0.7.0-beta.1`）与 5 个未发布外围包（`@nebis/skill` `0.6.9-beta.0`、`@nebis/dsh` `0.6.7-beta.0`、`@nebis/opencode` `0.6.5-beta.0`、`@nebis/registry` `0.6.7-beta.0`、`@nebis/provider-gbrain` `0.6.7-beta.0`）已同步 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md) 与中英文 README，通过 `release.mjs` 锁文件与 dry-run 门禁并推送 `v0.7.0-beta.1` 触发 `release.yml` OIDC 发布至 npm `next` tag（不动稳定线 `latest`）。
-- [ ] **`v0.7.0` 正式版转正**：待 `v0.7.0-beta.1` 完成真实团队试点核验后，再升版发布正式 `v0.7.0`。
-- [ ] **仓库治理外部设置核对**（GitHub 网页端，代码不会自动修改）：确认 `main` 分支保护、`v*` / `@nebis/*@*` tag ruleset 与 `release` 环境人工审批已启用。
+- [x] **`v0.7.0` 正式版转正与发布（2027-01-02）**：核心锁步组 `@nebis/cli` / `@nebis/nebis` 从 `0.7.0-beta.1` 转正至 `0.7.0`（`@nebis/nebis` 精确依赖 `@nebis/cli@0.7.0`），外围 5 包去预发布转为稳定 SemVer（`@nebis/skill` `0.6.9`、`@nebis/dsh` `0.6.7`、`@nebis/opencode` `0.6.5`、`@nebis/registry` `0.6.7`、`@nebis/provider-gbrain` `0.6.7`）；已同步 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md)、中英文 README、AGENTS 与当前适用版本文档，通过 `release.mjs` 锁文件与 dry-run 门禁并提交、推送 `v0.7.0` 标签触发 `release.yml` 以 OIDC 发布至 npm `latest` 稳定线；既有 2026-12-27 宿主证据与 2027-01-02 beta 发布记录保持原样。
+- [ ] **仓库治理外部设置核对**（GitHub 网页端，代码不会自动修改）：确认 `main` 分支保护、`v*` / `@nebis/*@*` tag ruleset 与 `release` 环境人工审批已启用。2027-01-02 GitHub 网页端核对结果：`main` branch protection disabled（`main` 分支保护未启用）、rulesets empty（仓库无任何 ruleset）、`release` environment has no required reviewers（`release` 环境未配置必需审核人）；三项外部保护均尚未启用，仍需维护者在 GitHub 仓库设置中补齐。
 
 ### 1.3 阶段 1→2 真实团队试点与采用门槛验收（承接 PLAN-2026-12-26 轨道 A）
 - [ ] **招募并接入 ≥3 个独立真实团队仓库**：各团队按 [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) 启用 `balanced` 或 `strict` 预设（含 `requireSignature` / `requirePackageDigest` 或本地锁定）。

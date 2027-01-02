@@ -4,7 +4,7 @@
 | --- | --- |
 | **Document ID** | TROUBLESHOOTING |
 | **Status** | Active (SPEC-52, 2027-01-02) |
-| **Applies to** | CLI `0.7.0-beta.1` / offline kernel (zero network, zero model calls, no daemons) |
+| **Applies to** | CLI `0.7.0` / offline kernel (zero network, zero model calls, no daemons) |
 | **Audience** | Individual users, team members and operators |
 | **Related** | [Doctor-linked recovery matrix](../guides/recovery.zh-CN.md) · [Team onboarding](../guides/team-onboarding.md) · [Backup and restore](../guides/backup-restore.zh-CN.md) · [Runtime evidence & conformance](../testing/runtime-conformance.md) · [Known limitations](../product/known-limitations.md) |
 

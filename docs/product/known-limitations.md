@@ -2,7 +2,7 @@
 
 **English** | [简体中文](./known-limitations.zh-CN.md)
 
-**Applies to:** CLI `0.7.0-beta.1` / offline kernel (zero network, zero model calls, no daemons).
+**Applies to:** CLI `0.7.0` / offline kernel (zero network, zero model calls, no daemons).
 
 This page consolidates what `nebis` explicitly does **not** prove, guarantee, or support. It mirrors the Chinese catalog [known-limitations.zh-CN.md](./known-limitations.zh-CN.md). Related: [Scenario validation standard](./scenario-validation.md) · [Runtime evidence & controls](../testing/runtime-conformance.md) · [Team onboarding](../guides/team-onboarding.md) · [Troubleshooting](../operations/troubleshooting.md).
 
@@ -110,3 +110,4 @@ Degradation standards and fallbacks:
 ## Revision history
 
 - **2027-01-02 (SPEC-52)**: cross-linked the scenario validation standard, runtime evidence & controls document, team onboarding guide and symptom-indexed troubleshooting manual; aligned the five-step workflow and six-dimension `nebis-health/v1` observability wording with the READMEs without changing any unverified/heuristic/unobserved or non-claim boundary.
+- **2027-01-02 (v0.7.0 release)**: graduated from `0.7.0-beta.1` to stable `0.7.0` (core `@nebis/cli`/`@nebis/nebis` `0.7.0`; peripheral stable versions `@nebis/skill` `0.6.9`, `@nebis/dsh` `0.6.7`, `@nebis/opencode` `0.6.5`, `@nebis/registry` `0.6.7`, `@nebis/provider-gbrain` `0.6.7`); capability boundaries and unverified/heuristic/unobserved non-claims remain unchanged.

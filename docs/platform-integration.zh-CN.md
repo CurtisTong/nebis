@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | PLATFORM-INTEGRATION-v1 |
 | **状态** | 生效（v1 随 SPEC-13 落地；v1.1 随 SPEC-29 ~ SPEC-52 增量扩展） |
-| **适用版本** | `nebis-team/v1` · `nebis-mcp/v1` · `nebis-data/v1` · `nebis-event/v1` · `nebis-health/v1` · `nebis-admission-provenance/v1` · `nebis-scenario-validation/v1` · `nebis-task-effect/v1`（CLI `0.7.0-beta.1`） |
+| **适用版本** | `nebis-team/v1` · `nebis-mcp/v1` · `nebis-data/v1` · `nebis-event/v1` · `nebis-health/v1` · `nebis-admission-provenance/v1` · `nebis-scenario-validation/v1` · `nebis-task-effect/v1`（CLI `0.7.0`） |
 | **更新日期** | 2027-01-02 |
 
 > **本文档是什么**：面向上层 AI Coding Platform 的平台无关集成规范，冻结 nebis 三条集成契约面的命令入口、JSON 字段、退出码、只读/写入边界与兼容策略。文档只描述通用契约，不包含内部平台名称、内网域名、仓库地址或私有流水线配置。

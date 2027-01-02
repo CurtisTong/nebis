@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | TEAM-MULTI-GOVERNANCE-2026-12-28 |
 | **状态** | Active（P1-06 文档与样例仓库演练完成；真实多团队试点反馈尚未收集） |
-| **适用版本** | CLI 0.7.0-beta.1 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.7.0 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **样例演练** | `node scripts/verify-team-governance.mjs --json`（2026-12-28，27 步全部通过） |
 | **相关文档** | [团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md) · [团队从零接入指南](./guides/team-onboarding.md) · [故障排查与恢复总手册](./operations/troubleshooting.md) · [运行时证据与控制](./testing/runtime-conformance.md) · [SPEC-06 团队清单与策略](./spec-06-team-manifest-and-policy.zh-CN.md) · [SPEC-07 发布与技能门禁](./spec-07-team-publish-and-skill-gates.zh-CN.md) · [SPEC-08 CI 校验](./spec-08-team-repo-ci-validation.zh-CN.md) · [SPEC-15 逐技能信任报告](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16 企业内化治理](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [SPEC-17 整包完整性与审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) · [P1 任务拆解](./plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
@@ -169,3 +169,4 @@ node --test packages/cli/test/multi-team-governance.mjs
 - **2026-12-28**：P1-06 完成。新增多团队目录模型、审核权限边界、变更流程、样例仓库演练与限制说明；新增 `scripts/verify-team-governance.mjs` 与 `packages/cli/test/multi-team-governance.mjs`；27 步演练通过；未新增顶层命令、策略字段、RBAC 或在线审批服务；真实团队试点反馈仍未收集。
 - **2027-01-02**：SPEC-50 完成。同步版本至 CLI `0.7.0-beta.1`，新增“策略继承、冲突裁决、豁免交集与撤销传播语义权威矩阵”；补充跨作用域冲突裁决与 `--scope team` 只读边界说明；策略继承仍保持单调收紧，未引入在线 RBAC 或自动改写。
 - **2027-01-02（SPEC-52）**：补充[团队从零接入指南](./guides/team-onboarding.md)、[故障排查与恢复总手册](./operations/troubleshooting.md)与[运行时证据与控制](./testing/runtime-conformance.md)交叉链接；既有 RBAC/`approvedBy` 声明、真实试点未收集与证据边界不变。
+- **2027-01-02（v0.7.0 正式版）**：从 `0.7.0-beta.1` 转正至稳定版 CLI `0.7.0`；多团队治理语义、RBAC/`approvedBy` 声明边界与真实试点未收集口径保持不变。

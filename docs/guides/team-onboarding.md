@@ -4,7 +4,7 @@
 | --- | --- |
 | **Document ID** | TEAM-ONBOARDING |
 | **Status** | Active (SPEC-52, 2027-01-02) |
-| **Applies to** | CLI `0.7.0-beta.1` / offline kernel (zero network, zero model calls, no daemons) |
+| **Applies to** | CLI `0.7.0` / offline kernel (zero network, zero model calls, no daemons) |
 | **Audience** | Team leads, platform engineers and first-time team members |
 | **Related** | [Team Git repository contract](../team-git-repo.zh-CN.md) · [Multi-team governance](../team-multi-team-governance.zh-CN.md) · [CI control-plane quickstart](./ci-control-plane-quickstart.zh-CN.md) · [First-value walkthrough](./first-value.md) · [Troubleshooting](../operations/troubleshooting.md) · [Runtime evidence & conformance](../testing/runtime-conformance.md) · [Scenario validation standard](../product/scenario-validation.md) |
 

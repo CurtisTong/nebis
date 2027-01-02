@@ -4,7 +4,7 @@
 | --- | --- |
 | **文档编号** | KNOWN-LIMITATIONS |
 | **状态** | Active（2026-12-27 建立，对应 P0-09） |
-| **适用版本** | CLI 0.7.0-beta.1 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.7.0 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **适用范围** | 能力边界、宿主支持等级、`静态发现 / 运行时观测` 区别、本地账本与备份边界，以及未实现或未验证事项 |
 | **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [问题场景与采用路径](./problem-scenarios.zh-CN.md) · [产品场景验证标准](./scenario-validation.md) · [多宿主能力矩阵与降级标准](./known-limitations.zh-CN.md#多宿主能力矩阵与降级标准spec-45) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [运行时证据与控制](../testing/runtime-conformance.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [故障排查与恢复总手册](../operations/troubleshooting.md) · [团队从零接入指南](../guides/team-onboarding.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
@@ -137,3 +137,4 @@
 - **2027-01-01（RFC-0005 / SPEC-34~37）**：同步 Tier 1 宿主策略受控接线、Tier 2 后端回环校验器、`nebis ui` / `nebis-ui` 控制面面板与两步隔离桥接，以及 Windows CI 矩阵与跨平台路径/联接加固；明确 `verify-runtime-backends.mjs` 默认仅离线契约与模拟回环、`--real` 探测外部二进制缺失标 `skipped`，`windows-e2e` 在 GitHub Actions `windows-latest` 上覆盖 `SPEC-29`~`SPEC-37` 与含空格路径/联接回环，但未在本地实体 Windows 机器运行验证。
 - **2027-01-02（SPEC-45）**：适用版本升至 `0.7.0-beta.1`；新增“多宿主能力矩阵与降级标准”统一对照表，覆盖 7 个宿主的 Hook、执行前拦截、执行后采集、上下文注入、实时撤销、任务隔离、策略编译目标与 PreToolUse 守卫能力，并逐项列出来源单一的降级回退与用户操作；由 `packages/cli/test/spec-45-host-capability-matrix-and-degradation.mjs` 守卫与 `adapters-catalog.ts` 一致。
 - **2027-01-02（SPEC-52）**：补充[产品场景验证标准](./scenario-validation.md)、[运行时证据与控制](../testing/runtime-conformance.md)、[团队从零接入指南](../guides/team-onboarding.md)与[故障排查与恢复总手册](../operations/troubleshooting.md)交叉链接；同步六维健康观测（`nebis-health/v1`）与五步主流程口径，既有未验证/启发式/未观测与不宣称边界保持不变。
+- **2027-01-02（v0.7.0 正式版）**：从 `0.7.0-beta.1` 转正至稳定版 `0.7.0`（核心 `@nebis/cli` / `@nebis/nebis` `0.7.0`；外围稳定版 `@nebis/skill` `0.6.9`、`@nebis/dsh` `0.6.7`、`@nebis/opencode` `0.6.5`、`@nebis/registry` `0.6.7`、`@nebis/provider-gbrain` `0.6.7`）；能力边界与未验证/启发式/未观测等不宣称口径保持不变。

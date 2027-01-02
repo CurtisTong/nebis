@@ -8,7 +8,7 @@
 
 | 文档 | 适合谁 / 解决什么问题 |
 | --- | --- |
-| [README.zh-CN.md](../README.zh-CN.md) · [README.md](../README.md) | **一分钟了解**：问题定位、价值、能力边界、版本 `0.7.0-beta.1`、五步主流程与已知局限。 |
+| [README.zh-CN.md](../README.zh-CN.md) · [README.md](../README.md) | **一分钟了解**：问题定位、价值、能力边界、版本 `0.7.0`、五步主流程与已知局限。 |
 | [问题场景与采用路径](./product/problem-scenarios.zh-CN.md) · [English](./product/problem-scenarios.md) | **选哪条路径**：个人、多 Agent、团队 Git 仓库、Replay/Promotion、审计保留等可复现场景与适用边界。 |
 | [已知局限与能力边界](./product/known-limitations.zh-CN.md) · [English](./product/known-limitations.md) | **看清边界**：静态启发式与运行时未观测、宿主支持等级、能力矩阵与降级、本地账本/备份与发布限制。 |
 | [产品场景验证标准](./product/scenario-validation.md)（SPEC-47 新增） | **验收标准**：S1–S6 六大产品场景的输入、断言、失败条件、证据等级（`isolated-cli-e2e` / `real-host-loopback`）与未验证清单。 |

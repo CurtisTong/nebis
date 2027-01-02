@@ -25,13 +25,13 @@
 
 | 包 | 版本 | 版本关系 | Node engines | 验证日期 | 证据 / 说明 |
 | --- | --- | --- | --- | --- | --- |
-| `@nebis/cli` | `0.7.0-beta.1` | 核心绑定（lockstep） | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖（预发布，发布至 npm `next` tag）。 |
-| `@nebis/nebis` | `0.7.0-beta.1` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2027-01-02` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装（预发布，发布至 npm `next` tag）。 |
-| `@nebis/skill` | `0.6.9-beta.0` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。因 RFC-0005/0006 技能正文更新升至预发布 `0.6.9-beta.0`（npm `next` tag）。 |
-| `@nebis/dsh` | `0.6.7-beta.0` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。因 `v0.6.9` 后客户端与元数据更新升至 `0.6.7-beta.0`（npm `next` tag）。 |
-| `@nebis/opencode` | `0.6.5-beta.0` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。因 `v0.6.9` 后插件与清单更新升至 `0.6.5-beta.0`（npm `next` tag）。 |
-| `@nebis/registry` | `0.6.7-beta.0` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。因 `v0.6.9` 后签名模块与清单更新升至 `0.6.7-beta.0`（npm `next` tag）。 |
-| `@nebis/provider-gbrain` | `0.6.7-beta.0` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。因 `v0.6.9` 后清单元数据更新升至 `0.6.7-beta.0`（npm `next` tag）。 |
+| `@nebis/cli` | `0.7.0` | 核心绑定（lockstep） | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`smoke-wiring`、`.github/scripts/release.test.mjs` 与 `npm test` 校验同版本和精确依赖（稳定版，发布至 npm `latest` tag）。 |
+| `@nebis/nebis` | `0.7.0` | 核心绑定（lockstep；精确依赖 `@nebis/cli`） | `>=20` | `2027-01-02` | `package.json` 的 `dependencies["@nebis/cli"]` 与 `@nebis/cli` 版本一致；`release.test.mjs` 与 `npm test` 校验入口安装（稳定版，发布至 npm `latest` tag）。 |
+| `@nebis/skill` | `0.6.9` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；与 `@nebis/cli` 版本不同属正常，随仓库与 `npm test` 校验。因 RFC-0005/0006 技能正文更新升至稳定版 `0.6.9`（npm `latest` tag）。 |
+| `@nebis/dsh` | `0.6.7` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；CLI 更旧时由插件提示。因 `v0.6.9` 后客户端与元数据更新升至稳定版 `0.6.7`（npm `latest` tag）。 |
+| `@nebis/opencode` | `0.6.5` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；`nebis-adapter.json` 与插件源码经 `npm test`；不声明 CLI 版本下限。因 `v0.6.9` 后插件与清单更新升至稳定版 `0.6.5`（npm `latest` tag）。 |
+| `@nebis/registry` | `0.6.7` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；独立 `nebis-registry` CLI，经 `npm test` 的 registry 套件校验。因 `v0.6.9` 后签名模块与清单更新升至稳定版 `0.6.7`（npm `latest` tag）。 |
+| `@nebis/provider-gbrain` | `0.6.7` | 外围独立 SemVer | `>=20` | `2027-01-02` | `package.json` / `package-lock.json`；独立 `remote-provider/v1` 程序，内核不导入；经 `npm test` 的 provider 套件校验。因 `v0.6.9` 后清单元数据更新升至稳定版 `0.6.7`（npm `latest` tag）。 |
 
 > 版本关系与 `package-lock.json` 工作区记录一致；`@nebis/cli`、`@nebis/nebis` 与根 `package.json` 版本必须相等，其余五个外围包允许独立版本号。
 
@@ -95,3 +95,4 @@
 - **2026-12-30（SPEC-27）**：记录发布一致性门禁与历史异常（`v0.6.3` 无产物、`v0.6.4`/`v0.6.5` gitHead/tag 脱钩、`provider-gbrain@0.6.2` 无 gitHead）；更新发布流水线证据与 skill/opencode 待升版说明；历史产物不重写，GitHub 保护为维护者外部操作。
 - **2026-12-31（v0.6.9 发布准备）**：`@nebis/skill` 0.6.7 → 0.6.8、`@nebis/opencode` 0.6.3 → 0.6.4，同步 `package-lock.json`、中英文 README 包表与本矩阵；`@nebis/dsh`、`@nebis/registry`、`@nebis/provider-gbrain` 保持 0.6.6。
 - **2027-01-02（v0.7.0-beta.0 → v0.7.0-beta.1 预发布）**：按 RFC-0005 / RFC-0006 落地与 SPEC-27 门禁，首次标签 `v0.7.0-beta.0` 因 `windows-e2e` RFC-0006 套件 Windows 路径/命令桩问题被门禁阻断未发包；修复 `windows-e2e`（`70bfd52`）全绿后保持不可变标签原则，核心锁步组 `@nebis/cli` / `@nebis/nebis` 升至 `0.7.0-beta.1`，外围 5 包保持未发布的 `0.6.x-beta.0`（`@nebis/skill` `0.6.9-beta.0`、`@nebis/dsh` `0.6.7-beta.0`、`@nebis/opencode` `0.6.5-beta.0`、`@nebis/registry` `0.6.7-beta.0`、`@nebis/provider-gbrain` `0.6.7-beta.0`），由 `release.yml` 统一以 OIDC 发布至 npm `next` dist-tag，不改动稳定线 `latest`。
+- **2027-01-02（v0.7.0 正式版发布）**：按 P0 #3 将核心锁步组 `@nebis/cli` / `@nebis/nebis` 从 `0.7.0-beta.1` 转正至 `0.7.0`，外围 5 包从预发布转正为稳定版（`@nebis/skill` `0.6.9`、`@nebis/dsh` `0.6.7`、`@nebis/opencode` `0.6.5`、`@nebis/registry` `0.6.7`、`@nebis/provider-gbrain` `0.6.7`）；同步 `package-lock.json`、中英文 README、已知局限、多团队治理与平台集成文档版本，通过 `release.mjs` 锁文件与 dry-run 门禁后推送 `v0.7.0` 触发 `release.yml` 以 OIDC 发布至 npm `latest` 稳定线；历史 `2026-12-27` 宿主与 `2027-01-02` 预发布证据记录保持不变。

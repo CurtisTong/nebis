@@ -35,7 +35,7 @@
   - 默认配置：`packages/cli/src/risk-config.ts` 与 `packages/cli/builtin/defaults.json` 同步；新增 flag 需同步 `cli-flags.ts`、`cli.ts`、`cli-help.ts`、`types.ts`。
 - **证据与文档口径**：严格遵守 `docs/README.md` 六层信息架构与证据边界；缺失遥测保持 `runtimeConformance: "unobserved"`，启发式标 `heuristic`，外部扫描标 `advisory`，transcript 提取标 `host-transcript`；不得宣称技能安全、运行时权限符合性已证明或通用 prompt-injection 已检测。`doctor` 的 `guide` 路径固定为 `docs/guides/recovery.zh-CN.md`，新增运维文档须与其互链而不是替换。
 - **测试隔离**：新测试使用独立临时目录与独立 `HOME`/`USERPROFILE`，清除 `NEBIS_TEAM_DIR`、`NEBIS_REMOTE_DIR`、`NEBIS_REMOTE_PROVIDER`、`DSH_PROFILE_DIR`；不写入个人存储或本机团队策略。
-- **文档同步**：新增/修改文档后同步中英文 README（版本 `0.7.0-beta.1`、能力、五步主流程、六维健康观测与限制一致）、`docs/README.md` 与相关 SPEC/验证记录；不得修改 `.github/scripts/*` 除非任务明确要求。
+- **文档同步**：新增/修改文档后同步中英文 README（版本 `0.7.0`、能力、五步主流程、六维健康观测与限制一致）、`docs/README.md` 与相关 SPEC/验证记录；不得修改 `.github/scripts/*` 除非任务明确要求。
 
 ## 验证方式
 

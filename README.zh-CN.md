@@ -331,7 +331,7 @@ nebis audit                        # 检查超过 T+7 窗口无读取记录或�
 
 集中的[版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md)覆盖各包版本、宿主组合与 Node.js 基线，并由 `packages/cli/test/version-compatibility.mjs` 对照 `package.json`、`package-lock.json` 与适配器元数据自动校验：
 
-- **核心绑定（lockstep）**：`@nebis/cli` 与 `@nebis/nebis` 保持同一精确版本（`0.7.0-beta.1`）；`@nebis/nebis` 精确依赖该版本的 `@nebis/cli`。
+- **核心绑定（lockstep）**：`@nebis/cli` 与 `@nebis/nebis` 保持同一精确版本（`0.7.0`）；`@nebis/nebis` 精确依赖该版本的 `@nebis/cli`。
 - **外围独立 SemVer**：`@nebis/skill`、`@nebis/dsh`、`@nebis/opencode`、`@nebis/registry` 与 `@nebis/provider-gbrain` 独立发布；版本号与 CLI 不同属于正常，不是不匹配。
 - **Node.js**：全部工作区包声明 `>=20`；CI 测试 Node `20` 与 `22`，发布任务使用 Node `24`。Node `<20` 明确不支持。
 - **正式支持宿主组合**：Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4`，均于 `2026-12-27` 使用本地回环模型桩对当前源码完成验证。这些精确版本是已验证记录，不代表未测试版本自动成立；预览与已验证辅助宿主仍按[宿主验证记录](docs/testing/product-validation.zh-CN.md)标注。
@@ -598,13 +598,13 @@ nebis remote provider doctor
 
 | 包名 | 当前版本 | 职责 |
 |---|---|---|
-| `@nebis/nebis` | `0.7.0-beta.1` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
-| `@nebis/cli` | `0.7.0-beta.1` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
-| `@nebis/skill` | `0.6.9-beta.0` | 面向 Agent Skills 生态的 `nebis` 技能 |
-| `@nebis/dsh` | `0.6.7-beta.0` | DeepSeek Harness Cordis 插件 |
-| `@nebis/opencode` | `0.6.5-beta.0` | opencode 插件 |
-| `@nebis/registry` | `0.6.7-beta.0` | 离线团队知识分发与聚合工具 |
-| `@nebis/provider-gbrain` | `0.6.7-beta.0` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
+| `@nebis/nebis` | `0.7.0` | 引导入口包，用于 `npx @nebis/nebis`（与 `@nebis/cli` 同版本绑定） |
+| `@nebis/cli` | `0.7.0` | 零运行时依赖的本地 CLI 内核（含 `nebis`、`nebis-mcp`、`nebis-ui`） |
+| `@nebis/skill` | `0.6.9` | 面向 Agent Skills 生态的 `nebis` 技能 |
+| `@nebis/dsh` | `0.6.7` | DeepSeek Harness Cordis 插件 |
+| `@nebis/opencode` | `0.6.5` | opencode 插件 |
+| `@nebis/registry` | `0.6.7` | 离线团队知识分发与聚合工具 |
+| `@nebis/provider-gbrain` | `0.6.7` | 外置 gbrain 远端 provider（`remote-provider/v1`），内核不导入 |
 
 ## 发布
 
