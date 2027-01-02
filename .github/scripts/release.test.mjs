@@ -822,3 +822,85 @@ test('SECURITY-AUDIT: Sigstore DSSE rejects multi-signature splice, hashedrekord
   assert.equal(intotoRes.verified, false, 'intoto entry without payloadHash must be rejected')
   assert.ok(rekor.logId.length > 0)
 })
+
+test('F-02: TrustedRoot accepts Rekor v2 C2SP Ed25519 keyId and still rejects mismatched keyId', async () => {
+  const { computeRekorV2LogId, parseTrustedRootJson } = await import('./sigstore-verify.mjs')
+  const { generateKeyPairSync } = await import('node:crypto')
+  const trustMaterial = getTestTrustMaterial()
+  const rekor = getTestRekorLog()
+  const ed = generateKeyPairSync('ed25519')
+  const edSpki = ed.publicKey.export({ type: 'spki', format: 'der' })
+  const baseUrl = 'https://log2025-1.rekor.sigstore.dev'
+  const v2LogId = computeRekorV2LogId(ed.publicKey, baseUrl)
+  assert.equal(v2LogId?.length, 32)
+
+  const doc = {
+    certificateAuthorities: [{
+      certChain: {
+        certificates: trustMaterial.trustedRoots.map((cert) => ({ rawBytes: cert.raw.toString('base64') })),
+      },
+    }],
+    tlogs: [
+      {
+        baseUrl: 'https://rekor.sigstore.dev',
+        logId: { keyId: rekor.logId.toString('base64') },
+        publicKey: { rawBytes: rekor.spkiDer.toString('base64') },
+      },
+      {
+        baseUrl,
+        logId: { keyId: v2LogId.toString('base64') },
+        publicKey: { rawBytes: edSpki.toString('base64') },
+      },
+    ],
+  }
+  const parsed = parseTrustedRootJson(doc)
+  assert.equal(parsed.tlogKeys.length, 2)
+  assert.equal(parsed.tlogKeys[0].logIdHex, rekor.logId.toString('hex'))
+  assert.equal(parsed.tlogKeys[1].logIdHex, v2LogId.toString('hex'))
+
+  const forged = structuredClone(doc)
+  forged.tlogs[1].logId.keyId = Buffer.alloc(32, 0xaa).toString('base64')
+  assert.throws(() => parseTrustedRootJson(forged), /TrustedRoot tlog keyId does not match/)
+})
+
+test('F-02: sharded Rekor virtual entry.logIndex > inclusionProof.logIndex verifies when SET and Merkle proof are both valid', async () => {
+  const { sign: cryptoSign } = await import('node:crypto')
+  const pkg = { ...makePackages()[0], sha }
+  const sha512Hex = Buffer.from(pkg.integrity.slice('sha512-'.length), 'base64').toString('hex')
+  const trustMaterial = getTestTrustMaterial()
+  const rekor = getTestRekorLog()
+  const att = createSignedAttestation(pkg, { commit: sha, sha512Hex })
+  const entry = att.bundle.verificationMaterial.tlogEntries[0]
+  // Simulate Rekor shard rotation: virtual global logIndex is offset by prior shard sizes,
+  // while inclusionProof.logIndex stays at the shard-local Merkle index.
+  const virtualIndex = Number(entry.inclusionProof.logIndex) + 4_000_000_000
+  entry.logIndex = String(virtualIndex)
+  const setPayload = Buffer.from(JSON.stringify({
+    body: entry.canonicalizedBody,
+    integratedTime: Number(entry.integratedTime),
+    logID: rekor.logId.toString('hex'),
+    logIndex: virtualIndex,
+  }), 'utf8')
+  entry.inclusionPromise.signedEntryTimestamp = cryptoSign('sha256', setPayload, rekor.keys.privateKey).toString('base64')
+
+  const ok = verifyProvenanceAttestations(pkg, [att], {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+    trustMaterial,
+  })
+  assert.equal(ok.verified, true, JSON.stringify(ok))
+  assert.equal(ok.tlogVerified, true)
+
+  // Tampering entry.logIndex without a matching SET signature still fails closed.
+  const tampered = structuredClone(att)
+  tampered.bundle.verificationMaterial.tlogEntries[0].logIndex = String(virtualIndex + 1)
+  const bad = verifyProvenanceAttestations(pkg, [tampered], {
+    expectedRepository: 'https://github.com/CurtisTong/nebis',
+    expectedWorkflow: '.github/workflows/release.yml',
+    expectedRef: 'refs/tags/v1.2.3',
+    trustMaterial,
+  })
+  assert.equal(bad.verified, false)
+  assert.equal(bad.reason, 'invalid-inclusion-proof')
+})

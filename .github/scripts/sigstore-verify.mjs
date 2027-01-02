@@ -233,6 +233,44 @@ export function computeRekorLogId(publicKey) {
   return createHash('sha256').update(spki).digest()
 }
 
+function originFromBaseUrl(baseUrl) {
+  if (typeof baseUrl !== 'string' || !baseUrl.trim()) return null
+  try {
+    const url = new URL(baseUrl.trim())
+    const pathname = url.pathname.replace(/\/+$/, '')
+    return `${url.host}${pathname}`
+  } catch {
+    return baseUrl.trim().replace(/^https?:\/\//i, '').replace(/\/+$/, '') || null
+  }
+}
+
+/**
+ * Compute C2SP Signed Note / Rekor v2 checkpoint key ID (`logId.keyId`):
+ *   Ed25519: SHA-256(origin + "\n" + 0x01 + raw32BytePublicKey)
+ *   ECDSA:   SHA-256(origin + "\n" + 0x02 + spkiDer)
+ */
+export function computeRekorV2LogId(publicKey, baseUrl) {
+  const origin = originFromBaseUrl(baseUrl)
+  if (!origin) return null
+  const spki = publicKey.export({ type: 'spki', format: 'der' })
+  if (publicKey.asymmetricKeyType === 'ed25519') {
+    if (spki.length !== 44) return null
+    return createHash('sha256')
+      .update(Buffer.from(`${origin}\n`, 'utf8'))
+      .update(Buffer.from([0x01]))
+      .update(spki.subarray(12))
+      .digest()
+  }
+  if (publicKey.asymmetricKeyType === 'ec') {
+    return createHash('sha256')
+      .update(Buffer.from(`${origin}\n`, 'utf8'))
+      .update(Buffer.from([0x02]))
+      .update(spki)
+      .digest()
+  }
+  return null
+}
+
 /**
  * Parse an official Sigstore `trusted_root.json` document
  * (`application/vnd.dev.sigstore.trustedroot+json;version=0.1`) into
@@ -264,16 +302,20 @@ export function parseTrustedRootJson(raw) {
     const rawKey = tlog?.publicKey?.rawBytes
     if (!rawKey || (typeof rawKey === 'string' && !rawKey.trim())) continue
     const publicKey = toPublicKeyObject(rawKey)
-    const computedLogId = computeRekorLogId(publicKey)
+    const computedV1LogId = computeRekorLogId(publicKey)
+    const computedV2LogId = computeRekorV2LogId(publicKey, tlog?.baseUrl)
     const declaredLogId = tlog?.logId?.keyId !== undefined
-      ? (toBytes(tlog.logId.keyId) ?? computedLogId)
-      : computedLogId
-    if (!declaredLogId.equals(computedLogId)) {
+      ? (toBytes(tlog.logId.keyId) ?? computedV1LogId)
+      : computedV1LogId
+    const matchesV1 = declaredLogId.equals(computedV1LogId)
+    const matchesV2 = computedV2LogId !== null && declaredLogId.equals(computedV2LogId)
+    if (!matchesV1 && !matchesV2) {
       throw new Error('TrustedRoot tlog keyId does not match publicKey SHA-256')
     }
+    const effectiveLogId = matchesV2 ? computedV2LogId : computedV1LogId
     tlogKeys.push({
-      logId: computedLogId,
-      logIdHex: computedLogId.toString('hex'),
+      logId: effectiveLogId,
+      logIdHex: effectiveLogId.toString('hex'),
       publicKey,
       validFor: {
         startMs: parseTimeMs(tlog?.publicKey?.validFor?.start),
@@ -679,9 +721,23 @@ function verifyTlogEntry(entry, verifiedDsseSigs, payloadBytes, material) {
   if (!proof || typeof proof !== 'object') {
     return { ok: false, reason: 'invalid-inclusion-proof' }
   }
+  // In sharded Rekor deployments, `entry.logIndex` is the virtual/global log
+  // index (authenticated by the SET) while `proof.logIndex` is the shard-local
+  // Merkle tree index (authenticated by the RFC 6962 inclusion proof + signed
+  // checkpoint), so `entry.logIndex >= proof.logIndex`.
   const proofLogIndex = proof.logIndex ?? entry.logIndex
-  if (entry.logIndex !== undefined && BigInt(entry.logIndex) !== BigInt(proofLogIndex)) {
-    return { ok: false, reason: 'invalid-inclusion-proof' }
+  if (entry.logIndex !== undefined) {
+    let virtualIdx
+    let shardIdx
+    try {
+      virtualIdx = BigInt(entry.logIndex)
+      shardIdx = BigInt(proofLogIndex)
+    } catch {
+      return { ok: false, reason: 'invalid-inclusion-proof' }
+    }
+    if (shardIdx < 0n || virtualIdx < shardIdx) {
+      return { ok: false, reason: 'invalid-inclusion-proof' }
+    }
   }
   if (!verifyRfc6962InclusionProof(bodyBytes, proofLogIndex, proof.treeSize, proof.hashes, proof.rootHash)) {
     return { ok: false, reason: 'invalid-inclusion-proof' }
