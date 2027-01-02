@@ -495,7 +495,7 @@ export const JSON_CONTRACT = {
     allowed: [
       'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
       'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
-      'consumption', 'history', 'warnings',
+      'consumption', 'history', 'warnings', 'skillAdmissions', 'provenance', 'provenanceEnvelope', 'sbom',
     ],
   },
   // One ref, resolved to one kind. The kind-specific payload is additive, so the
@@ -657,9 +657,20 @@ export const JSON_CONTRACT = {
       ['suggestions[].feedbackKind', 'enum:failure|correction'], ['suggestions[].healthItemId', 'string'], ['suggestions[].review', 'object']],
   },
   setup: {
-    required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
-    allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions'],
-    probes: [['wiring.status', 'string'], ['wiring.verified', 'boolean'], ['suggestions', 'array']],
+    required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane'],
+    allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane'],
+    probes: [
+      ['wiring.status', 'string'],
+      ['wiring.verified', 'boolean'],
+      ['suggestions', 'array'],
+      ['controlPlane', 'object'],
+      ['controlPlane.preset', 'string'],
+      ['controlPlane.presetExplicit', 'boolean'],
+      ['controlPlane.presetChanged', 'boolean'],
+      ['controlPlane.unpinnedSkills', 'string[]'],
+      ['controlPlane.hostPolicyApplied', 'boolean'],
+      ['controlPlane.nextCommands', 'string[]'],
+    ],
   },
   conflicts: {
     required: ['scope', 'total', 'items', 'warnings', 'note'], allowed: ['scope', 'total', 'items', 'warnings', 'note'],

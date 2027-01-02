@@ -57,7 +57,7 @@ try {
   run(write, 2, home)
   run(write, 2, cwd, ['extra'])
   const preview = run(zcode)
-  assert.deepEqual(Object.keys(preview).sort(), ['activity', 'scope', 'store', 'suggestions', 'tool', 'version', 'wiring', 'write'])
+  assert.deepEqual(Object.keys(preview).sort(), ['activity', 'controlPlane', 'scope', 'store', 'suggestions', 'tool', 'version', 'wiring', 'write'])
   assert.equal(preview.version, VERSION)
   assert.equal(preview.scope, 'project')
   assert.equal(preview.wiring.status, 'missing')
