@@ -4977,14 +4977,31 @@ await checkAsync('a hook does not let the host hold its turn open', async () => 
       })
       let out = ''
       let cleanup = null
+      const stopFeeder = () => {
+        if (typeof cleanup === 'function') {
+          const fn = cleanup
+          cleanup = null
+          fn()
+        }
+      }
       child.stdout.on('data', (chunk) => { out += chunk })
       child.stderr.on('data', (chunk) => { out += chunk })
+      child.stdin.on('error', (err) => {
+        // The child may close stdin and exit after its read budget fires before
+        // the parent receives the `exit` event; ignore the expected EPIPE race
+        // and stop any dripping interval immediately.
+        if (err?.code === 'EPIPE' || err?.code === 'ERR_STREAM_DESTROYED') {
+          stopFeeder()
+          return
+        }
+        throw err
+      })
       child.on('exit', (code) => {
         // A feeder that drips owns a timer; it must stop when the child does, or it
         // keeps writing to a dead pipe and holds the event loop for its lifetime.
         // Only a feeder that returns a function gets called (`stdin.write` returns a
         // boolean, so the return value is not a signal by itself).
-        if (typeof cleanup === 'function') cleanup()
+        stopFeeder()
         resolve({ code, out, elapsed: Date.now() - started })
       })
       cleanup = feed(child.stdin)
@@ -5014,7 +5031,13 @@ await checkAsync('a hook does not let the host hold its turn open', async () => 
   // for node startup and the store write that the clamp also covers.
   const trickled = await withStdin((stdin) => {
     stdin.write('{"session_id":"h","hook_event_name":"Stop"')
-    const drip = setInterval(() => stdin.write(' '), 900)
+    const drip = setInterval(() => {
+      if (stdin.destroyed || stdin.writableEnded) {
+        clearInterval(drip)
+        return
+      }
+      stdin.write(' ')
+    }, 900)
     return () => clearInterval(drip)
   })
   // Same 30s allowance as the silent case and for the same reason: the drip interval

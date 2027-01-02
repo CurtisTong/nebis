@@ -550,7 +550,7 @@ test('RELEASE-003/006/007: workflow never interpolates inputs into run and gates
   assert.match(releaseYaml, /run:\s*node \.github\/scripts\/release\.mjs target/)
   assert.match(releaseYaml, /run:\s*node \.github\/scripts\/release\.mjs check-ref/)
   assert.match(releaseYaml, /fetch-depth:\s*0/)
-  assert.match(releaseYaml, /actions\/upload-artifact@[0-9a-f]{40}\s+#\s*v4/)
+  assert.match(releaseYaml, /actions\/upload-artifact@[0-9a-f]{40}\s+#\s*v(?:[4-9]|[1-9]\d+)/)
   assert.match(releaseYaml, /path:\s*release-manifest\.json/)
   assert.match(releaseYaml, /name:\s*release-manifest/)
 

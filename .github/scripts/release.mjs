@@ -919,13 +919,7 @@ async function resolveProvenanceTrustMaterial(io) {
   return null
 }
 
-async function readProvenance(pkg, io) {
-  const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
-  if (io.getProvenance) return io.getProvenance(pkg, url)
-  const response = await io.get(url, { signal: AbortSignal.timeout(20_000), redirect: 'error' })
-  if (response.status === 404) return { url, present: false, verified: false, reason: 'not-found', count: 0, predicateTypes: [] }
-  if (!response.ok) throw new Error(`${pkg.id} provenance 查询失败 HTTP ${response.status}`)
-  const body = await response.json()
+async function evaluateProvenanceBody(pkg, url, body, io) {
   const attestations = Array.isArray(body?.attestations) ? body.attestations : []
   const predicateTypes = [...new Set(attestations.map((item) => item?.predicateType).filter(Boolean))]
   const expectedRepository = io.expectedRepository
@@ -961,6 +955,16 @@ async function readProvenance(pkg, io) {
         }
       : { reason: check.reason }),
   }
+}
+
+async function readProvenance(pkg, io) {
+  const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
+  if (io.getProvenance) return io.getProvenance(pkg, url)
+  const response = await io.get(url, { signal: AbortSignal.timeout(20_000), redirect: 'error' })
+  if (response.status === 404) return { url, present: false, verified: false, reason: 'not-found', count: 0, predicateTypes: [] }
+  if (!response.ok) throw new Error(`${pkg.id} provenance 查询失败 HTTP ${response.status}`)
+  const body = await response.json()
+  return evaluateProvenanceBody(pkg, url, body, io)
 }
 
 async function verify(packages, io) {
@@ -1012,7 +1016,22 @@ async function verify(packages, io) {
     log(`${entry.id} 空缓存单装、${cli.id} 版本及初始化核验成功`)
   }
   for (const pkg of packages) {
-    provenance.set(pkg.name, await readProvenance(pkg, io))
+    if (io.getProvenance || outcomes.get(pkg.id) === 'skipped-historical') {
+      provenance.set(pkg.name, await readProvenance(pkg, io))
+    } else {
+      pending.set(pkg, '等待 provenance')
+    }
+  }
+  while (pending.size) {
+    await Promise.all([...pending.keys()].map(async (pkg) => {
+      const url = `${registry}/-/npm/v1/attestations/${encodeURIComponent(pkg.name)}@${pkg.version}`
+      const body = await read(pkg, url, 'provenance')
+      if (!body) return
+      provenance.set(pkg.name, await evaluateProvenanceBody(pkg, url, body, io))
+      pending.delete(pkg)
+    }))
+    for (const [pkg, reason] of pending) log(`${pkg.id} 等待传播，${reason}`)
+    if (pending.size) await waitForRetry()
   }
   return { outcomes, provenance }
 }
