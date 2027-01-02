@@ -6,27 +6,27 @@
 
 [English](README.md) | **简体中文**
 
-nebis 是一个本地、可审计的 **Agent Skills / Rules 安全供应链与复核闸门**。在技能发布或规则变更进入你的编码智能体（Claude Code、Codex CLI、opencode、ZCode 等）之前，内核先离线核验可查证据：受信任的 Ed25519 发布签名与整包摘要、托管团队策略准入、版本化撤销状态，以及变更提案的行为证据；每一次采纳、拒绝、撤销与分发都记入哈希链本地账本。
+nebis 是一个本地、可审计的 **Agent Skills / Rules 离线安全控制平面**。在技能发布或规则变更进入你的编码智能体（Claude Code、Codex CLI、opencode、ZCode 等）之前，内核先离线核验可查证据：受信任的 Ed25519 发布签名与整包摘要、托管团队策略准入、版本化撤销状态、导入遥测后的运行证据符合性，以及变更提案的行为证据；同时沿渐进式执行档位编译宿主原生策略——Tier 0 准入/锁定/隔离，Tier 1 宿主策略与 `PreToolUse` 钩子，Tier 2 沙箱/MCP 网关策略——并在缺失遥测时如实保持 `runtimeConformance: "unobserved"`。每一次采纳、拒绝、撤销、策略编译、导出、LKG 回滚与取证包导出都记入哈希链本地账本。
 
-它位于编码智能体之上而不替代它们，**不调用模型、不发起联网请求、默认不自动采纳任何未经审阅的改动**；既可独立运行，也可作为团队级 AI Coding Platform 的采纳子系统。
+它位于编码智能体之上而不替代它们，**不调用模型、不发起联网请求、默认不自动采纳任何未经审阅的改动**；既可独立运行，也可作为团队级 AI Coding Platform 的安全控制面与采纳子系统。
 
 ## 问题定位、适合谁与价值
 
 **问题定位。** 规则与技能通常以复制文件或粘贴聊天指令的方式进入 AI 编程工具。仅仅“安装成功”或“签名有效”，回答不了四个关键问题：审阅后改了什么、哪条团队策略批准了它、提案有哪些证据支撑，以及当前生效的是哪个可回滚版本。
 
-**适合谁。** 使用 Claude Code、Codex CLI 或 opencode、需要跨宿主共享可信规则与技能的个人与小团队；希望通过 Git+CI、MCP 与 JSON 契约嵌入离线采纳闸门的平台工程师；以及偏好本地优先、无需云账号的开发者。它**不适合**期待运行时沙箱、通用 prompt-injection 检测、自主技能生成或托管 SaaS 控制面的用户。
+**适合谁。** 使用 Claude Code、Codex CLI 或 opencode、需要跨宿主共享可信规则与技能的个人与小团队；希望通过 Git+CI、MCP 与 JSON 契约嵌入离线安全控制平面的平台工程师；以及偏好本地优先、无需云账号的开发者。它**不是**托管 SaaS 控制面，不内置内核沙箱或通用 prompt-injection 检测，也不自主生成技能；执行约束按宿主策略、`PreToolUse` 钩子与外部沙箱/网关后端渐进落地，缺失遥测始终保持 `unobserved` 而非默认符合。
 
 **价值。** 用同一道离线闸门守住发布完整性、策略准入、变更证据与审计账本——无法验证即 fail-closed 拒绝——同时保留“采集 → 复盘 → 提案”闭环，把真实失败与用户纠正沉淀为经人工审阅的规则、SOP 与技能。
 
-### 一眼看清：nebis 复核什么，又不证明什么
+### 一眼看清：控制平面复核什么，又不证明什么
 
 | 复核维度 | 离线能证明什么 | 明确**不证明**什么（边界） |
 |---|---|---|
 | **发布复核** | Ed25519 发布签名、整包 `packageDigest`（覆盖全部普通文件）、清单与 `publishedAt` 完整性 | 不证明单个作者身份，也不证明技能内容绝对无害 |
 | **策略与撤销复核** | 团队白黑名单、版本化 tombstone 撤销、跨 `project`/`user` 作用域的统一策略准入 | 无内置 RBAC/SSO；无法即时撤回已在运行中 Agent 加载的上下文 |
 | **证据复核** | 真实会话观测 `evidence[]`、前后对比（L1）或 Evaluator Contract 回放（L2） | 不证明真实业务收益（L3）；逻辑空转的自证 checker 仍是边界 |
-| **审计与恢复复核** | 哈希链 `ledger.jsonl`、外置签名 Checkpoint、事务性崩溃恢复 | 属于本地防篡改证据，不是远端公证；无法对抗本机同权限恶意进程 |
-| **运行复核（未观测）** | `runtimeConformance` 固定标注为 `unobserved`；静态发现标注 `heuristic` | 不做运行时拦截、不做宿主沙箱，也不是通用 prompt-injection 检测 |
+| **审计与恢复复核** | 哈希链 `ledger.jsonl`、外置签名 Checkpoint、事务性崩溃恢复、in-toto v1 Provenance（可选 DSSE 离线签名）与脱敏离线取证包 | 属于本地防篡改证据，不是远端公证；无法对抗本机同权限恶意进程 |
+| **运行与执行档位复核** | Tier 0 准入/锁定/隔离；Tier 1 宿主原生策略与 `PreToolUse` 钩子；Tier 2 沙箱/MCP 网关编译策略；`runtimeConformance` 在显式导入遥测前保持 `unobserved`，OTLP GenAI/MCP Span 与宿主 transcript 按诚实来源标注（`host-transcript`、`mcp-gateway`、`advisory`、`heuristic`） | transcript 提取的事件**不是**内核沙箱强制隔离；缺失遥测始终 `unobserved`；无内置常驻沙箱进程，也不是通用 prompt-injection 检测 |
 
 ## 快速上手
 
@@ -375,6 +375,7 @@ nebis remote provider doctor
 | `RECALL_STACK_TAGS` | 可选。写上本项目在用的技术栈（最多 16 个小写短名，如 `["react", "typescript"]`）。候选如果只标了别的技术栈，就不会被召回：记忆用 `stack:java` 这类标签，技能用 frontmatter 的 `stack`。没标技术栈的通用知识照常召回。 |
 | `SKILL_VERIFICATION` | 改技能时默认怎么验：`"before-after"`（默认）只要一对不一样的 `beforeAfter` 前后例子；`"replay"` 要求用 `nebis replay run` 跑出实测结果。 |
 | `SECURITY_PRESET` | 安全策略基线：`"balanced"`（默认）、`"strict"` 或 `"permissive"`；团队策略只能单调收紧，`nebis init --preset` 可写入。 |
+| `REVOCATION_MAX_AGE_HOURS` | 离线撤销新鲜度闸门：`0` 关闭（默认）；正整数（≤ `87600`）时，若团队清单 `publishedAt` 或最新撤销锚点超过该小时数，则以 `revocation-stale` 阻断准入（退出码 `3`）。团队 `policy.skills.revocationMaxAgeHours` 只能单调收紧。 |
 | `SKILL_VERIFICATION_RULES` | 可选，最多 32 条，用来给某些技能单独加严。按 `namePrefix`（技能名前缀）、`category`（分类）或 `tag`（标签）匹配，命中第一条就按它的 `require` 验；同一条规则里写多个条件要同时满足；都没命中就用 `SKILL_VERIFICATION`。 |
 | `REPLAY_REQUIRE_ISOLATION`、`REPLAY_REQUIRE_IMAGE_DIGEST`、`REPLAY_PROJECT_MOUNT` | 团队/CI 的隔离要求（前两项默认关闭；`REPLAY_PROJECT_MOUNT` 默认 `null`，可选 `"ro"` / `"snapshot"` / `"rw"`）。打开 `REPLAY_REQUIRE_ISOLATION` 后，解析为本地 shell 的任务会在执行任何命令前被拒绝；Docker 回放只能断网运行，默认只读挂载项目目录（要写构建产物就用 `"snapshot"` 临时副本，每个样本都会重建干净副本，跑完删除），禁止 `"rw"`，并在超时时强制清理残留容器。再把 `REPLAY_REQUIRE_IMAGE_DIGEST` 打开，还要求镜像固定到 `@sha256` 摘要；它只在隔离开启时生效。任务卡还支持声明 `contract`（`fixturePaths`、`evaluatorPath`、`evaluatorVersion`、`assertions`、`minAssertions`、`rejectEmptyAssertions`、`receipt`、`evaluatorDigest`、`inputDigest`、`mode`、`executionScope`），在 `replay run` 与 `accept` 之间锁定测试夹具/评估脚本输入并要求断言回执。L2 还要求独立且由内核直接执行的评估器：必须声明 `evaluatorPath` 且内核直接启动经摘要校验的评估器快照（没有 `evaluatorPath` 的命令自报回执按 `replay-evaluator-self-reported` 拒绝）；`mode` 可显式声明 `independent` / `self-reported` / `legacy`（未知键拒绝），`executionScope` 为 `both`（默认）或 `candidate-only`。 |
 | `REPLAY_ALLOW_LEGACY_EVALUATOR`、`REPLAY_SAMPLE_ISOLATION`、`REPLAY_MIN_PASS_DELTA`、`REPLAY_ALPHA`、`REPLAY_ORDER_SEED` | Replay Evaluator Contract/统计配置。`REPLAY_ALLOW_LEGACY_EVALUATOR`（`false`）允许无断言/回执的旧卡保留旧 L2 行为，并在 run 记录 `evaluator.legacyAllowed`；`REPLAY_SAMPLE_ISOLATION`（`false`）让每个本地样本在独立工作区副本中运行，否则共享工作区被改写会记 `replay-state-contaminated`；`REPLAY_MIN_PASS_DELTA`（`null`）为 exit/binary 卡预注册最小通过率差；`REPLAY_ALPHA`（`0.05`，校验 `> 0` 且 `≤ 0.05`）是记录在 run 上的单侧显著性水平；`REPLAY_ORDER_SEED`（`null`）为平衡样本顺序设种子（卡片 `order_seed` 优先）。由本内核写入的 run 按它记录的参数（`alpha`、`minPassDelta`、legacy `sigmaMultiplier`）判定，不受之后修改配置影响；缺少这些字段的更早 run 的 legacy 规则回退到当前配置。 |
@@ -426,10 +427,11 @@ nebis remote provider doctor
 离线内核新增 RFC-0005 控制面原语，同时保持 `@nebis/cli` 零网络、零模型调用、零常驻进程的边界：
 
 - `nebis init --preset <strict|balanced|permissive>` 写入 `SECURITY_PRESET`；`nebis remote team validate --explain` 输出单调继承的预设基线、显式覆盖与生效策略。
-- `nebis skills pin|unpin|verify|quarantine|unquarantine|ingest` 管理本地 lockfile、依赖图、能力清单、运行证据导入与原子隔离/撤销文件。
-- `nebis export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|all>` 离线编译宿主/沙箱策略文件（默认预览，`--write` 写入），`nebis report --skill-admissions --provenance` 生成离线准入 provenance。
+- `nebis skills pin|unpin|verify|quarantine|unquarantine|ingest` 管理本地 lockfile、依赖图、能力清单、运行证据导入与原子隔离/撤销文件；`nebis skills draft-caps` 推导最小权限能力草稿；`nebis skills rollback <name> --reason <text> [--write]` 回滚到最近一份已验证 LKG 快照（每个技能保留最新 5 份）并更新 `skills.lock.json`；`nebis skills forensics <name> [--out <path>] [--write]` 导出脱敏离线取证 zip。
+- `nebis skills ingest --file <path>` 支持 SARIF/advisory JSON、运行事件 JSON/JSONL、OTLP JSON GenAI/MCP Span（`resourceSpans`）以及 Claude Code / Codex transcript JSONL；transcript 事件带 `detail: "host-transcript:…"`，不冒充内核沙箱强制隔离。
+- `nebis export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|opencode|codex-rules|openshell-v1|mcp-cedar|all|all-extended>` 离线编译宿主/沙箱策略文件（默认预览，`--write` 写入），`nebis report --skill-admissions --provenance` 生成离线 in-toto Statement v1 准入声明（加 `--private-key <pem> [--key-id <id>]` 附加离线 Ed25519 DSSE `provenanceEnvelope`，`--sbom` 生成 CycloneDX 1.6）。
 - `nebis export --apply-host-policy` 预览或写入 Tier 1 宿主原生策略条目（既有文件备份为 `.bak`，保留未托管条目，`--uninstall` 仅移除 nebis 托管项）；`nebis ui` / `nebis-ui` 提供「安全控制面 / Control Plane」视图与两步确认的隔离/解除隔离桥接；`npm run verify:runtime-backends` 运行离线 OpenShell/Conduit 回环校验（外部二进制探测模式缺失时如实标记 `skipped`）；详见[5 分钟 CI 控制平面快速上手](docs/guides/ci-control-plane-quickstart.zh-CN.md)。
-- 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。
+- 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`，OTLP Span 与宿主 transcript 保持带来源标签的证据而非内核沙箱强制隔离；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
 
@@ -537,7 +539,7 @@ nebis remote provider doctor
 
 - **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。已记录指标见 [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md)。
 - **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。
-- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 固定为 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
+- **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 在显式导入运行遥测前保持 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放要求独立且由内核直接执行的 Evaluator Contract（`contract.assertions` + 由内核从经摘要校验的快照直接执行的 `evaluatorPath` + 绑定 evaluator/输入摘要的 `nebis-evaluator-receipt/v1` 回执；没有 `evaluatorPath` 的自报回执 fail closed），检查 `candidateHash`、非零退出、平衡随机顺序、工作区状态隔离和重复次数，按记录样本重算 verdict、把整条 run 的 `runDigest` 绑定到哈希链账本、用执行前后 `inputDigest` 绑定声明的 evaluator/fixture 输入，选择历史改为读取账本（删除 run 文件不会重置 attempt）；无 `runDigest` 或无断言/回执的旧 run 不再静默作为 L2。exit/binary 闸门使用单侧 Fisher 精确检验（或预注册 `min_pass_delta`），number/ratio 使用 Welch t 与稳健统计/离群点警告。契约证明断言、回执和输入绑定存在，但仍无法证明断言测对了行为、无法发现刻意保持一致的“恒成功”检查器，也无法发现语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
 - **容器隔离与测试范围**：回放默认只把白名单里的环境变量带进容器。通过 `nebis replay run` 执行未隔离的 `local` 回放必须显式传入 `--allow-unsafe-local`；打开 `REPLAY_REQUIRE_ISOLATION` 后，即使传入该参数，解析为本地执行器的任务也会在启动任何命令前被拒绝。Docker 回放断网运行，默认只读挂载项目目录（要写东西就用 `"snapshot"` 临时副本），并固定加上 `cap-drop ALL`、`security-opt no-new-privileges`、`pids-limit 256`、`memory 1g`。`executor.args` 里的资源参数有上限（`cpus` ≤ 8、`memory` ≤ 8g、`memory-swap` ≤ 16g 且不小于 `memory`、禁止 `-1`、`pids-limit` ≤ 1024、`shm-size` ≤ 1g、`ulimit` 只允许 `nofile`/`nproc` 且不超过 65536）。能力丢弃由内核控制，`executor.args` 不能覆盖这条 `cap-drop` 基线。每个基线和候选样本都会从 Git 已跟踪文件重建一份干净快照，避免前一个样本污染后一个；未跟踪的自定义凭证文件不会被复制，`executor.snapshot.exclude` 可以再排除已跟踪文件，非 Git 目录若未用 `executor.snapshot.include` 指明要复制的文件会直接拒绝。GitHub Actions 会用真实 Docker daemon 跑正/负向集成测试（`NEBIS_TEST_DOCKER=1`）。

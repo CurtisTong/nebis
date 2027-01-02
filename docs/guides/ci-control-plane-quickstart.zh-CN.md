@@ -3,10 +3,10 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | GUIDE-CI-CONTROL-PLANE |
-| **状态** | Active（2027-01-01；对应 RFC-0005 / SPEC-29 ~ SPEC-37） |
+| **状态** | Active（2027-01-02；对应 RFC-0005 / RFC-0006，SPEC-29 ~ SPEC-43） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
-| **目标** | 5 分钟内把 `nebis` 的策略预设、准入诊断与离线 provenance 接进 CI |
-| **相关入口** | [GitHub Actions 模板](../templates/github-actions-nebis-gate.yml) · [GitLab CI 模板](../templates/gitlab-ci-nebis-gate.yml) · [试用反馈表与试点证据采集](../pilot-feedback-template.zh-CN.md) · [RFC-0005 控制平面](../rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [团队 Git 仓库接入指南](../team-git-repo.zh-CN.md) · [文档索引](../README.md) |
+| **目标** | 5 分钟内把 `nebis` 的策略预设、准入诊断、CycloneDX SBOM 与离线 provenance 接进 CI |
+| **相关入口** | [GitHub Actions 模板](../templates/github-actions-nebis-gate.yml) · [GitLab CI 模板](../templates/gitlab-ci-nebis-gate.yml) · [试用反馈表与试点证据采集](../pilot-feedback-template.zh-CN.md) · [RFC-0005 控制平面](../rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006 协议对齐与全链路增强](../rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [团队 Git 仓库接入指南](../team-git-repo.zh-CN.md) · [文档索引](../README.md) |
 
 > **这份指南证明什么**：在团队仓库中可复现地运行三条离线门禁（`remote team validate --explain`、`doctor --skills --strict`、`report --skill-admissions --provenance`），产出 `nebis-admission-provenance/v1` JSON，并正确理解成功与拒绝退出码。
 >
@@ -61,21 +61,37 @@ nebis report --skill-admissions --provenance --json > admission-provenance.json
 在团队仓库根目录（或已 `init` 的项目目录）依次运行：
 
 ```bash
-# 1) 锁定并校验本地技能（strict 预设下未锁定技能会触发拒绝）
+# 1) 存量技能冷启动：推导最小权限能力清单草稿（人工审阅后再锁定）
+nebis skills draft-caps
+nebis skills draft-caps --write
+
+# 2) 锁定并校验本地技能（strict 预设下未锁定技能会触发拒绝；也支持 --file <mcp-tools.json> 锁定 MCP 工具防 Rug-Pull）
 nebis skills pin --write
 nebis skills verify
 
-# 2) 离线编译 Tier 1 / Tier 2 宿主策略文件（预览可去掉 --write）
-nebis export --policy-target all --write
-# 2b) 受控接线 Tier 1 宿主策略（默认预览；既有文件保留 .bak；--uninstall 仅移除托管项）
-nebis export --tool claude-code --policy-target claude-code --apply-host-policy --write
+# 3) 离线编译 Tier 1 / Tier 2 宿主与原生协议策略（all 为 5 核心目标；all-extended 含 opencode/codex-rules/openshell-v1/mcp-cedar）
+nebis export --policy-target all-extended --write
+# 3b) 一站式 setup 或受控接线 Tier 1 宿主策略（默认预览；既有文件保留 .bak；--uninstall 仅移除托管项）
+nebis setup --tool claude-code --preset strict --write
+nebis export --tool codex --policy-target codex-rules --apply-host-policy --write
 
-# 3) 同步运行 CI 的三条离线门禁
+# 4) 同步运行 CI 的离线门禁，以及可选 CycloneDX 1.6 SBOM 与离线 Ed25519 DSSE 签名
 nebis remote team validate --dir . --explain --json
 nebis doctor --skills --strict --json
-nebis report --skill-admissions --provenance --json > admission-provenance.json
+nebis report --skill-admissions --provenance --sbom --json > admission-provenance-sbom.json
+# 可选：复用外部 Ed25519 私钥离线签发 DSSE 信封（严禁把私钥提交进仓库）
+nebis report --skill-admissions --provenance --private-key /path/to/ed25519.pem --key-id ci-key-1 --json > admission-dsse.json
 
-# 4) 30 秒隔离演示完整闭环（临时目录，自动清理，不触碰当前项目）
+# 5) 可选：在 CI 中把 CycloneDX SBOM 交给外部 osv-scanner 扫描并将 SARIF 喂回 nebis（仅作 advisory 证据）
+# osv-scanner scan --sbom admission-sbom.cdx.json --format sarif > osv.sarif
+# nebis skills ingest --file osv.sarif --write
+
+# 6) 事故止损、LKG 回滚与脱敏取证包
+# nebis skills quarantine <name> --reason 'incident-123' --write   # 自动联动刷新已编译策略与宿主接线
+# nebis skills rollback <name> --reason 'restore-lkg' --write      # 验真恢复上一锁定快照
+# nebis skills forensics <name> --write                            # 导出脱敏离线取证 zip
+
+# 7) 30 秒隔离演示完整闭环（临时目录，自动清理，不触碰当前项目）
 nebis demo --mode control-plane --locale zh
 ```
 

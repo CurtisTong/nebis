@@ -154,6 +154,16 @@ node scripts/verify-host-e2e.mjs all --json
 
 说明：从 DSH 默认工作区发起首轮时，因临时记忆记录的项目路径与 DSH 工作区不一致，hook 返回 `no-match`（未注入）；在 DSH 默认工作区对应的项目下补充 3 条记忆后，下一轮真实会话成功注入并写入 `stats/recalls`。这验证了用户库按项目上下文筛选的行为，不是 hook 失败。`检查状态` 按钮已点击，但在本次隔离环境中未观察到额外的状态结果，不将其计入通过项。
 
+### 3.7 RFC-0006 原生策略协议真机隔离验真（2027-01-02，脱敏）
+
+2027-01-02 在隔离临时项目与独立 `HOME`/`CODEX_HOME`/`XDG_*` 目录中，使用当前源码版 CLI 与本机真实宿主可执行文件验证 RFC-0006 编译并接线的 Tier 1 原生策略文件（不触碰个人配置与存储，不改写 P0-06 宿主支持等级）：
+
+| 宿主 | 版本与隔离命令 | 脱敏实测结果与校准 | 边界说明 |
+| --- | --- | --- | --- |
+| Codex CLI | `0.179.0`（`codex execpolicy check --pretty --rules .codex/rules/nebis.rules -- <cmd>`） | `strict` 与 `balanced` 预设下编译生成的 `.codex/rules/nebis.rules` 均被真实 Codex CLI 零报错解析：`npm test` 判定 `allow`，`sudo ls`、`rm -rf /`、`curl https://example.com`、`ssh host` 均命中对应 `prefix_rule` 并判定 `forbidden`。 | 验证的是 Starlark `execpolicy` 静态规则解析与决策匹配，不含真实模型调用或网络请求。 |
+| opencode | `2.6.4`（`opencode debug config --standalone` 与 `opencode debug agents --standalone`） | 合并后的 `opencode.json` 被真实 OpenCode `2.6.4` 零报错加载；实测发现 `policies` 仅保留 `skill.use` 等策略动作并忽略 `read`/`write`，且 `build` agent 原生生效动作包含 `skill` 与 `edit`（自动展开 `~`）。据此已校准 `compileOpencode` 在 `permissions` 增补被拒/隔离技能的 `action: "skill"` 与敏感路径 `action: "edit"` 拒绝规则，并在隔离 quarantine 联动刷新后于真实 `build.permissions` 确认生效。 | 验证的是真实宿主的 `opencode.json` 解析与 `build` agent 最终权限合成，不代表真实交互式工具执行阻断测试或自动召回注入。 |
+| Claude Code / OpenShell | 本机未安装（`claude not found` / `openshell not found`） | 未实测（诚实保持待测状态，不以离线夹具替代）。 | 需在安装对应二进制的环境按 `TODO-2027-01-01` 补跑。 |
+
 ---
 
 ## 4. 后续复核与新增宿主核对清单

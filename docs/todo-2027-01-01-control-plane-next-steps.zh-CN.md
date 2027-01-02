@@ -1,13 +1,13 @@
-# nebis 后续待办任务清单（RFC-0005 落地后）
+# nebis 后续待办任务清单（RFC-0005 / RFC-0006 落地后）
 
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | TODO-2027-01-01 |
-| **状态** | Active（按优先级跟踪） |
-| **基线提交** | `c18d1be`（`v0.6.9` + `RFC-0005` / `SPEC-29` ~ `SPEC-37` 已合入 `main`） |
-| **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
+| **状态** | Active（2027-01-02 更新，按优先级跟踪） |
+| **基线** | `v0.6.9` + `RFC-0005`（`SPEC-29` ~ `SPEC-37`）+ `RFC-0006`（`SPEC-38` ~ `SPEC-43`） |
+| **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006](./rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
 
-> **口径说明**：`SPEC-29` ~ `SPEC-37` 的离线控制平面代码、测试、CI 模板、试点采集脚本与文档均已完成并推送至 `main`。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
+> **口径说明**：`SPEC-29` ~ `SPEC-43` 的离线控制平面代码、测试、CI 模板、试点采集脚本与文档均已完成并通过全仓验收（含本机隔离实测 Codex CLI `0.179.0` `execpolicy check` 与 OpenCode `2.6.4` `debug config/agents` 协议校准）。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
 
 ---
 
@@ -20,6 +20,10 @@
 - [x] **SPEC-33**：传递依赖闭包校验（环/缺失/隔离/拒绝/锁漂移）、损坏隔离记录 fail-closed、`export --pack`/`recall`/`skills` 一致隐藏与 `doctor --strict` / `status` 可观测性
 - [x] **SPEC-34 / SPEC-35**：Tier 1 宿主原生策略受控接线（`export --apply-host-policy` + `.bak` + `--uninstall`）与 Tier 2 后端回环验证脚本（`scripts/verify-runtime-backends.mjs`）
 - [x] **SPEC-36 / SPEC-37**：`nebis ui` / `nebis-ui` 控制面面板与两步隔离写回桥接、Windows 路径与 junction 加固、`windows-e2e` CI 矩阵扩展、30 秒控制面演示（`demo --mode control-plane`）、5 分钟 CI 模板与试点证据采集脚本（`scripts/collect-pilot-evidence.mjs`）
+- [x] **SPEC-38 / SPEC-39**：真实执行面协议对齐（Claude Code `sandbox` 块、`openshell-v1` 官方 YAML、`codex-rules` Starlark、`opencode` V2 有序权限、`mcp-cedar` ToolHive Cedar）、隔离/解除隔离联动刷新策略与宿主配置、`REVOCATION_MAX_AGE_HOURS` 离线撤销新鲜度闸门
+- [x] **SPEC-40 / SPEC-41**：Tier 1.5 `PreToolUse` 离线确定性拦截与会话内即时 Kill-Switch、`skills draft-caps` 最小权限能力草稿推导、`setup --preset` 一站式控制面引导（无宿主名硬编码分支）
+- [x] **SPEC-42 / SPEC-43**：MCP Tool Pinning 防 Rug-Pull、`pnpm`/`yarn`/`uv`/`poetry` 锁文件与外部 `skills-lock.json` 交叉校验、Unicode/Bidi/混淆脚本启发式、CycloneDX 1.6 SBOM（`report --skill-admissions --sbom`）、OTel GenAI/MCP 与宿主 Transcript 运行证据桥接、技能级 LKG 回滚（`skills rollback`）、脱敏离线取证包（`skills forensics`）与 in-toto v1 / Ed25519 DSSE Provenance 签名
+- [x] **本机真机协议校准（2027-01-02）**：隔离实测 Codex CLI `0.179.0` `codex execpolicy check` 解析 `.codex/rules/nebis.rules`（放行/禁止准确匹配）；隔离实测 OpenCode `2.6.4` `debug config/agents --standalone` 并据此校准 `compileOpencode` 增补 `skill` 与 `edit` 拒绝规则；`windows-e2e` CI 矩阵已补齐 `SPEC-38` ~ `SPEC-43`
 
 ---
 
@@ -66,8 +70,8 @@
 - [ ] **外部扫描器 SARIF 真机样例回归**：使用真实 Cisco Skill Scanner / Snyk Agent Scan 产出的脱敏 SARIF 2.1.0 文件，验证 `nebis skills ingest` 的规则映射、技能路径提取与 `advisory` 展示准确性。
 
 ### 2.2 宿主策略接线与多宿主扩展
-- [ ] **验证 Claude Code / Codex 真机读取编译策略**：在真机运行 `nebis export --tool claude-code --policy-target claude-code --apply-host-policy --write` 后，实际触发 Claude Code 验证 `.claude/settings.local.json` 的 `permissions.allow` / `deny` 生效情况，并根据最新宿主 schema 校正规则语法。
-- [ ] **opencode / 其他宿主原生策略映射评估**：在 opencode 2.x 提供稳定工具权限配置 schema 后，评估将 `opencode` 纳入 Tier 1 `--apply-host-policy` 目标。
+- [ ] **验证 Claude Code 真机读取编译策略与 `PreToolUse` 实时拦截**：在装有 Claude Code CLI 的机器运行 `nebis setup --tool claude-code --preset strict --write`，实际触发 Claude Code 验证 `.claude/settings.local.json` 的 `permissions`、`sandbox` 块与 `PreToolUse` 钩子拦截效果，并根据最新宿主 schema 校正规则语法。
+- [x] **Codex `execpolicy` 与 opencode 2.6.4 原生策略协议真机校准**：已于 2027-01-02 在隔离环境通过 `codex execpolicy check`（`0.179.0`）与 `opencode debug config/agents --standalone`（`2.6.4`）验证，并同步校准 `compileOpencode`；后续在真实交互式工具执行轮次中继续补充实测证据。
 
 ### 2.3 真实用户首次体验与效果评估（L3）
 - [ ] **真实新用户 15 分钟首次闭环测试**：按 [首次使用闭环指南](./guides/first-value.zh-CN.md) 与 `nebis demo --mode control-plane` 收集外部新用户的耗时、概念负担与报错清晰度反馈，精简冗余提示。
@@ -81,8 +85,7 @@
 
 - [ ] **独立可选外围伴侣包（仅当试点团队明确提出“一键拉起沙箱/网关”需求时）**：
   - 沿用 `@nebis/provider-gbrain` / `@nebis/dsh` / `@nebis/opencode` 的协议解耦模式，另立独立包（如 `@nebis/runtime-openshell`、`@nebis/gateway-mcp`），由外围包消费 `<store>/policies/` 与 `<store>/policies/revoked-tokens.json` 并回灌运行日志至 `nebis skills ingest`，严禁引入 `@nebis/cli` 内核。
-- [ ] **离线 Provenance 外部签名与 Sigstore/Cosign 互操作**：
-  - 为 `nebis report --skill-admissions --provenance` 产出的 `nebis-admission-provenance/v1` 增加离线 Ed25519 签名命令选项（复用 `ops ledger checkpoint` 的外部密钥模式）或 CI 侧 Cosign/in-toto DSSE 封装模板。
+- [x] **离线 Provenance 外部 Ed25519 DSSE 签名**（已在 SPEC-43 落地：`report --skill-admissions --provenance --private-key <pem> --key-id <id>`）；后续按需补充 CI 侧 Cosign / Sigstore `attest-blob` 互操作模板。
 - [ ] **跨项目/跨团队集中策略看板数据契约（面向 AI Coding Platform）**：
   - 扩展 [平台集成契约](./platform-integration.zh-CN.md)，把 `securityControlPlane`、`policyDecisionChain` 与 `admission-provenance/v1` 纳入平台消费面标准 schema。
 - [ ] **大规模存储索引评估**：仅当真实存储规模超过当前性能基线（`20k` 记忆 / `80k` 账本行，`npm run bench`）时，再评估是否引入可重建的派生索引。

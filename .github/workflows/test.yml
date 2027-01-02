@@ -42,11 +42,13 @@ jobs:
         run: npm run quality
       - name: kernel stays offline
         # A gate on the letters "http" is not a gate on the network. The launchd
-        # plist `schedule --emit` prints carries Apple's DTD URL, and the inline
-        # SVG data URI in `assets-ui.mjs` carries the W3C SVG XML namespace: both
-        # are static XML identifiers, not requests. The check looks for what could
-        # actually reach the network — the APIs and the imports — plus any URL,
-        # with those two XML identifiers named as the only exceptions.
+        # plist `schedule --emit` prints carries Apple's DTD URL, the inline
+        # SVG data URI in `assets-ui.mjs` carries the W3C SVG XML namespace, and
+        # the in-toto Statement v1 `_type` in `skill-admission.ts` carries the
+        # in-toto schema URI: all three are static protocol identifiers, not
+        # requests. The check looks for what could actually reach the network —
+        # the APIs and the imports — plus any URL, with those three static
+        # identifiers named as the only exceptions.
         run: |
           set -eu
           test -d packages/cli/dist
@@ -54,7 +56,7 @@ jobs:
             --include='*.ts' --include='*.js' --include='*.mjs' --include='*.cjs' \
             --exclude='*.d.ts' --exclude='*.map' \
             packages/cli/src packages/cli/dist packages/cli/bin \
-            | grep -vE "PropertyList-1\.0\.dtd|http://www\.w3\.org/2000/svg" || true)
+            | grep -vE "PropertyList-1\.0\.dtd|http://www\.w3\.org/2000/svg|https://in-toto\.io/Statement/v1" || true)
           if [ -n "$hits" ]; then
             echo "kernel source must not contain network calls:" >&2
             printf '%s\n' "$hits" >&2
@@ -457,6 +459,9 @@ jobs:
         run: |
           node --test packages/cli/test/spec-29-policy-presets-and-decision-chain.mjs packages/cli/test/spec-30-deps-lock-capabilities.mjs packages/cli/test/spec-31-policy-compiler.mjs packages/cli/test/spec-32-runtime-evidence-and-quarantine.mjs packages/cli/test/spec-33-hardening-and-closure.mjs packages/cli/test/spec-34-host-policy-wiring.mjs packages/cli/test/spec-35-runtime-backend-roundtrip.mjs packages/cli/test/spec-36-ui-control-plane.mjs packages/cli/test/spec-37-windows-paths-and-ci.mjs
           node scripts/verify-runtime-backends.mjs --json
+      - name: Windows RFC-0006 control-plane suites
+        run: |
+          node --test packages/cli/test/spec-38-native-protocol-alignment.mjs packages/cli/test/spec-39-quarantine-policy-sync-and-freshness.mjs packages/cli/test/spec-40-pre-tool-use-guard.mjs packages/cli/test/spec-41-cap-draft-and-unified-setup.mjs packages/cli/test/spec-42-mcp-pinning-stego-sbom.mjs packages/cli/test/spec-43-otel-transcript-lkg-forensics-dsse.mjs
       - name: Windows control-plane round-trip (paths with spaces, pin, policy-wire, quarantine)
         shell: pwsh
         run: |
