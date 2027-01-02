@@ -12,7 +12,7 @@ license: MIT
 
 | 用户意图 | 操作与停止条件 |
 | --- | --- |
-| 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD` 适用边界、召回别名与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
+| 直接记一条经验或技能 | `nebis add "经验内容"`（一步记录、采纳并导出；记忆支持 `--when <text>`、`--not-when <text>`、`--tags a,b`、`--aliases a,b`、`--valid-until YYYY-MM-DD`、`--ttl <days>` 适用边界、召回别名与有效期；`--draft` 仅留待审，`--skill <name> [--file <path>]` 记技能，不接受记忆边界参数）。 |
 | 查看今日待办 / 审阅 | `nebis today`（汇总待审提案、重复纠正与知识复核优先动作）。 |
 | 任务开始前查经验 | `nebis recall --json -- "任务关键词"`（默认 3 条）。不触发复盘批次；无命中直接继续任务。 |
 | 查看/导出 AI 资产库 | `nebis ui --locale zh` 看摘要；加 `--write` 保存离线交互 HTML（`--examples` 看研发+职能示例，含「健康与冲突」、版本 Diff、「安全控制面 / Control Plane」与「审计与退场」只读视图）；`nebis-ui` 启动本机回环写回页面（记忆可填适用边界/有效期，支持两步确认的导出、知识治理、审计回滚与隔离/解除隔离桥接，永不 `--force`）。 |

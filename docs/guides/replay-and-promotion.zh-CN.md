@@ -254,6 +254,33 @@ L3 记录必须能回答：
 
 `eval-e2e` 的 `verification` 叠加字段在满足条件时返回 `level: "L3"`、`status: "verified-effect"`、`verified: true`、`boundary` 与 `evidence`（含 `driver`、`causalValidity`、`heldOut`、`tasks`、`runsPerTask`、`control`、`treatment`、`results`）。`run-all.mjs` 始终是 mock；其报告中的 `verification`（若包含）只能是 `not-claimed (mock-non-causal)`。
 
+### 三臂任务效果评价（SPEC-48）
+
+除两臂 OFF/ON 对照外，真实任务效果还需要在**同一任务**上比较三组条件，以分离知识复用收益与完整安全控制面的收益/开销：
+
+| 实验臂 | 条件 | 作用 |
+| --- | --- | --- |
+| `no-nebis` | 基线：不接入 nebis 知识 | 测量基线任务成功率、重复错误、人工干预与耗时 |
+| `knowledge-only` | 仅复用 nebis 知识/技能，不启用完整安全控制面 | 量化知识复用净收益 |
+| `full-nebis` | 知识复用 + 策略/准入/证据链控制面 | 量化完整产品收益与安全拦截/误拦开销 |
+
+#### 记录协议与运行方式
+
+- 评价引擎位于 `benchmarks/eval-task-effect.mjs`（协议常量 `TASK_EFFECT_SCHEMA = "nebis-task-effect/v1"`，纯确定性、零依赖、无网络或模型调用），**不是**新的 CLI 命令，也不恢复 RFC-0002 已移除的命令。
+- 每条 JSONL 试验记录至少包含：`taskId`、`taskDifficulty`、`host`、`hostVersion`、`modelId`、`evidenceClass`、`repeatIndex`、`orderSeed`、`arm`、`passed`、`repeatedErrors`、`totalErrors`、`humanInterventions`、`durationMs`、`tokens`、`securityRefusals`、`expectedSecurityRefusals`、`falsePositiveBlocks`、`knowledgeUsed`。
+- 同一 `taskId` 的三臂必须匹配 `host`、`hostVersion`、`modelId`、`taskDifficulty`；不一致会记录 `confoundingIssues[]` 并标记 `controls.confounded: true`，任何收益/回归显著结论都会被禁止并输出 `confounded`。每个实验臂配对试验少于 5 条时标记 `controls.underpowered: true`，结论为 `inconclusive`。显著性使用确定性单侧 Fisher exact（任务通过率）与 Welch's t（耗时/Token/人工干预等连续指标）。
+- 知识归因对每条 `knowledgeUsed` 计算 `effective` / `neutral` / `harmful`，按臂汇总输出 `byArm`，按难度分层输出 `byDifficulty`，并给出 `knowledgeOnlyVsBaseline`、`fullNebisVsBaseline`、`fullNebisVsKnowledgeOnly` 成对增量。
+- 运行命令（默认读取 `benchmarks/e2e/task-effect-sample.jsonl`）：
+
+```bash
+npm run eval:task-effect -- --json
+npm run eval:task-effect -- --markdown
+node scripts/run-task-effect-eval.mjs --file <真实三臂记录.jsonl> --json
+```
+
+- 示例数据 `benchmarks/e2e/task-effect-sample.jsonl` 包含 6 个覆盖 `easy` / `medium` / `hard` 的三臂合成任务（共 18 条记录），所有记录显式标注 `evidenceClass: "synthetic-offline"`。它只验证统计、混淆变量控制与归因链路，**不是真实模型结果，也不是 L3 证据**；Markdown 报告顶部会醒目标注 `evidenceClass`，不得把 `synthetic-offline` 写成真实 L3。
+- 真实三臂试验记录必须显式使用 `evidenceClass: "real-task-l3"`，并保留匹配的模型/宿主版本、随机顺序种子、原始逐次记录与任务集；当前仓库尚未收集真实模型三臂 L3 数据，因此任何合成的默认报告都不构成 L3 效果证明。
+
 ## Promotion：跨项目提升与晋级评估
 
 ### CLI `promote`
@@ -305,6 +332,7 @@ Registry 侧用 `nebis-registry plan --json` / `nebis-registry publish --json` �
 | `replay run/show/list --json` | `verification.level` / `verification.evidence` | `L2`（`verdict: "improved"`）或 `unverified`（`tie`/`regressed`） | `runId` / `taskId` / `verdict` / `candidateHash` / `taskHash`；**不落盘** |
 | `promote --json` | `promotions[].verificationTier` | T0/T1 | `sources[].evidenceCount` |
 | `benchmarks/eval-e2e.mjs --json` | `verification.level` | L3 或 `not-claimed` | `verification.evidence`（`effect-benchmark`） |
+| `benchmarks/eval-task-effect.mjs` / `scripts/run-task-effect-eval.mjs --json` | `verdict`、`controls`、`deltas.*.verdict` | `synthetic-offline` / `real-task-l3` 证据类别；`significant-improvement` / `inconclusive` / `confounded` / `regressed` | `byArm`、`byDifficulty`、`deltas`、`attribution`、`confoundingIssues` |
 
 ## 证据边界与常见误读
 
@@ -322,5 +350,6 @@ Registry 侧用 `nebis-registry plan --json` / `nebis-registry publish --json` �
 - 验证契约与证据指针：`packages/cli/src/verification-contract.ts`、`packages/cli/src/proposal-validate.ts`、`packages/cli/src/knowledge-state.ts`
 - Replay verification overlay：`packages/cli/src/commands-replay.ts`、`packages/cli/src/replay.ts`
 - L3 报告 overlay：`benchmarks/eval-e2e.mjs`
-- 测试：`packages/cli/test/verification-contract.mjs`、`replay-contract.mjs`、`effectiveness-verification.mjs`、`knowledge-state.mjs`、`knowledge-lifecycle.mjs`、`json-contract.mjs`
+- 三臂任务效果评价：`benchmarks/eval-task-effect.mjs`、`scripts/run-task-effect-eval.mjs`、`benchmarks/e2e/task-effect-sample.jsonl`
+- 测试：`packages/cli/test/verification-contract.mjs`、`replay-contract.mjs`、`effectiveness-verification.mjs`、`knowledge-state.mjs`、`knowledge-lifecycle.mjs`、`json-contract.mjs`、`spec-48-task-effect-evaluation.mjs`
 - 基准说明：`benchmarks/README.md`（基线对照与 mock 边界）

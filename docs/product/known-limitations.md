@@ -2,7 +2,9 @@
 
 **English** | [简体中文](./known-limitations.zh-CN.md)
 
-This page consolidates what `nebis` explicitly does **not** prove, guarantee, or support. It mirrors the Chinese catalog [known-limitations.zh-CN.md](./known-limitations.zh-CN.md).
+**Applies to:** CLI `0.7.0-beta.1` / offline kernel (zero network, zero model calls, no daemons).
+
+This page consolidates what `nebis` explicitly does **not** prove, guarantee, or support. It mirrors the Chinese catalog [known-limitations.zh-CN.md](./known-limitations.zh-CN.md). Related: [Scenario validation standard](./scenario-validation.md) · [Runtime evidence & controls](../testing/runtime-conformance.md) · [Team onboarding](../guides/team-onboarding.md) · [Troubleshooting](../operations/troubleshooting.md).
 
 ---
 
@@ -29,6 +31,32 @@ This page consolidates what `nebis` explicitly does **not** prove, guarantee, or
 - **Windows unverified on real hardware**: Windows-specific code paths (junctions, `cmd.exe`, quoting) are tested via macOS/CI smoke checks and have not been validated end-to-end on real Windows hosts with coding agents.
 - **Node.js baseline**: All 7 workspace packages require Node `>=20`; Node `<20` is unsupported. CI covers Node 20/22 and releases use Node 24; not every Node major was re-run locally.
 - **External pilot gate**: Real independent team pilots (RFC-0003 Stage 1→2 gate) and external new-user 15-minute trials remain uncollected.
+
+### Unified host capability matrix and degradation standards (SPEC-45)
+
+The single source of truth is `HostCapabilityMatrix` and `HostDegradationRule[]` in `packages/cli/src/adapters-catalog.ts` (helpers `hostCapabilityMatrixOf` / `hostDegradationOf`). `nebis adapters --json`, the `nebis adapters` text summary, and `nebis doctor --json` `adapters[]` expose the same `capabilityMatrix` and `degradation` while preserving `tier`, `capabilityLevel`, and `capabilities`. Support levels and measured evidence remain governed by `SUPPORT_LEVELS` and `VERIFICATION`; this matrix does not promote any host (Cursor stays `preview`).
+
+| Host | supportedHooks | preExecutionBlock | postExecutionCapture | contextInjection | realtimeRevocation | taskIsolation | policyCompileTargets | supportsPreToolGuard |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claude-code` | `SessionEnd`, `UserPromptSubmit`, `PostToolUse`, `PreToolUse` | `native-hook` | `native-hook` | `auto-hook` | `pre-tool-guard` | `host-sandbox` | `claude-code` | `true` |
+| `codex` | `SessionEnd`, `UserPromptSubmit` | `host-policy` | `native-hook` | `auto-hook` | `next-session-export` | `external-replay-docker` | `codex`, `codex-rules` | `false` |
+| `opencode` | — | `host-policy` | `plugin` | `exported-skill-only` | `next-session-export` | `external-replay-docker` | `opencode` | `false` |
+| `zcode` | `Stop`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `none` | `native-hook` | `auto-hook` | `next-session-export` | `external-replay-docker` | — | `false` |
+| `deepseek-harness` | — | `none` | `plugin` | `plugin-middleware` | `next-session-export` | `external-replay-docker` | — | `false` |
+| `workbuddy` | — | `none` | `mcp-agent` | `manual-recall` | `manual-reupload` | `external-replay-docker` | — | `false` |
+| `cursor` | `sessionEnd` | `none` | `native-hook` | `manual-recall` | `next-session-export` | `external-replay-docker` | — | `false` |
+
+Degradation standards and fallbacks:
+
+| Host | Limited capability | Limitation and degradation | Fallback and user action |
+| --- | --- | --- | --- |
+| `claude-code` | `preExecutionBlock` | `disableAllHooks` turns every hook into a no-op, so the `PreToolUse` guard cannot block. | Respect the explicit opt-out without overwriting it; re-enable hooks and keep the PreToolUse guard wired with `nebis setup --tool claude-code --write`. |
+| `codex` | `preExecutionBlock` / `postExecutionCapture` / `realtimeRevocation` | No live `PreToolUse` interception; `UserPromptSubmit` and `SessionEnd` are silent no-ops until trusted in `/hooks`, and trust is bound to the command hash; revocation applies on the next export/session. | Rely on compiled `codex` / `codex-rules` policy plus external replay Docker isolation; trust both hooks in `/hooks` and re-trust after command changes; run `nebis export --write` and start a new session. |
+| `opencode` | `contextInjection` / `preExecutionBlock` / `postExecutionCapture` | `opencode 2.x` has no automatic context injection and records only at turn boundaries; no native hook or PreToolUse interception, so pre-execution control depends on the `host-policy` target. | Degrade to exporting `.opencode/skill/` plus manual `nebis recall` (only 1.x can opt into `NEBIS_OPENCODE_AUTO_RECALL=1`); apply the compiled opencode policy and use external replay Docker isolation; wire the plugin file. |
+| `zcode` | `supportedHooks` / `preExecutionBlock` | No `SessionEnd` or `PreToolUse` hook, only per-turn hooks; no compiled policy target, so pre-execution blocking is unavailable. | Reflect from per-turn Stop records; review workspace hook trust in ZCode Settings (setup never grants trust); use external replay Docker isolation for untrusted execution. |
+| `deepseek-harness` | `postExecutionCapture` / `contextInjection` / `preExecutionBlock` | No hooks.json surface; capture requires the `@nebis/dsh` plugin; automatic recall needs explicit `autoRecall: true`; no PreToolUse or compiled policy target. | Install `@nebis/dsh` in the host profile and set `autoRecall: true`, otherwise use manual `nebis recall`; use external replay Docker isolation for untrusted execution. |
+| `workbuddy` | `postExecutionCapture` / `contextInjection` / `realtimeRevocation` | MCP-only host with no automatic hooks; recall/capture must be called by the model, with no automatic context injection; revocation needs a re-uploaded pack and there is no live PreToolUse guard. | Use the `nebis-workbuddy` skill or project instruction to make the model call recall/capture; re-pack with `nebis export --pack workbuddy --write` and upload/trust it in WorkBuddy. |
+| `cursor` | `preExecutionBlock` / `contextInjection` / `postExecutionCapture` | `preview` (config only): no PreToolUse hook or compiled policy target and hooks fail open by default; no confirmed model-context injection; `sessionEnd` follows vendor docs and has not run on a real install. | Treat absent output as unobserved; use manual `nebis recall`; use external replay Docker isolation for untrusted execution; stay preview until sanitized real Cursor session evidence is recorded. |
 
 ---
 
@@ -78,3 +106,7 @@ This page consolidates what `nebis` explicitly does **not** prove, guarantee, or
 - **Release consistency gate and historical anomalies (SPEC-27)**: `release.mjs` checks lockfile, 7 package versions, and exact `@nebis/nebis`→`@nebis/cli` dependency before packing; same version with changed tarball digest reports `version-reused-with-changed-content` and requires a bump; `npm publish` uses `--ignore-scripts`; `verify` produces/uploads `release-manifest.json` (tag/ref/gitSha/versions/integrity/gitHead/provenance/files/packageDigest). `workflow_dispatch` package inputs are env-validated before commands; branch publish requires explicit `dry_run=false` + `allow_untagged_publish=true`; `release.yml` uses per-ref concurrency (`cancel-in-progress: false`), `environment: release`, minimal permissions, explicit secret mapping; `NPM_TOKEN` is only a one-time fallback for unpublished packages when `allow_bootstrap_token=true` is explicit (default OIDC). Historical `v0.6.3` lacked core artifacts and `v0.6.4`/`v0.6.5` npm gitHead is not on current main with rewritten tag commits; history is not rewritten—fixes depend on new releases and maintainer external tag ruleset/main protection/`release` environment approval (this repository code does not change GitHub settings). Legacy manifests without `publishedAt` still verify with the old digest, so adding `publishedAt` after signing adds no signature guarantee there; new manifests sign `publishedAt`.
 - **No new top-level commands or policy surface**: 12 core commands and 3 command groups (`asset`, `remote`, `ops`) remain; docs commands are checked by `packages/cli/test/docs-sync.mjs`. More adapters, cloud sync, embeddings/vector search, automatic knowledge generation, runtime security monitoring, full management UI, and Stage 3 capabilities remain explicitly out of scope or deferred.
 - **Not a general security product**: see §1; signature/integrity/admission guarantees hold only inside the verified boundary.
+
+## Revision history
+
+- **2027-01-02 (SPEC-52)**: cross-linked the scenario validation standard, runtime evidence & controls document, team onboarding guide and symptom-indexed troubleshooting manual; aligned the five-step workflow and six-dimension `nebis-health/v1` observability wording with the READMEs without changing any unverified/heuristic/unobserved or non-claim boundary.

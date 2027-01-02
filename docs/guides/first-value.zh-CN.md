@@ -6,7 +6,7 @@
 | **状态** | Active（2026-12-28；对应 P0-08、P1-02 与 P1-03，维护者隔离自动演练通过，真实新用户人工试用未执行） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 15 分钟内从安装走到首次可复现的 Capture → Proposal → Review → Recall |
-| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [问题场景与采用路径](../product/problem-scenarios.zh-CN.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关入口** | [README 快速上手](../../README.zh-CN.md) · [问题场景与采用路径](../product/problem-scenarios.zh-CN.md) · [团队从零接入指南](./team-onboarding.md) · [故障排查与恢复总手册](../operations/troubleshooting.md) · [产品场景验证标准](../product/scenario-validation.md) · [运行时证据与控制](../testing/runtime-conformance.md) · [错误恢复手册](./recovery.zh-CN.md) · [备份与恢复规程](./backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [宿主验证记录](../testing/product-validation.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **这份指南证明什么**：按顺序执行可复现的 `add` / `import` / `today` / `proposal` / `export` / `recall` 命令，完成一次人工可审计的知识闭环，并在导出目录中看到 `nebis-memory` 内容。
 >
@@ -95,7 +95,7 @@ nebis init --scope project --json
 - `init` 返回 `created: true`、`scope: "project"`，并生成 `.nebis/`；已是已初始化仓库时 `created` 可为 `false`，不影响后续步骤。
 - `nebis` 必须在 `PATH` 中；若只在临时进程里用 `npx @nebis/nebis`，宿主 shell 找不到 `nebis`，需要按 [README 安装章节](../../README.zh-CN.md#安装) 显式传 `--command`。
 
-**不全局安装的替代路径**：看 [README 安装章节](../../README.zh-CN.md#安装) 的 `npx @nebis/nebis` 显式 `--command` 示例。本指南后续命令假定 `nebis` 可执行。
+**不全局安装的替代路径**：看 [README 安装章节](../../README.zh-CN.md#安装) 的 `npx @nebis/nebis` 显式 `--command` 示例。本指南后续命令假定 `nebis` 可执行。`nebis setup --json` 的 `preflight` 会在 `kernelOnPath: false` 或检测到 `npx` 临时运行时给出 `npxRisk: true` 与可直接复制的 `remediationCommand`。
 
 <details>
 <summary>常见卡点：`nebis: command not found` 或 `doctor` 报 `not-on-path`</summary>
@@ -105,6 +105,31 @@ nebis init --scope project --json
 - 完整恢复步骤：[错误恢复手册 · 安装失败或不在 PATH](./recovery.zh-CN.md#install-failed)。
 
 </details>
+
+### 2.2 三承诺宿主统一一键接入与首次成功验收检查表
+
+三承诺宿主（`claude-code`、`codex`、`opencode`）统一使用 `nebis setup --tool <claude-code|codex|opencode> [--preset balanced] --write` 完成初始化、预设写入、Hook 或插件接线与宿主策略编译；先去掉 `--write` 预览，再执行写入：
+
+```bash
+nebis setup --tool <claude-code|codex|opencode> [--preset balanced] --write
+nebis setup --tool claude-code --preset balanced --write
+nebis setup --tool codex --preset balanced --write   # 随后在 Codex 内运行 /hooks 授信
+nebis setup --tool opencode --preset balanced --write
+```
+
+Codex 完成后仍需在 `/hooks` 中授信，opencode 2.x 由插件记录轮次、召回保持手动或导出技能。`setup --json` 的 `preflight` 会返回 `kernelOnPath`、`npxRisk`、`remediationCommand`、`capabilitySummary`、`degradationNotes` 与 5 步 `postSetupChecklist`。
+
+**首次成功验收检查表（First-Value Acceptance Criteria / Acceptance Checklist）**：
+
+| 检查项 | 命令 | 预期关键字段 | 退出码 |
+| --- | --- | --- | --- |
+| 项目存储已初始化 | `nebis init --scope project --json` | `scope: "project"`、`created: true`（已存在时为 `false`）、`.nebis/` 存在 | `0` |
+| 三承诺宿主统一接入 | `nebis setup --tool <claude-code\|codex\|opencode> --preset balanced --write --json` | `wiring.verified: true`、`controlPlane.preset: "balanced"`、`preflight.kernelOnPath` 为布尔值、`preflight.postSetupChecklist` 含 5 步 | `0` |
+| 录入可审知识 | `nebis add "<规则>" --draft --json` | `draft: true`、`applied: false`、`id` 形如 `p-YYYYMMDD-NNN` | `0` |
+| 审阅待审提案 | `nebis today --json` | `proposals`、`proposalIds` 含刚录入的 ID、`actions` 含 `review-proposals` | `0` |
+| 接受并导出 | `nebis proposal accept <id> --json` 与 `nebis export --write --json` | `applied: true`、`dryRun: false`、`memory.written: true` | `0` |
+| 召回生效规则 | `nebis recall "<关键词>" --json` | `contract.name: "nebis.recall"`、`hits[]` 命中已接受规则 | `0` |
+| 诊断存储与宿主 | `nebis doctor --json` | `kernel.onPath`、`diagnostics[]` 含 `code`/`nextCommand`/`expectedExitCode`、`defects` 为空 | `0` |
 
 ---
 
@@ -536,3 +561,4 @@ EOF
 - **2026-12-28（P1-09）**：在入口链接[问题场景与采用路径](../product/problem-scenarios.zh-CN.md)并注明本指南对应场景 1；既有命令与成功判定不变，真实新用户试用仍未执行。
 - **2026-12-28（P1-05/P1-08）**：Verify 行补充 L3 仅来自记录的基线/对照评估（当前无真实 L3 结果）并链接[Replay、验证等级与 Promotion 指南](./replay-and-promotion.zh-CN.md)；新增 §7.3 反馈回收（`health.feedback` 映射采用/拒绝/纠正/失败到稳定 `itemId` 与 `review`/`trace` 入口，只读、不自动改知识、不改变排序或自动合入）；真实新用户试用仍未执行。
 - **2026-12-31**：新增 §0 双工作流 30 秒演示与 §6.4 团队技能目录验签/准入可复制步骤，与英文版 `first-value.md` 的 `demo --mode team` 入口保持一致；两者仍明确为离线临时目录演示，不是真实宿主 E2E 或运行时合规证明。
+- **2027-01-02（SPEC-52）**：补充[团队从零接入指南](./team-onboarding.md)、[故障排查与恢复总手册](../operations/troubleshooting.md)、[产品场景验证标准](../product/scenario-validation.md)与[运行时证据与控制](../testing/runtime-conformance.md)交叉链接；五步主流程（`init/setup -> doctor -> work -> review -> improve`）与六维健康观测口径与 README 同步，既有命令与证据边界不变。

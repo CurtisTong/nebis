@@ -2,7 +2,9 @@
 
 **English** | [简体中文](./first-value.zh-CN.md)
 
-This guide takes you from zero to a verified offline store, reviewed rule, host export, and recall hit—plus a 30-second signed team supply-chain check—using **Node.js 20+** and no external accounts or network calls.
+This guide takes you from zero to a verified offline store, reviewed rule, host export, and recall hit—plus a 30-second signed team supply-chain check—using **Node.js 20+** and no external accounts or network calls. Related: [Team onboarding](./team-onboarding.md) · [Troubleshooting](../operations/troubleshooting.md) · [Scenario validation standard](../product/scenario-validation.md) · [Runtime evidence & controls](../testing/runtime-conformance.md).
+
+> The daily workflow is `init/setup -> doctor -> work -> review -> improve`. `doctor --json`, `status --json` and `report --json` share the six-dimension `nebis-health/v1` observability snapshot.
 
 ---
 
@@ -34,27 +36,30 @@ nebis init
 ```
 
 - **Success check**: `.nebis/` is created in your project root and `nebis status --json` exits `0`.
-- **Using `npx` without global install?** Do not run `npx @nebis/nebis setup --write` without an explicit `--command` (the host shell will not find `nebis` on `PATH`). Pass `--command "npx -y @nebis/cli hook --tool <id>"` instead.
+- **Using `npx` without global install?** Do not run `npx @nebis/nebis setup --write` without an explicit `--command` (the host shell will not find `nebis` on `PATH`). Pass `--command "npx -y @nebis/cli hook --tool <id>"` instead; `nebis setup --json` reports this as `preflight.remediationCommand` when `kernelOnPath` is false.
 
 ---
 
-## 2. Connect a Committed Host (Optional for Local Trial)
+## 2. Connect a Committed Host with Unified Setup
 
-Official committed pilot hosts are **Claude Code**, **Codex CLI**, and **opencode**:
+Official committed pilot hosts are **Claude Code**, **Codex CLI**, and **opencode**. One command initializes the store, writes the preset, wires the hook or plugin, and compiles host policy:
 
 ```bash
-# Claude Code (preview first, then add --write)
-nebis setup --tool claude-code
-nebis setup --tool claude-code --write
+# Unified path for all three committed hosts (preview first, then add --write)
+nebis setup --tool <claude-code|codex|opencode> [--preset balanced] --write
+
+# Claude Code
+nebis setup --tool claude-code --preset balanced
+nebis setup --tool claude-code --preset balanced --write
 
 # Codex CLI (then run `/hooks` inside Codex to trust the hook)
-nebis adapters --apply --tool codex --scope project --write
+nebis setup --tool codex --preset balanced --write
 
-# opencode (2.x records turns via plugin; recall is manual via `nebis recall` or exported skills)
-nebis adapters --apply --tool opencode --scope project --write
+# opencode (installs .opencode/plugin/nebis.js and opencode.json policy; 2.x recall stays manual)
+nebis setup --tool opencode --preset balanced --write
 ```
 
-Run `nebis doctor --json` after wiring. Seeing `configured-never-triggered` before your first real coding session is expected—manual `add` or `import` does not produce host hook evidence.
+Run `nebis doctor --json` after wiring. Seeing `configured-never-triggered` before your first real coding session is expected—manual `add` or `import` does not produce host hook evidence. `setup --json` also returns `preflight` (`kernelOnPath`, `npxRisk`, `remediationCommand`, `capabilitySummary`, `degradationNotes`, `postSetupChecklist`).
 
 ---
 
@@ -125,6 +130,17 @@ nebis ops restore "$BACKUP"
 ```
 
 - `doctor --json` reports `diagnostics[]` with `code`, `severity`, `reason`, `impact`, `remediation`, `guide`, `nextCommand`, and `expectedExitCode`; `defects.incompleteLedgers`/`pendingTransactions`/`unreadableMemory`/`mergeConflicts` should be empty in a healthy store.
+- **First-Value Acceptance Criteria**:
+
+  | Check | Command | Expected key fields | Exit code |
+  | --- | --- | --- | --- |
+  | Initialized project store | `nebis init --scope project --json` | `scope: "project"`, `created: true` (or `false` when already initialized), `.nebis/` exists | `0` |
+  | Unified host setup | `nebis setup --tool <claude-code\|codex\|opencode> --preset balanced --write --json` | `wiring.verified: true`, `controlPlane.preset: "balanced"`, `preflight.kernelOnPath` boolean, `preflight.postSetupChecklist` with 5 steps | `0` |
+  | Capture reviewable knowledge | `nebis add "<rule>" --draft --json` | `draft: true`, `applied: false`, `id` matches `p-YYYYMMDD-NNN` | `0` |
+  | Review pending proposals | `nebis today --json` | `proposals` count, `proposalIds` includes the captured ID, `actions` contains `review-proposals` | `0` |
+  | Accept and export | `nebis proposal accept <id> --json` then `nebis export --write --json` | `applied: true`, `dryRun: false`, `memory.written: true` | `0` |
+  | Recall active guidance | `nebis recall "<query>" --json` | `contract.name: "nebis.recall"`, `hits[]` contains the accepted rule | `0` |
+  | Diagnose store and host health | `nebis doctor --json` | `kernel.onPath`, `diagnostics[]` entries with `code`/`nextCommand`/`expectedExitCode`, empty `defects` | `0` |
 - `configured-never-triggered` before a real host session is expected; manual `add`/`import` never fabricates `native-hook` or `plugin` evidence.
 - Exit codes: `0` success, `1` run failure, `2` invalid arguments, `3` gate/rule refusal, `4` duplicate/finished proposal, `5` partial target failure.
 - For every failure code and recovery step (torn ledger, pending transaction, corrupt memory, export exit 3), see the [recovery manual](./recovery.zh-CN.md); backup/restore details are in [backup-restore](./backup-restore.zh-CN.md).
@@ -137,3 +153,7 @@ nebis ops restore "$BACKUP"
 - This walkthrough verifies the local CLI store and manual workflow; it is **not** proof of real-host E2E execution, real new-user trial results, or L3 real-world LLM effectiveness. The 15-minute rehearsal was a maintainer isolated run; real new-user manual trials remain uncollected.
 - For exhaustive JSON assertions and the full Chinese walkthrough, see [first-value.zh-CN.md](./first-value.zh-CN.md). Boundary details are in [Known Limitations](../product/known-limitations.md).
 - To choose an adoption path (Individual, Team Git Catalogue, or Multi-Agent), see [Problem Scenarios](../product/problem-scenarios.md).
+
+## Revision history
+
+- **2027-01-02 (SPEC-52)**: cross-linked [Team onboarding](./team-onboarding.md), [Troubleshooting](../operations/troubleshooting.md), [Scenario validation standard](../product/scenario-validation.md) and [Runtime evidence & controls](../testing/runtime-conformance.md); aligned the five-step workflow and six-dimension health observability wording with the Chinese guide and READMEs without changing commands or evidence boundaries.

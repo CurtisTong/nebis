@@ -4,9 +4,9 @@
 | --- | --- |
 | **文档编号** | TEAM-MULTI-GOVERNANCE-2026-12-28 |
 | **状态** | Active（P1-06 文档与样例仓库演练完成；真实多团队试点反馈尚未收集） |
-| **适用版本** | CLI 0.6.9 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.7.0-beta.1 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **样例演练** | `node scripts/verify-team-governance.mjs --json`（2026-12-28，27 步全部通过） |
-| **相关文档** | [团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md) · [SPEC-06 团队清单与策略](./spec-06-team-manifest-and-policy.zh-CN.md) · [SPEC-07 发布与技能门禁](./spec-07-team-publish-and-skill-gates.zh-CN.md) · [SPEC-08 CI 校验](./spec-08-team-repo-ci-validation.zh-CN.md) · [SPEC-15 逐技能信任报告](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16 企业内化治理](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [SPEC-17 整包完整性与审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) · [P1 任务拆解](./plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md) · [团队从零接入指南](./guides/team-onboarding.md) · [故障排查与恢复总手册](./operations/troubleshooting.md) · [运行时证据与控制](./testing/runtime-conformance.md) · [SPEC-06 团队清单与策略](./spec-06-team-manifest-and-policy.zh-CN.md) · [SPEC-07 发布与技能门禁](./spec-07-team-publish-and-skill-gates.zh-CN.md) · [SPEC-08 CI 校验](./spec-08-team-repo-ci-validation.zh-CN.md) · [SPEC-15 逐技能信任报告](./spec-15-per-skill-trust-report-and-unified-admission.zh-CN.md) · [SPEC-16 企业内化治理](./spec-16-enterprise-governance-control-plane.zh-CN.md) · [SPEC-17 整包完整性与审计链](./spec-17-skill-package-integrity-and-audit-chain.zh-CN.md) · [P1 任务拆解](./plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **边界口径**：nebis 不提供账号体系、RBAC、中心化控制平面或在线审批流。真正的“谁可以改什么、谁批准了什么”由团队使用的 Git 平台（分支保护、PR/MR 审阅、必需检查）和 CI 承担；`nebis-team.json` 的 `policy`、`exemptions.approvedBy`、`ticket` 只是随仓库版本化并接受评审的**声明与留痕**，不是已认证身份或权限服务。本文档与样例演练不构成真实团队采用证据。
 
@@ -94,6 +94,24 @@ nebis 的权限模型是“**Git 权限 + CI 门禁 + 本地人工审阅 + 受�
 - 团队仓库回滚：用 Git revert/回退到上一合规提交，重新运行 `remote team validate` 与 CI；nebis 不提供远程仓库回滚命令。manifest 回退不能重新激活本地已标记撤销的快照（`revoked.json`/本地 tombstone 阻止复用）。
 - 本地提案回滚：使用 `proposal rollback` / `audit --rollback`（预览确认），不影响团队仓库。
 
+### 3.5 策略继承、冲突裁决、豁免交集与撤销传播语义权威矩阵
+
+本节是团队策略继承与冲突治理的权威语义汇总，与 [SPEC-06](./spec-06-team-manifest-and-policy.zh-CN.md)、[SPEC-25](./spec-25-unified-effective-policy-and-admitted-view.zh-CN.md)、[SPEC-26](./spec-26-revocation-state-machine-and-propagation.zh-CN.md) 和 [SPEC-50](./spec-50-cross-scope-and-team-conflict-governance.zh-CN.md) 保持一致；父级只能收紧、不能放宽。`remote team validate --explain --json` 的 `policyInheritance` 实时输出生效链、收紧冲突、豁免交集与撤销传播明细。
+
+| 字段/语义 | 继承规则 | 冲突裁决与说明 | 规范来源 |
+| --- | --- | --- | --- |
+| Boolean 安全开关（`replay.requireIsolation`、`replay.requireImageDigest`、`skills.requireDigest`、`requirePackageDigest`、`requireMandatoryDigest`、`requireSignature`） | 逻辑 OR：任一层为 `true` 即生效 | 子级 `false` / 缺省被父级 `true` 覆盖时记录 `tighteningConflicts`，`reason: 'monotonic-tighten'` | SPEC-06、SPEC-25、SPEC-50 |
+| Boolean 放宽类开关（`autoMergeMemoryAdd`、`publish.enabled`、`publish.allowSkills`） | 逻辑 AND：任一层为 `false` 即收紧 | 子级 `true` 被父级 `false` 覆盖时记录收紧冲突；不允许子级重新开启 | SPEC-06、SPEC-25、SPEC-50 |
+| 预设与枚举（`preset`、`staticFindings`、`skills.verification`） | 取更严格档位：`strict > balanced > permissive`、`block > warn`、`replay > before-after` | 父级更严格时覆盖子级并记录收紧冲突；子级放宽声明不能生效 | SPEC-06、SPEC-25、SPEC-29、SPEC-50 |
+| 数值阈值（`skills.revocationMaxAgeHours`） | 正整数取更小值；`0` 仅在没有任何层启用门禁时表示关闭 | 父级更小（或启用正数而子级关闭/缺省）时覆盖并记录收紧冲突 | SPEC-26、SPEC-39、SPEC-50 |
+| 技能允许列表（`allowedSkills`） | 列表交集：所有声明层都必须允许 | 父级删去子级条目的交集收缩记录为收紧冲突；`[]` 表示不允许任何技能，不能被子级扩大 | SPEC-06、SPEC-16、SPEC-25、SPEC-50 |
+| 技能拒绝列表与拒绝公钥（`deniedSkills`、`deniedPublicKeys`） | 列表并集：任一层拒绝即拒绝 | 父级新增的拒绝项覆盖子级，记录收紧冲突；拒绝优先于允许 | SPEC-06、SPEC-16、SPEC-50 |
+| 信任公钥（`trustedPublicKeys`） | 列表交集（按 SPKI 指纹）；空交集 fail-closed | 父级移除子级固定公钥时记录收紧冲突；子级不能扩大父级信任锚 | SPEC-06、SPEC-07、SPEC-50 |
+| 策略豁免（`exemptions`） | 豁免交集：按 `(skill, code)` 取交集，且所有声明层元数据必须一致 | 仅父级与所有子级都声明同一豁免才生效；仅子级或仅父级声明均不进入有效豁免；`exemptionIntersection` 列出生效项及声明来源 | SPEC-16、SPEC-50 |
+| 策略撤销与版本化 tombstone（`revoked`、`revokedVersions`/`tombstones`） | name-level 撤销强制向下传播且父级优先；versioned tombstone 按 `version`/`sha256`/`packageDigest` 定向失效 | 子级显式 `published` 不能覆盖父级 name-level 撤销；新版本需显式 bump 且不被旧版本 tombstone 误伤；`revocationPropagation` 列出传播到子级的条目 | SPEC-26、SPEC-50 |
+| 跨作用域知识冲突 | `team:mandatory` > `project` > `team` > `user` > `builtin` | `team:mandatory` 覆盖冲突 `overridable: false`；跨作用域矛盾/遮蔽给出 `resolution` 与可预览 `nebis knowledge govern --action pause|archive ...` 建议，不自动改写数据 | SPEC-50 |
+| `--scope team` 写入 | 一律只读拒绝（退出码 `2`，`ERR_USAGE`） | 团队仓库只能经 Git/PR 变更；本地 `project`/`user` 治理命令不能反向写团队目录 | SPEC-06、SPEC-08、SPEC-50 |
+
 ## 4. 样例仓库演练
 
 ### 4.1 演练内容
@@ -149,3 +167,5 @@ node --test packages/cli/test/multi-team-governance.mjs
 ## 7. 修订记录
 
 - **2026-12-28**：P1-06 完成。新增多团队目录模型、审核权限边界、变更流程、样例仓库演练与限制说明；新增 `scripts/verify-team-governance.mjs` 与 `packages/cli/test/multi-team-governance.mjs`；27 步演练通过；未新增顶层命令、策略字段、RBAC 或在线审批服务；真实团队试点反馈仍未收集。
+- **2027-01-02**：SPEC-50 完成。同步版本至 CLI `0.7.0-beta.1`，新增“策略继承、冲突裁决、豁免交集与撤销传播语义权威矩阵”；补充跨作用域冲突裁决与 `--scope team` 只读边界说明；策略继承仍保持单调收紧，未引入在线 RBAC 或自动改写。
+- **2027-01-02（SPEC-52）**：补充[团队从零接入指南](./guides/team-onboarding.md)、[故障排查与恢复总手册](./operations/troubleshooting.md)与[运行时证据与控制](./testing/runtime-conformance.md)交叉链接；既有 RBAC/`approvedBy` 声明、真实试点未收集与证据边界不变。

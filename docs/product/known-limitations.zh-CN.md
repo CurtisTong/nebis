@@ -4,9 +4,9 @@
 | --- | --- |
 | **文档编号** | KNOWN-LIMITATIONS |
 | **状态** | Active（2026-12-27 建立，对应 P0-09） |
-| **适用版本** | CLI 0.6.9 / 离线内核（零网络、零模型调用、零常驻进程） |
+| **适用版本** | CLI 0.7.0-beta.1 / 离线内核（零网络、零模型调用、零常驻进程） |
 | **适用范围** | 能力边界、宿主支持等级、`静态发现 / 运行时观测` 区别、本地账本与备份边界，以及未实现或未验证事项 |
-| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [问题场景与采用路径](./problem-scenarios.zh-CN.md) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [问题场景与采用路径](./problem-scenarios.zh-CN.md) · [产品场景验证标准](./scenario-validation.md) · [多宿主能力矩阵与降级标准](./known-limitations.zh-CN.md#多宿主能力矩阵与降级标准spec-45) · [产品验证与真实宿主 E2E](../testing/product-validation.zh-CN.md) · [运行时证据与控制](../testing/runtime-conformance.md) · [版本兼容矩阵](../testing/version-compatibility.zh-CN.md) · [Recall 质量与离线回归记录](../testing/recall-quality.zh-CN.md) · [错误恢复手册](../guides/recovery.zh-CN.md) · [故障排查与恢复总手册](../operations/troubleshooting.md) · [团队从零接入指南](../guides/team-onboarding.md) · [备份恢复与误操作保护规程](../guides/backup-restore.zh-CN.md) · [Recall 结果契约](../archive/spec-18-recall-result-contract.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **口径约定**：本文集中列出当前已知限制与不保证事项，供 README、验证记录与试点说明统一引用。对外措辞只使用“已核验 / 未验证 / 启发式发现 / 未观测”等可追溯口径。本内核不宣称技能安全，不宣称运行时合规已证明，也不宣称通用 prompt-injection 已检测；这些能力未在当前离线内核中实现或验证。
 
@@ -46,6 +46,32 @@
 - **跨 Agent 复用的边界**：P1-04 于 2026-12-28 在真实 Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4` 上验证了同一本地 store 的迁移、导出、同版本召回及过期/跨项目不泄漏，证据见[跨 Agent 知识复用验证记录](../testing/cross-agent-reuse-validation.zh-CN.md)。该结果只覆盖记录版本、日期与隔离回环模型桩环境：Claude Code/Codex CLI 自动召回注入已验证，opencode `2.x` 仅记录轮次、不支持自动召回注入（以宿主导出文件存在与手动 `nebis recall` 验证），不证明真实模型是否采用规则、真实任务收益或 L3 效果；夹具回归测试不能替代真实宿主证据，其他宿主或其他版本仍按未验证处理。
 - **版本与日期边界**：上述正式承诺版本是 2026-12-27 在隔离目录、回环模型桩下的实测记录，不代表其他版本、操作系统或配置自动成立。回环模型桩不覆盖真实模型推理质量、真实供应商网络或账号行为；真实模型体验属于独立效果验证。需要复核时请重新运行验证脚本并更新版本、日期与脱敏证据。
 - **安装与接入边界**：`nebis init` / `nebis setup` / `nebis adapters --apply` 不代替宿主自身的钩子授信步骤（如 Codex 的 `/hooks`、ZCode 的工作区信任）；未授信或命令路径变化时宿主可能静默不触发。
+
+### 多宿主能力矩阵与降级标准（SPEC-45）
+
+统一事实源为 `packages/cli/src/adapters-catalog.ts` 的 `HostCapabilityMatrix` 与 `HostDegradationRule[]`（辅助导出 `hostCapabilityMatrixOf` / `hostDegradationOf`）；`nebis adapters --json`、`nebis adapters` 文本摘要与 `nebis doctor --json` 的 `adapters[]` 均透出同一份 `capabilityMatrix` 与 `degradation`，并保留既有 `tier` / `capabilityLevel` / `capabilities` 字段。下表覆盖全部 7 个托管宿主（含 `preview` 的 Cursor），支持等级与实测证据仍以既有 `SUPPORT_LEVELS` / `VERIFICATION` 为准，不因能力矩阵而升级。
+
+| 宿主 | supportedHooks | preExecutionBlock | postExecutionCapture | contextInjection | realtimeRevocation | taskIsolation | policyCompileTargets | supportsPreToolGuard |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| `claude-code` | `SessionEnd`, `UserPromptSubmit`, `PostToolUse`, `PreToolUse` | `native-hook` | `native-hook` | `auto-hook` | `pre-tool-guard` | `host-sandbox` | `claude-code` | `true` |
+| `codex` | `SessionEnd`, `UserPromptSubmit` | `host-policy` | `native-hook` | `auto-hook` | `next-session-export` | `external-replay-docker` | `codex`, `codex-rules` | `false` |
+| `opencode` | — | `host-policy` | `plugin` | `exported-skill-only` | `next-session-export` | `external-replay-docker` | `opencode` | `false` |
+| `zcode` | `Stop`, `UserPromptSubmit`, `PostToolUse`, `PostToolUseFailure` | `none` | `native-hook` | `auto-hook` | `next-session-export` | `external-replay-docker` | — | `false` |
+| `deepseek-harness` | — | `none` | `plugin` | `plugin-middleware` | `next-session-export` | `external-replay-docker` | — | `false` |
+| `workbuddy` | — | `none` | `mcp-agent` | `manual-recall` | `manual-reupload` | `external-replay-docker` | — | `false` |
+| `cursor` | `sessionEnd` | `none` | `native-hook` | `manual-recall` | `next-session-export` | `external-replay-docker` | — | `false` |
+
+各宿主降级行为与可执行回退：
+
+| 宿主 | 受限能力 | 限制与降级标准 | 回退行为与用户操作 |
+| --- | --- | --- | --- |
+| `claude-code` | `preExecutionBlock` | `disableAllHooks` 开启时所有钩子静默失效，`PreToolUse` 守卫不会拦截。 | 尊重用户显式退出且不覆盖设置；重新启用钩子并用 `nebis setup --tool claude-code --write` 保留 PreToolUse 接线。 |
+| `codex` | `preExecutionBlock` / `postExecutionCapture` / `realtimeRevocation` | 无实时 `PreToolUse` 拦截；`UserPromptSubmit` 与 `SessionEnd` 需在 `/hooks` 中授信，未授信时静默空操作且信任绑定命令哈希；撤销只在下次导出/会话生效。 | 依赖编译后的 `codex` / `codex-rules` 策略与外部 Replay Docker 隔离；在 `/hooks` 信任两个钩子，命令变更后重新授信；执行 `nebis export --write` 后开启新会话。 |
+| `opencode` | `contextInjection` / `preExecutionBlock` / `postExecutionCapture` | `opencode 2.x` 无自动上下文注入，插件只在轮次边界记录；无原生 Hook / PreToolUse 拦截，预执行依赖 `host-policy` 编译目标。 | 降级为导出 `.opencode/skill/` + 手动 `nebis recall`（仅 1.x 可用 `NEBIS_OPENCODE_AUTO_RECALL=1`）；应用编译后的 opencode 策略并用外部 Replay Docker 隔离；接线插件文件。 |
+| `zcode` | `supportedHooks` / `preExecutionBlock` | 无 `SessionEnd` 与 `PreToolUse`，仅按轮次钩子；无策略编译目标，无法在执行前拦截。 | 按轮次 Stop 记录反思；在 ZCode Settings 审查工作区钩子信任（setup 不自动授信）；不可信执行使用外部 Replay Docker 隔离。 |
+| `deepseek-harness` | `postExecutionCapture` / `contextInjection` / `preExecutionBlock` | 无 hooks.json，采集依赖 `@nebis/dsh` 插件；自动召回需显式 `autoRecall: true`；无 PreToolUse 与策略编译目标。 | 在宿主 profile 安装 `@nebis/dsh` 并设置 `autoRecall: true`，否则手动 `nebis recall`；不可信执行使用外部 Replay Docker 隔离。 |
+| `workbuddy` | `postExecutionCapture` / `contextInjection` / `realtimeRevocation` | MCP-only 无自动 Hook，recall/capture 需模型主动调用；无自动上下文注入；撤销需重新上传 pack，无实时 PreToolUse。 | 通过 `nebis-workbuddy` 技能或项目指令引导模型调用 recall/capture；用 `nebis export --pack workbuddy --write` 重新打包并在 WorkBuddy 上传/信任。 |
+| `cursor` | `preExecutionBlock` / `contextInjection` / `postExecutionCapture` | `preview`（仅配置生成）：无 PreToolUse / 策略编译目标，钩子默认 fail-open；无已确认的模型上下文注入；`sessionEnd` 仅按厂商文档声明且未在真实安装运行。 | 缺席输出视为未观测；手动 `nebis recall`；不可信执行使用外部 Replay Docker 隔离；在真实 Cursor 会话记录脱敏证据前保持 preview。 |
 
 ## 3. 本地账本、备份与恢复边界
 
@@ -109,3 +135,5 @@
 - **2026-12-30（SPEC-26）**：实现版本化撤销 tombstone 与同 name 新版本语义、全 Export 入口（含 user scope）准入拒绝与 ledger/non-admit 结果、host 副本 `host-manifest`/`host-copy-unmanaged`、清理失败 ledger、pack manifest 自包含快照/时间戳/自摘要与自定义 `--out` 监控、快照安全目录名/撤销标记/GC、`revocationUpdatedAt`/`publishedAt` 签名与时间未知警告、team 源不可用缓存回退，以及运行中 Agent 仅下次加载/新会话生效的边界文档。
 - **2027-01-01（RFC-0005 / SPEC-29~32）**：补充全生命周期离线控制面能力与边界：`runtimeConformance` 在没有通过 `nebis skills ingest` 导入外部运行遥测前保持 `unobserved`（缺失遥测永不视为通过）；外部扫描器 SARIF/advisory JSON 严格标 `advisory`，Markdown 引用发现标 `heuristic`；`@nebis/cli` 仍不运行自有的沙箱、代理或常驻守护进程，也不宣称技能安全或通用 prompt-injection 已检测；分级预设、Lockfile、策略编译与隔离闭环仅在本地文件与账本内生效。
 - **2027-01-01（RFC-0005 / SPEC-34~37）**：同步 Tier 1 宿主策略受控接线、Tier 2 后端回环校验器、`nebis ui` / `nebis-ui` 控制面面板与两步隔离桥接，以及 Windows CI 矩阵与跨平台路径/联接加固；明确 `verify-runtime-backends.mjs` 默认仅离线契约与模拟回环、`--real` 探测外部二进制缺失标 `skipped`，`windows-e2e` 在 GitHub Actions `windows-latest` 上覆盖 `SPEC-29`~`SPEC-37` 与含空格路径/联接回环，但未在本地实体 Windows 机器运行验证。
+- **2027-01-02（SPEC-45）**：适用版本升至 `0.7.0-beta.1`；新增“多宿主能力矩阵与降级标准”统一对照表，覆盖 7 个宿主的 Hook、执行前拦截、执行后采集、上下文注入、实时撤销、任务隔离、策略编译目标与 PreToolUse 守卫能力，并逐项列出来源单一的降级回退与用户操作；由 `packages/cli/test/spec-45-host-capability-matrix-and-degradation.mjs` 守卫与 `adapters-catalog.ts` 一致。
+- **2027-01-02（SPEC-52）**：补充[产品场景验证标准](./scenario-validation.md)、[运行时证据与控制](../testing/runtime-conformance.md)、[团队从零接入指南](../guides/team-onboarding.md)与[故障排查与恢复总手册](../operations/troubleshooting.md)交叉链接；同步六维健康观测（`nebis-health/v1`）与五步主流程口径，既有未验证/启发式/未观测与不宣称边界保持不变。

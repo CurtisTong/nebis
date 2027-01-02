@@ -31,6 +31,14 @@ Dev-time evaluation datasets and scripts for measuring core quality before and a
 4. **Knowledge A/B Attribution (`benchmarks/eval-ab.mjs`)**
    - Pure deterministic evaluator `evaluateKnowledgeAB(trials)` used by `eval-e2e.mjs`; remains benchmark-only and is not exported from the CLI kernel SDK or `--json` command surface.
 
+5. **Three-Arm Task Effect Evaluation (`benchmarks/eval-task-effect.mjs`, SPEC-48)**
+   - Deterministic, zero-dependency evaluator for `nebis-task-effect/v1` comparing `no-nebis`, `knowledge-only`, and `full-nebis` trials aligned by `taskId`.
+   - Metrics per arm: `trials`, `passRate`, `repeatedErrorRate`, `meanHumanInterventions`, `medianDurationMs`, `p90DurationMs`, `meanTokens`, `securityRefusalRate`, `securityPrecision`, `falsePositiveBlockRate`, plus per-difficulty summaries (`byDifficulty`) and pairwise deltas (`knowledgeOnlyVsBaseline`, `fullNebisVsBaseline`, `fullNebisVsKnowledgeOnly`).
+   - Controls: same-task `host`, `hostVersion`, `modelId`, and `taskDifficulty` mismatches mark `controls.confounded: true` and emit `confoundingIssues[]`; fewer than 5 paired trials per arm marks `controls.underpowered: true`. Verdicts use a deterministic one-sided Fisher exact test for pass rates and Welch's t test for continuous outcomes, with `significant-improvement`, `inconclusive`, `confounded`, and `regressed` labels.
+   - Per-knowledge attribution classifies each `knowledgeUsed` id as `effective`, `neutral`, or `harmful` against paired baseline trials.
+   - Sample dataset: `benchmarks/e2e/task-effect-sample.jsonl` (6 synthetic tasks across `easy` / `medium` / `hard`, 18 rows, all explicitly `evidenceClass: "synthetic-offline"`).
+   - Runner: `scripts/run-task-effect-eval.mjs` (`npm run eval:task-effect -- --json` / `-- --markdown`; `--file <path.jsonl>` overrides the sample). The default sample is synthetic offline data, not real-task L3 evidence; real trials must carry `evidenceClass: "real-task-l3"` and record the matched model/host versions and raw trials.
+
 ## Unified report (`schema: 1`)
 
 `benchmarks/run-all.mjs` emits a unified JSON report (0–100 percentage values):

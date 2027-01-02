@@ -47,30 +47,27 @@ npx @nebis/nebis demo --mode control-plane --locale zh
 
 三个演示均完全离线运行，结束后自动清理临时目录。
 
-**5 步接入项目：**
+**5 步接入项目（`init/setup -> doctor -> work -> review -> improve`）：**
 
-1. **安装并连接宿主**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），执行 `nebis init`，按[安装](#安装)连接 Claude Code、Codex CLI、opencode 等宿主。
-2. **核验托管团队技能目录**：将 `NEBIS_TEAM_DIR` 指向含 `nebis-team.json` 的团队 Git 仓库，运行 `nebis remote team validate` 或 `nebis doctor --skills --json`。
-   - 离线核验 Ed25519 签名、整包 `packageDigest`、信任公钥、版本化撤销、团队白黑名单、frontmatter 与 `heuristic` 静态发现。
-   - `nebis export --write`、`export --pack --write` 与自动导出钩子共用同一准入门禁（不合规返回退出码 `3`，不可 `--force` 绕过），并写入哈希链 `ledger.jsonl`；可用 `nebis report --skill-admissions --json|--write` 生成离线 JSON/HTML 审计报告。
-3. **确认采集生效**：完成一次真实会话后运行 `nebis doctor --json`（见 [Doctor 状态](#doctor-状态)）。
-4. **记录、审阅与复用**：
-   - 一步录入：`nebis add "对外报价必须注明含税"`（支持 `--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`、`--skill <name>` 与 `--draft`）。
-   - 日常审阅：`nebis today` / `nebis proposal list` / `nebis proposal show <id>`（展示验证状态、`knowledgeState` 与相似规则提示）；或用 `nebis ui --write` 与 `nebis-ui`（本机 `127.0.0.1` 写回桥接）可视化浏览和治理。
-   - 配合智能体使用：加载 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)；用 `nebis status --json` 查看 `lifecycle.stages` 与 `nextActions`。
-5. **接入任意 MCP 宿主或导入对话**：用 `nebis mcp --examples` 接入任意 stdio MCP 客户端（提供 `recall`、`capture`、`list_assets`），或用 `nebis import --draft --write` 导入粘贴的对话片段与 JSON 草案。
+1. **init/setup**：运行 `npm i -g @nebis/cli`（或直接用 `npx @nebis/nebis`），执行 `nebis init`，再通过统一入口 `nebis setup --tool <claude-code|codex|opencode> [--preset balanced] --write` 连接宿主（先预览再加 `--write`；Codex 随后在 `/hooks` 授信；opencode 2.x 召回保持手动）。若使用托管团队技能目录，将 `NEBIS_TEAM_DIR` 指向含 `nebis-team.json` 的团队 Git 仓库，运行 `nebis remote team validate` 或 `nebis doctor --skills --json`：
+   - 离线核验 Ed25519 发布签名、整包 `packageDigest`、信任公钥、版本化撤销、团队策略白黑名单、frontmatter 与 `heuristic` 静态发现。
+   - `nebis export --write`、`export --pack --write` 与自动导出钩子共用同一准入门禁（不合规返回退出码 `3`，不可 `--force` 绕过），并写入哈希链 `ledger.jsonl` 的 `skill:admission` 事件；可用 `nebis report --skill-admissions --json|--write` 生成离线 JSON/HTML 审计报告。
+2. **doctor**：运行 `nebis doctor --json` 查看适配器 `verdict`/`lastSeen`、`diagnostics[]` 与每条诊断（`code`、`severity`、`reason`、`impact`、`remediation`、`guide`、`nextCommand`、`expectedExitCode`）。完成一次真实会话后确认宿主采集（真实原生 Hook 记录出现前，`configured-never-triggered` 属预期；见 [Doctor 状态](#doctor-状态)）。同一命令渲染共享的六维 `nebis-health/v1` 健康快照；`status --json` 与 `report --json` 返回完全一致的 `observability` 区块（见[健康观测](#健康观测)）。
+3. **work（recall/add）**：用 `nebis recall "任务关键词" --json` / `nebis recall --preview` 做可解释离线召回；用 `nebis add "对外报价必须注明含税"`（支持 `--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`、`--ttl <days>`、`--skill <name>` 与 `--draft`）、`nebis import --draft --write` 或宿主 Hook/插件（`source: "native-hook"`/`"plugin"`）采集。用 `nebis mcp --examples` 接入任意 stdio MCP 宿主（提供 `recall`、`capture`、`list_assets`）。可加载 [`nebis` 技能](packages/skill/skills/nebis/SKILL.md)配合智能体，并用 `nebis status --json` 查看 `lifecycle.stages`、`coreWorkflow` 与 `nextActions`。
+4. **review（today/proposal/export）**：用 `nebis today`、`nebis proposal list`、`nebis proposal show <id>`（展示验证状态、`knowledgeState` 与相似规则提示）人工审阅，或用 `nebis ui --write` 与 `nebis-ui`（本机 `127.0.0.1` 写回桥接）可视化浏览和治理。显式接受/拒绝后，用 `nebis export --write` 刷新宿主可见链接。
+5. **improve（reflect/health）**：用 `nebis reflect --compact --json` 打开失败与纠正，用 `nebis health --json` 排序复核，用 `nebis knowledge --json`、`nebis conflicts --json` 与 `nebis stale --json` 查看重复/冲突/新鲜度，用 `nebis improve` 生成修改草稿，并用 `nebis audit` / `nebis report` 核对审计轨迹。默认保持 `AUTO_MERGE_MEMORY_ADD=false`；反馈不会静默改变召回排序。
 
 本文为 [README.md](README.md) 的简体中文译本，如有出入以英文版为准。
 
 ## 目录
 
-- **起步** —— [问题定位、适合谁与价值](#问题定位适合谁与价值) · [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态)
+- **起步** —— [问题定位、适合谁与价值](#问题定位适合谁与价值) · [快速上手](#快速上手) · [工作原理](#工作原理) · [安装](#安装) · [Doctor 状态](#doctor-状态) · [健康观测](#健康观测)
 - **日常使用** —— [日常工作流](#日常工作流) · [采用路径](#采用路径) · [问题场景](docs/product/problem-scenarios.zh-CN.md) · [命令概览](#命令概览)
 - **架构与信任** —— [宿主支持等级](#宿主支持等级) · [版本兼容矩阵](#版本兼容矩阵) · [知识层级](#知识层级) · [内核保证什么](#内核保证什么) · [哪些内容不可信](#哪些内容不可信)
 - **安全与闸门** —— [闸门证明了什么，又没有证明什么](#闸门证明了什么又没有证明什么) · [风险与闸门](#风险与闸门)
 - **长期运行** —— [提升](#提升) · [保留](#保留) · [审计线索](#审计线索) · [可观测性与漏斗报告](#可观测性与漏斗报告) · [并发与文件损坏处理](#并发与文件损坏处理)
 - **边界与现状** —— [已知局限](#已知局限) · [在真实宿主上验证](#在真实宿主上验证) · [待决问题](#待决问题)
-- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [问题场景](docs/product/problem-scenarios.zh-CN.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [跨 Agent 复用验证记录](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [多团队协作与治理规范](docs/team-multi-team-governance.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
+- **文档索引** —— [首次使用闭环指南](docs/guides/first-value.zh-CN.md) · [问题场景](docs/product/problem-scenarios.zh-CN.md) · [产品场景验证标准](docs/product/scenario-validation.md) · [运行时证据与控制](docs/testing/runtime-conformance.md) · [团队从零接入指南](docs/guides/team-onboarding.md) · [故障排查与恢复总手册](docs/operations/troubleshooting.md) · [错误恢复手册](docs/guides/recovery.zh-CN.md) · [备份恢复与误操作保护规程](docs/guides/backup-restore.zh-CN.md) · [Recall 结果契约](docs/archive/spec-18-recall-result-contract.zh-CN.md) · [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md) · [宿主验证记录](docs/testing/product-validation.zh-CN.md) · [跨 Agent 复用验证记录](docs/testing/cross-agent-reuse-validation.zh-CN.md) · [多团队协作与治理规范](docs/team-multi-team-governance.zh-CN.md) · [版本兼容矩阵](docs/testing/version-compatibility.zh-CN.md) · [已知局限与能力边界](docs/product/known-limitations.zh-CN.md) · [文档总索引](docs/README.md)
 - **项目与发布** —— [包列表](#包列表) · [发布](#发布) · [开发](#开发) · [许可](#许可)
 
 ## 两条核心价值工作流与共享底座
@@ -136,7 +133,7 @@ nebis init
 | ZCode | `nebis setup --tool zcode --write`（已验证辅助） | 项目（Project） |
 | DeepSeek Harness | 先 `nebis init`，再按 [@nebis/dsh](packages/dsh/README.zh-CN.md) 配置插件（已验证辅助） | 取决于插件配置 |
 | WorkBuddy 桌面端 | 先 `nebis mcp --examples --host workbuddy`，再 `nebis adapters --apply --tool workbuddy [--write]`；用 `nebis export --pack workbuddy --write` 生成技能上传包（已验证辅助） | 用户（`~/.nebis`） |
-首批稳定试点宿主为 **Claude Code、Codex CLI 与 opencode**（正式承诺）。支持等级与能力层级分开展示。详见[宿主支持等级](#宿主支持等级)与[真实宿主验证记录](docs/testing/product-validation.zh-CN.md)。
+首批稳定试点宿主为 **Claude Code、Codex CLI 与 opencode**（正式承诺）。支持等级与能力层级分开展示。统一的 `HostCapabilityMatrix` 与 `HostDegradationRule[]` 位于 `packages/cli/src/adapters-catalog.ts`，由 `nebis adapters --json` 与 `nebis doctor --json` 透出 `capabilityMatrix` / `degradation`；详见[宿主支持等级](#宿主支持等级)与[真实宿主验证记录](docs/testing/product-validation.zh-CN.md)。
 
 写入前先不加 `--write` 预览，卸载时先运行 `--uninstall` 预览再加 `--write`。WorkBuddy 桌面端没有公开 hooks，定位为 MCP-only（`H1`）：`capture` 由模型主动调用并记为 `source: "agent"`，不冒充原生钩子。详见 [WorkBuddy 快速开始](docs/workbuddy-quickstart.zh-CN.md)。
 
@@ -190,6 +187,20 @@ npx @nebis/nebis adapters --apply --tool claude-code --scope project --command "
 注意：手工 `nebis record` 默认来源为 `agent`，不能用来证明宿主钩子已生效。
 
 `doctor --json` 还会为每个适配器行与对象型缺陷条目增加 `diagnosis` 字段，并在顶层提供 `diagnostics[]` 列表。每条诊断包含稳定的 `code`、`severity`、`source`、`target`、`reason`、`impact`、`remediation`、指向离线[错误恢复手册](docs/guides/recovery.zh-CN.md)对应条目的 `guide`；当存在可安全执行的修复命令时附带 `nextCommand` 与 `expectedExitCode`（无效 JSON、账本哈希链失败等需要手动处理的场景为 `null`）。终端文本以英文或 `--locale zh` 输出相同字段。既有字段保持不变，且 doctor 永远不会自动执行修复命令。错误恢复手册逐条列出安装/PATH 失败、Hook 未触发、MCP 配置无效、导出退出码 `3`、事务卡住、账本残行或哈希链失败、记忆损坏、权限/锁超时与不可用技能的症状、原因、影响、恢复步骤和验证命令。[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 演示了首次采集 → 审阅 → 召回后如何核对这些诊断。
+
+## 健康观测
+
+`doctor --json`、`status --json` 与 `report --json` 通过 `observability` 字段共享同一份只读健康投影（`packages/cli/src/observability.ts`，schema `nebis-health/v1`）；终端与 HTML 报告渲染相同的六个维度。该投影不会写入存储。
+
+- **整体健康**：`healthy`、`degraded`、`unobserved` 或 `blocked`（任一维度 `blocked` 优先；否则依次为 `degraded`、`unobserved`、`healthy`）。
+- **六个维度**（每维含 `status`、`code`、`summary`、`metrics`、`nextCommand`）：
+  1. `agentConnection` —— 宿主适配器与接线状态；
+  2. `hookTrigger` —— Hook/插件是否真正触发；
+  3. `eventCapture` —— 近期记录、7 日丢弃与统一事件来源统计；
+  4. `knowledgeInjection` —— 召回/导出可见性与使用统计；
+  5. `policyEnforcement` —— 预设、执行层级、隔离数、锁状态、`PreToolUse` 守卫统计与 `runtimeConformance`（未导入遥测时仍为 `unobserved`）；
+  6. `ledgerIntegrity` —— 哈希链完整性、Store↔Ledger 对账与未完成事务。
+- `nextActions[]` 给出可执行后续命令；缺失遥测报告为 `unobserved`，绝不会静默升级为 `healthy`；在尚未预期真实宿主采集前，缺少宿主记录不会被当作失败。
 
 ## 日常工作流
 
@@ -431,7 +442,7 @@ nebis remote provider doctor
 - `nebis skills ingest --file <path>` 支持 SARIF/advisory JSON、运行事件 JSON/JSONL、OTLP JSON GenAI/MCP Span（`resourceSpans`）以及 Claude Code / Codex transcript JSONL；transcript 事件带 `detail: "host-transcript:…"`，不冒充内核沙箱强制隔离。
 - `nebis export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|opencode|codex-rules|openshell-v1|mcp-cedar|all|all-extended>` 离线编译宿主/沙箱策略文件（默认预览，`--write` 写入），`nebis report --skill-admissions --provenance` 生成离线 in-toto Statement v1 准入声明（加 `--private-key <pem> [--key-id <id>]` 附加离线 Ed25519 DSSE `provenanceEnvelope`，`--sbom` 生成 CycloneDX 1.6）。
 - `nebis export --apply-host-policy` 预览或写入 Tier 1 宿主原生策略条目（既有文件备份为 `.bak`，保留未托管条目，`--uninstall` 仅移除 nebis 托管项）；`nebis ui` / `nebis-ui` 提供「安全控制面 / Control Plane」视图与两步确认的隔离/解除隔离桥接；`npm run verify:runtime-backends` 运行离线 OpenShell/Conduit 回环校验（外部二进制探测模式缺失时如实标记 `skipped`）；详见[5 分钟 CI 控制平面快速上手](docs/guides/ci-control-plane-quickstart.zh-CN.md)。
-- 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`，OTLP Span 与宿主 transcript 保持带来源标签的证据而非内核沙箱强制隔离；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。
+- 证据边界：在显式导入运行遥测前，`runtimeConformance` 保持 `unobserved`；外部扫描器结果（SARIF/advisory JSON）始终标注 `advisory`，Markdown 引用发现标注 `heuristic`，OTLP Span 与宿主 transcript 保持带来源标签的证据而非内核沙箱强制隔离；`@nebis/cli` 仍不发起网络请求、不调用模型、不启动常驻进程、沙箱或代理守护进程。统一 `nebis-event/v1` 事件协议（`packages/cli/src/event-protocol.ts`）把记录、`PreToolUse` 守卫事件与运行证据投影到 `raw` / `normalized` / `inferred` 层级；详见[运行时证据与控制](docs/testing/runtime-conformance.md)。
 
 最小回放任务卡示例（`.nebis/replay/tasks/rt-check.json`）：
 
@@ -486,7 +497,7 @@ nebis remote provider doctor
 
 | 分类 | 核心命令 |
 |---|---|
-| 资产库与通用捕获 | `add`（`--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`）、`today`、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`、`--scope`、`--host`；`capture` 支持 `when`、`notWhen`、`tags`、`aliases`、`validUntil`）、`recall` |
+| 资产库与通用捕获 | `add`（`--when`、`--not-when`、`--tags`、`--aliases`、`--valid-until`、`--ttl`）、`today`（新鲜度计数与预览命令）、`ui`（`--write`、`--html`、`--examples`）、`import`（`--file`、`--draft`、`--write`）、`mcp`（`--list`、`--examples`、`--scope`、`--host`；`capture` 支持 `when`、`notWhen`、`tags`、`aliases`、`validUntil`）、`recall` |
 | 安装与状态 | `init`、`setup`、`demo`、`status`、`doctor`、`adapters`、`export`（`--write`、`--pack workbuddy`） |
 | 采集与复盘 | `hook`、`record`、`reflect`、`reflect-submit`、`propose`、`proposal`（`list`/`show`/`accept`/`reject`/`rollback`） |
 | 资产质量与治理 | `skills`、`knowledge`、`replay`、`versions`、`gaps`、`health`、`conflicts`、`stale`、`corrections`、`improve`、`patterns`、`recurrence` |
@@ -538,7 +549,7 @@ nebis remote provider doctor
 集中清单见 [docs/product/known-limitations.zh-CN.md](docs/product/known-limitations.zh-CN.md)。关键边界：静态发现是启发式的（不是运行时权限符合性证明，也不是通用 prompt-injection 检测），Windows 路径/联接行为由 GitHub Actions CI（`windows-latest`）中的 `windows-e2e` 任务覆盖 `SPEC-29`~`SPEC-37` 与 Windows 路径回环而非本地实体 Windows 机器，容器回放与真实宿主检查存在下文所述限制，且用户反馈不会静默改变召回排序。
 
 - **召回质量是离线且有边界的**：相关性、适用性、冲突/重复/过期/暂停提示与排序只使用本地词面/BM25/别名/概念信号和确定性合成夹具；`npm run eval:gate` 校验召回与效果压力集底线，但这些指标不证明真实宿主行为、真实用户价值或 L3 效果。召回不会写入反馈，也不会自动修复重复/冲突；治理与生命周期动作仍需显式确认。已记录指标见 [Recall 质量与离线回归记录](docs/testing/recall-quality.zh-CN.md)。
-- **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。
+- **场景指南为维护者复现，尚未经真实用户试用**：[问题场景与采用路径](docs/product/problem-scenarios.zh-CN.md)、[产品场景验证标准](docs/product/scenario-validation.md) 与[首次使用闭环指南](docs/guides/first-value.zh-CN.md) 的命令在隔离临时目录中复现；真实用户对命令可复制性、首次耗时与概念负担的试用反馈尚未收集（未验证）。维护者隔离复现与 `npm run verify:scenarios -- --json`（`isolated-cli-e2e`）不等于真实用户验证、真实宿主 E2E 或 L3 效果证明。按症状排障见[故障排查与恢复总手册](docs/operations/troubleshooting.md)；运行时控制与 `nebis-event/v1` 证据边界见[运行时证据与控制](docs/testing/runtime-conformance.md)。
 - **自动合入边界**：`AUTO_MERGE_MEMORY_ADD` 默认关闭（`false`），所有提案默认保留待人工审阅；显式设为 `true` 时，`reflect --done` 会自动合入低风险、声明且内核推导置信度至少为 `medium`、证据来自互不重复的已观测 `native-hook`/`plugin` 会话的新增记忆，并在无冲突且仅涉及 `nebis-memory` 时自动导出（技能、修改、退役一律不自动合入）。包含凭据或试图覆盖团队强制策略技能的提案会定级为 `critical`，永不自动合入且不可使用 `--force` 绕过。团队模式下 `nebis-team.json` 的 `policy` 强制覆盖本机 `config.json` 同名安全与发布开关（本地配置不能放宽或关闭团队约束），并支持下发 `policy.skills.verificationRules`、`requireDigest`、离线 Ed25519 `requireSignature`（`nebis-registry keygen`、`sign`、`verify`；内核重算清单发布摘要且仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥），以及 `staticFindings: "block"` 将启发式 `bypass-phrase` / `second-control-layer` 告警升级为阻断（`secret` / `local-path` 维持既有硬红线）。静态结果均标注 `heuristic`，`runtimeConformance` 在显式导入运行遥测前保持 `unobserved`；这些结论只覆盖 C1–C3 发布完整性、策略准入与内容诊断，不宣称运行时权限符合性或通用 prompt-injection 检测。多文件 `proposal accept` 通过 `.tx/active.json` 事务日志保障崩溃恢复。
 - **闸门只验证来源与过程，不保证事实正确**：默认的前后对比只是人写的例子，并没有被执行过；回放要求独立且由内核直接执行的 Evaluator Contract（`contract.assertions` + 由内核从经摘要校验的快照直接执行的 `evaluatorPath` + 绑定 evaluator/输入摘要的 `nebis-evaluator-receipt/v1` 回执；没有 `evaluatorPath` 的自报回执 fail closed），检查 `candidateHash`、非零退出、平衡随机顺序、工作区状态隔离和重复次数，按记录样本重算 verdict、把整条 run 的 `runDigest` 绑定到哈希链账本、用执行前后 `inputDigest` 绑定声明的 evaluator/fixture 输入，选择历史改为读取账本（删除 run 文件不会重置 attempt）；无 `runDigest` 或无断言/回执的旧 run 不再静默作为 L2。exit/binary 闸门使用单侧 Fisher 精确检验（或预注册 `min_pass_delta`），number/ratio 使用 Welch t 与稳健统计/离群点警告。契约证明断言、回执和输入绑定存在，但仍无法证明断言测对了行为、无法发现刻意保持一致的“恒成功”检查器，也无法发现语义级信息泄漏。发布签名与策略检查覆盖托管目录的完整性与准入，不覆盖运行时权限符合性或通用 prompt-injection 检测；启发式内容发现也不等于安全证明。
 - **采集与归因边界**：缺少 `transcript_path` 或任务钩子时，仅配 `Stop` 的宿主会记为 `unknown`；多任务 Codex 会话缺少边界时间戳时保留会话级总量；DSH 插件仅把 `source.kind === 'user'` 视为人工纠正。
@@ -609,7 +620,7 @@ nebis remote provider doctor
 
 ## 开发
 
-需要 Node.js ≥ 20。先运行 `npm ci && npm run build`；在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证构建后的 `dist/` 产物（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`（含构建前置）。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `src/client/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。类型检查跑 `npm run typecheck`，离线效果基准跑 `npm run eval:offline`，离线回归底线门禁跑 `npm run eval:gate`，汇总质量报告跑 `npm run quality`。修改 `src/client/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
+需要 Node.js ≥ 20。先运行 `npm ci && npm run build`；在仓库根目录运行 `node packages/cli/bin/nebis.mjs --help` 可验证构建后的 `dist/` 产物（避免全局旧版本干扰）；日常修改可跑 `npm run smoke`，跨包或公共行为修改跑 `npm test`（含构建前置）。`npm test` 还会运行拆分后的 smoke 子系统入口（`smoke-scope-team`、`smoke-contracts-cli`、`smoke-wiring`、`smoke-replay-selection`、`smoke-adapters`），通过 `npm run client:check` 校验 `packages/dsh/client.js` 与 `src/client/` 一致，并包含 `npm run bench` 性能预算（hook 队列扫描与 DSH 面板轮询）。类型检查跑 `npm run typecheck`，离线效果基准跑 `npm run eval:offline`，离线回归底线门禁跑 `npm run eval:gate`，三臂合成任务效果评价跑 `npm run eval:task-effect -- --json`（合成数据不冒充 L3），汇总质量报告跑 `npm run quality`。隔离 S1–S6 产品场景验证跑 `npm run verify:scenarios -- --json`（`nebis-scenario-validation/v1`）；修改文档或行为时保持 docs-sync/rfc-guards/host-support/version-compatibility/cross-agent-reuse/first-value/defaults-sync 守卫通过。修改 `src/client/` 后用 `npm run client:build` 重新生成浏览器包。文档索引见 [docs/README.md](docs/README.md)；历史记录在 [docs/archive/](docs/archive/README.md)。
 
 ## 许可
 

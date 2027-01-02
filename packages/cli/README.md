@@ -80,7 +80,7 @@ recall [--path <files>] <text…>  search local memory and skill descriptions (d
 gaps                    find repeated signals across sessions (default 30 days)
 health                  prioritize skills for review (default 30 days)
 ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
-add <text…>             record a rule or skill (--skill), accept and export it (--when, --not-when, --tags, --aliases, --valid-until for memory; --draft, --no-export)
+add <text…>             record a rule or skill (--skill), accept and export it (--when, --not-when, --tags, --aliases, --valid-until, --ttl for memory; --draft, --no-export)
 import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
 mcp [--scope project|user] [--host <id>] [--list|--examples]  run the stdio MCP server (recall, capture [when/notWhen/tags/aliases/validUntil], list_assets)
 asset <cmd>             command group: skills, knowledge, proposal, replay, quality checks

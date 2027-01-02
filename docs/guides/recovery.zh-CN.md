@@ -4,7 +4,7 @@
 | --- | --- |
 | **适用版本** | CLI 0.6.x（离线内核，零网络、零模型调用、无常驻进程） |
 | **受众** | 维护者、试点负责人、日常运营者 |
-| **相关入口** | `nebis doctor --json`、`nebis doctor --locale zh`、[首次使用闭环指南](./first-value.zh-CN.md)、[故障诊断计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **相关入口** | `nebis doctor --json`、`nebis doctor --locale zh`、[首次使用闭环指南](./first-value.zh-CN.md)、[故障排查与恢复总手册](../operations/troubleshooting.md)、[故障诊断计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **怎么用**：`nebis doctor --json` 的每个 `diagnosis` 与 `diagnostics[]` 条目都带有 `guide` 字段，指向本手册对应小节（例如 `docs/guides/recovery.zh-CN.md#transaction-pending`）；终端输出也会打印 `guide:` / `手册：` 行。本手册只提供人工可执行的恢复步骤，`doctor` 永远不会自动执行修复命令。
 
@@ -188,6 +188,8 @@
 | **验证命令** | `nebis doctor --json` 的 `defects.unusableSkills` 为空；`nebis export --write` 不再跳过该技能。 |
 
 ## 维护者回归测试
+
+> **与《故障排查与恢复总手册》的关系**：[`docs/operations/troubleshooting.md`](../operations/troubleshooting.md) 按症状汇总常见问题与日常操作入口；`nebis doctor --json` 的每条 `guide` 仍固定指向本手册对应锚点（`docs/guides/recovery.zh-CN.md#<anchor>`），不改变 `packages/cli/src/doctor-diagnosis.ts` 的 `RECOVERY_GUIDE` 路径。两篇文档需保持互链与口径一致。
 
 本手册覆盖的关键路径在隔离临时目录与独立 `HOME` 下自动回归：
 

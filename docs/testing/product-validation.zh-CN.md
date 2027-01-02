@@ -3,10 +3,10 @@
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PRODUCT-VALIDATION |
-| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对；P1-04 跨 Agent 复用证据见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)） |
-| **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界与后续复核清单 |
-| **单一事实源** | `packages/cli/src/adapters.ts`（元数据在 `adapters-catalog.ts`） |
-| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
+| **状态** | Active（2026-12-27 建立，对应 P0-06；P0-07 版本矩阵见[版本兼容矩阵](./version-compatibility.zh-CN.md)；P0-09 文档同步核对；P1-04 跨 Agent 复用证据见[跨 Agent 知识复用验证记录](./cross-agent-reuse-validation.zh-CN.md)；2027-01-02 SPEC-47 补充标准化验证元信息总表与场景验证套件口径） |
+| **适用范围** | 宿主支持等级、真实宿主 E2E 证据、夹具测试边界、标准化验证元信息与后续复核清单 |
+| **单一事实源** | `packages/cli/src/adapters.ts`（元数据在 `adapters-catalog.ts`）；场景验证驱动为 `scripts/verify-scenarios.mjs` |
+| **相关文档** | [README.zh-CN.md](../../README.zh-CN.md) · [版本兼容矩阵](./version-compatibility.zh-CN.md) · [已知局限与能力边界](../product/known-limitations.zh-CN.md) · [问题场景与采用路径](../product/problem-scenarios.zh-CN.md) · [产品场景验证标准](../product/scenario-validation.md) · [运行时证据与控制](./runtime-conformance.md) · [团队从零接入指南](../guides/team-onboarding.md) · [故障排查与恢复总手册](../operations/troubleshooting.md) · [首次使用闭环指南](../guides/first-value.zh-CN.md) · [SPEC-01](../spec-01-adapter-matrix-sync.zh-CN.md) · [SPEC-47](../spec-47-scenario-validation-suite.zh-CN.md) · [P0 能力补齐计划](../plan-2026-12-26-product-capability-remediation.zh-CN.md) |
 
 > **一句话口径**：`H0 / H0* / H1` 只说明宿主**能做什么**（JSON `tier` 保留旧别名 `T0 / T0* / T1`）；**支持等级**说明 nebis 实际验证到了哪里、对外承诺到什么程度。只有完成“真实宿主触发 → 采集 → 处理 → 返回结果”并留下脱敏证据的宿主，才能标记为**正式承诺**。
 
@@ -65,6 +65,7 @@
 | `packages/cli/test/knowledge-lifecycle.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE`，用 `record`/`add`/`import`、本地显式回放、`proposal`/`export`/`recall`/`audit` 跑 Knowledge Lifecycle 正常与回退路径 | 真实宿主触发/采集（记录来源仍是 `plugin`/`agent`/`human`），也不是真实新用户试用或 L3 效果评估 |
 | `packages/cli/test/recall-quality-p103.mjs` 与 `recall-effectiveness-benchmark.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE` 的召回边界测试，以及确定性合成语料上的离线召回/效果压力集与 `eval:gate` 回归门禁 | 真实宿主实际召回注入、真实用户任务效果、真实模型收益或 L3 因果证明；合成基准只固定离线回归下限 |
 | `packages/cli/test/zcode-desktop.mjs` | 可选的真机 ZCode 桌面端测试（回环模型桩） | 不能替代当前 P0-06 三宿主的新鲜证据；且不属于 `npm test` 默认执行 |
+| `scripts/verify-scenarios.mjs` 与 `packages/cli/test/spec-47-scenario-validation.mjs` | 隔离临时目录 + 独立 `HOME`/`USERPROFILE` 端到端执行 S1–S6 六大 CLI 场景（首用闭环、知识维护治理、跨宿主复用、团队供应链门禁、运行时策略/PreToolUse 证据链、备份恢复与离线取证），输出 `nebis-scenario-validation/v1` JSON 报告；默认 `evidenceClass: isolated-cli-e2e`；`--real-hosts` 可选串联真机回环脚本，缺失宿主二进制诚实标记 `skipped` | 默认不运行真实宿主二进制、真实模型/网络或 L3 效果评估；不代表真实新用户试用；实体 Windows 机器与真实 OpenShell/Conduit 后端仍未验证 |
 
 这些测试仍有价值：它们防止内核在无宿主环境下回归；但 README、支持等级和验证记录中不得称其为“真实宿主 E2E”。
 
@@ -206,6 +207,25 @@ node scripts/verify-host-e2e.mjs all --json
 
 ---
 
+## 5.1 标准化验证元信息与场景验证总表（SPEC-47）
+
+本表把散落在历史记录中的验证时间、版本、证据产物与未验证边界归一化；详细场景验收契约见[产品场景验证标准](../product/scenario-validation.md)，驱动为 `scripts/verify-scenarios.mjs`（`npm run verify:scenarios -- --json`，先经 `preverify:scenarios` 构建）。默认验证类的 `evidenceClass` 固定为 `isolated-cli-e2e`；真机回环为 `real-host-loopback`；均不产出也不冒充 L3 真实任务效果。
+
+| 验证项 | 验证时间 | 涉及版本 | 证据产物 | 证据等级 / 边界 | 未验证项目 |
+| --- | --- | --- | --- | --- | --- |
+| S1 个人首用闭环 | 2027-01-02（隔离自动回归） | CLI `0.7.0-beta.1`；Node `>=20`（本机 v22） | `verify-scenarios.mjs --scenario S1 --json` 的 `nebis-scenario-validation/v1` 报告（setup/add --draft/today/proposal accept/export/recall/doctor） | `isolated-cli-e2e`：临时目录 + 独立 HOME/USERPROFILE 的 CLI 夹具；不是真实宿主 E2E | 真实宿主触发采集、真实模型、真实新用户 15 分钟试用、L3 效果 |
+| S2 知识维护与治理 | 2027-01-02（隔离自动回归） | CLI `0.7.0-beta.1` | `verify-scenarios.mjs --scenario S2 --json` 报告（record S1/S2、reflect、proposal reject/accept、stale/knowledge 治理预览与 reviewToken 确认、audit） | `isolated-cli-e2e`：人工夹具记录（source=plugin/agent），不是真实宿主 Hook 采集 | 真实宿主采集、语义重复识别精度、真实用户维护成本、L3 效果 |
+| S3 多 Agent 跨宿主复用（夹具） | 2027-01-02（隔离自动回归）；真实宿主证据另见 2026-12-28 记录 | CLI `0.7.0-beta.1` | `verify-scenarios.mjs --scenario S3 --json` 报告（三宿主导出 SHA-256 一致、同 knowledgeId、过期不泄漏、跨项目隔离）与 `packages/cli/test/cross-agent-reuse.mjs` | `isolated-cli-e2e`：同一 store 复制到三宿主项目的导出/召回夹具；不是真实宿主进程 | 真实 Claude Code/Codex/opencode 触发与自动召回注入、opencode 2.x 自动召回（已知不支持）、真实模型 |
+| S4 团队 Git 供应链门禁 | 2027-01-02（隔离自动回归） | CLI `0.7.0-beta.1`；临时 Ed25519 密钥 | `verify-scenarios.mjs --scenario S4 --json` 报告（签名清单 + packageDigest、remote team validate、篡改后 validate 退出 1、export --write 退出 3、账本 `skill:admission` 拒绝） | `isolated-cli-e2e`：本地离线 Ed25519 与临时 Git 形态目录；不涉及远端 Git/审批服务 | 真实团队试点、RFC-0003 Stage 1→2 反馈、真实远端仓库/CI、运行中 Agent 副本即时撤除 |
+| S5 运行时策略编译与 PreToolUse/证据链 | 2027-01-02（隔离自动回归） | CLI `0.7.0-beta.1` | `verify-scenarios.mjs --scenario S5 --json` 报告（strict 预设、`export --policy-target all --write`、PreToolUse deny 写入 `nebis-event/v1`、`skills ingest` Declared-vs-Observed 自动隔离、退出码 3） | `isolated-cli-e2e`：策略产物与确定性离线钩子/证据链检查；不是真实 OpenShell/Conduit 执行或真实宿主拦截 | 真实 OpenShell/Conduit 后端、真实宿主 PreToolUse 拦截、生产运行时符合性（`runtimeConformance` 保持 `unobserved`）、实体 Windows 实机 |
+| S6 审计账本、备份恢复与离线取证 | 2027-01-02（隔离自动回归） | CLI `0.7.0-beta.1` | `verify-scenarios.mjs --scenario S6 --json` 报告（ops backup --write、ops restore --write、skills forensics --write 脱敏包、doctor --strict 退出 0 且账本一致） | `isolated-cli-e2e`：临时目录备份/恢复与本地 zip 取证包；不是第三方公证或生产调度 | 外部账本 checkpoint 第三方公证、实体 Windows 恢复、生产周期调度 |
+| 真机回环宿主（可选） | 2026-12-27 / 2026-12-28（历史回环证据）；`--real-hosts` 仅在拥有二进制时运行 | Claude Code `2.1.358` · Codex CLI `0.179.0` · opencode `2.6.4`；CLI 当前 `0.7.0-beta.1` | `scripts/verify-host-e2e.mjs --json`、`scripts/verify-cross-agent-reuse.mjs all --json` 或 `verify-scenarios.mjs --real-hosts --json`（缺失二进制记录 `skipped`） | `real-host-loopback`：隔离 HOME + 本地回环模型桩；不覆盖真实模型/供应商网络 | 真实模型/网络/账号行为、opencode 2.x 自动召回、L3 任务效果、未列出版本/操作系统 |
+| 验证环境基线 | 2027-01-02（文档核对） | Node `>=20`；本机实测 Node `v22.23.1`；macOS | [版本兼容矩阵](./version-compatibility.zh-CN.md) 与 CI 矩阵（Node 20/22，发布 Node 24） | 单机实测不外推其他 Node/操作系统 | 实体 Windows 机器未运行验证；Node 20/24 未在本机复跑；真实新用户试用未执行 |
+
+**统一未验证清单（SPEC-47）**：真实模型 L3 任务收益、实体 Windows 机器、真实 OpenShell/Conduit 后端、真实宿主二进制触发（默认未运行）、真实新用户/团队试点反馈。对应补齐动作与报告 `unverified[]` 字段详见[产品场景验证标准](../product/scenario-validation.md)。离线夹具 E2E 不是真实宿主 E2E，也不得写成 L3 效果证明。
+
+---
+
 ## 6. 修订记录
 
 - **2026-12-27**：建立文档（P0-06）。定义四级支持等级、三宿主首批正式承诺矩阵、夹具测试与真实 E2E 边界；记录 Claude Code 2.1.358、Codex CLI 0.179.0、opencode 2.6.4 的真实宿主版本、日期、命令与脱敏证据；记录 opencode 2.6.x headless 记录子进程修复及 Cursor 降级为预览（仅配置生成）。
@@ -217,3 +237,5 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-28（P1-09/P1-03）**：在缺口表登记场景化文档/概念负担的真实用户试用未执行，以及离线召回质量为合成夹具指标；未新增或改写任何宿主实测证据，真实宿主 E2E 口径保持不变。
 - **2026-12-28**：新增 §3.5 本机真实项目接入实测补充（脱敏记录 Claude Code、opencode 与 Codex CLI `0.180.0` 接入复核与边界），并在 §4.1 补充双层作用域并存、opencode `.opencode/skill/` 原生加载与 `PATH` 核对、Codex `/hooks` 授信与沙箱写盘要点；不改写 P0-06 隔离回环 E2E 基线与宿主支持等级。
 - **2026-12-29（TS 迁移后复核）**：新增 §3.6；在隔离 DSH 桌面 profile（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）复跑真实宿主链路：`agent/pre-step` 注入 3 条用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`doctor` `verdict=live` 且 `ledgerReconciliation` ok；同时完成桌面面板真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）。仍保持 `verified-auxiliary`，不升级为正式承诺。
+- **2027-01-02（SPEC-47）**：新增 §5.1 标准化验证元信息与场景验证总表（验证时间/版本/证据产物/证据等级/未验证项目），登记 `scripts/verify-scenarios.mjs` 与 `packages/cli/test/spec-47-scenario-validation.mjs` 的 S1–S6 隔离 CLI 场景 E2E，并关联[产品场景验证标准](../product/scenario-validation.md)；保留全部既有宿主支持等级、真实宿主版本/日期证据与夹具边界，未新增或改写任何真实宿主实测证据，未把夹具或回环模型桩写成 L3 效果证明。
+- **2027-01-02（SPEC-52）**：补充[运行时证据与控制](./runtime-conformance.md)、[团队从零接入指南](../guides/team-onboarding.md)与[故障排查与恢复总手册](../operations/troubleshooting.md)交叉链接，并保持六维健康观测与五步主流程口径与 README 一致；既有支持等级、实测证据与夹具/真实宿主边界不变。
