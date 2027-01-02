@@ -38,9 +38,9 @@
   ```
   并将脱敏结果同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
 
-### 1.2 `v0.7.0-beta.0` 预发布与 `v0.7.0` 正式发版准备（按 SPEC-27 门禁执行）
-- [x] **`v0.7.0-beta.0` 预发布升版与标签触发（2027-01-02）**：核心锁步组（`@nebis/cli`、`@nebis/nebis` → `0.7.0-beta.0`）与 5 个有改动外围包（`@nebis/skill` `0.6.9-beta.0`、`@nebis/dsh` `0.6.7-beta.0`、`@nebis/opencode` `0.6.5-beta.0`、`@nebis/registry` `0.6.7-beta.0`、`@nebis/provider-gbrain` `0.6.7-beta.0`）已同步 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md) 与中英文 README，通过 `release.mjs` 锁文件与 dry-run 门禁并推送 `v0.7.0-beta.0` 发布至 npm `next` tag（不动稳定线 `latest`）。
-- [ ] **`v0.7.0` 正式版转正**：待 `v0.7.0-beta.0` 的 `release.yml` 与 `windows-e2e` 全绿并完成试点核验后，再升版发布正式 `v0.7.0`。
+### 1.2 `v0.7.0-beta.1` 预发布与 `v0.7.0` 正式发版准备（按 SPEC-27 门禁执行）
+- [x] **`v0.7.0-beta.1` 预发布升版与 npm `next` 发布（2027-01-02）**：首次 `v0.7.0-beta.0` 被 `windows-e2e` 阻断未发布；修复 Windows CI（`70bfd52`）全绿后，核心锁步组（`@nebis/cli`、`@nebis/nebis` → `0.7.0-beta.1`）与 5 个未发布外围包（`@nebis/skill` `0.6.9-beta.0`、`@nebis/dsh` `0.6.7-beta.0`、`@nebis/opencode` `0.6.5-beta.0`、`@nebis/registry` `0.6.7-beta.0`、`@nebis/provider-gbrain` `0.6.7-beta.0`）已同步 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md) 与中英文 README，通过 `release.mjs` 锁文件与 dry-run 门禁并推送 `v0.7.0-beta.1` 触发 `release.yml` OIDC 发布至 npm `next` tag（不动稳定线 `latest`）。
+- [ ] **`v0.7.0` 正式版转正**：待 `v0.7.0-beta.1` 完成真实团队试点核验后，再升版发布正式 `v0.7.0`。
 - [ ] **仓库治理外部设置核对**（GitHub 网页端，代码不会自动修改）：确认 `main` 分支保护、`v*` / `@nebis/*@*` tag ruleset 与 `release` 环境人工审批已启用。
 
 ### 1.3 阶段 1→2 真实团队试点与采用门槛验收（承接 PLAN-2026-12-26 轨道 A）

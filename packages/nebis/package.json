@@ -1,6 +1,6 @@
 {
   "name": "@nebis/nebis",
-  "version": "0.7.0-beta.0",
+  "version": "0.7.0-beta.1",
   "description": "npx entry point for nebis — a local, auditable supply-chain and adoption gate for Agent Skills and rules. Delegates to @nebis/cli.",
   "type": "module",
   "bin": {
@@ -14,7 +14,7 @@
     "README.md"
   ],
   "dependencies": {
-    "@nebis/cli": "0.7.0-beta.0"
+    "@nebis/cli": "0.7.0-beta.1"
   },
   "keywords": [
     "nebis",

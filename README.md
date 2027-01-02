@@ -318,7 +318,7 @@ Exact versions and dates are evidence for those observations only, not a guarant
 
 The centralized [version compatibility matrix](docs/testing/version-compatibility.zh-CN.md) covers package versions, host combinations and the Node.js baseline, and is checked against `package.json`, `package-lock.json` and adapter metadata by `packages/cli/test/version-compatibility.mjs`:
 
-- **Core lockstep**: `@nebis/cli` and `@nebis/nebis` stay on one exact version (`0.7.0-beta.0`); `@nebis/nebis` pins `@nebis/cli` to that exact version.
+- **Core lockstep**: `@nebis/cli` and `@nebis/nebis` stay on one exact version (`0.7.0-beta.1`); `@nebis/nebis` pins `@nebis/cli` to that exact version.
 - **Peripheral independent SemVer**: `@nebis/skill`, `@nebis/dsh`, `@nebis/opencode`, `@nebis/registry` and `@nebis/provider-gbrain` release independently; a different version from the CLI is expected, not a mismatch.
 - **Node.js**: every workspace package declares `>=20`; CI tests Node `20` and `22`, and the release job runs on Node `24`. Node `<20` is unsupported.
 - **Official host combinations**: Claude Code `2.1.358`, Codex CLI `0.179.0` and opencode `2.6.4`, each verified on `2026-12-27` against the current source with a loopback model stub. Those exact versions are recorded evidence, not a guarantee for untested versions; preview and auxiliary hosts stay marked in the [host validation record](docs/testing/product-validation.zh-CN.md).
@@ -586,8 +586,8 @@ Seven packages live in this workspace. `@nebis/cli` and `@nebis/nebis` stay lock
 
 | Package | Version | Role |
 |---|---|---|
-| `@nebis/nebis` | `0.7.0-beta.0` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
-| `@nebis/cli` | `0.7.0-beta.0` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
+| `@nebis/nebis` | `0.7.0-beta.1` | Metapackage for `npx @nebis/nebis` (lockstep with `@nebis/cli`) |
+| `@nebis/cli` | `0.7.0-beta.1` | Zero-dependency local CLI kernel (`nebis`, `nebis-mcp`, `nebis-ui`) |
 | `@nebis/skill` | `0.6.9-beta.0` | `nebis` skill for Agent Skills |
 | `@nebis/dsh` | `0.6.7-beta.0` | DeepSeek Harness Cordis plugin |
 | `@nebis/opencode` | `0.6.5-beta.0` | opencode plugin |
