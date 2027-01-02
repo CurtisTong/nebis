@@ -78,32 +78,34 @@ function replaceLiteral(text: string, needle: string, replacement: string): stri
 /** Redact local paths and common secret token shapes from free text. */
 export function redactForensicText(text: string, { storeRoot, home, cwd }: RedactionContext): string {
   let out = text
-  const roots = new Set<string>()
-  for (const root of [storeRoot, home, cwd]) {
-    if (!root) continue
-    roots.add(root)
-    roots.add(path.resolve(root))
+  const expandVariants = (root: string): string[] => {
+    if (!root) return []
+    const set = new Set<string>([root, path.resolve(root)])
     try {
-      roots.add(fs.realpathSync(root))
+      set.add(fs.realpathSync(root))
     } catch {
       /* path may not exist yet (preview) */
     }
-  }
-  // Longest first so <store> wins over a parent <home>/<project> match.
-  for (const root of roots) {
-    if (root === storeRoot || root === path.resolve(storeRoot)) {
-      out = replaceLiteral(out, root, '<store>')
+    for (const candidate of [...set]) {
+      const slash = candidate.replace(/\\/g, '/')
+      if (slash !== candidate) set.add(slash)
     }
+    return [...set]
   }
-  for (const root of roots) {
-    if (root === storeRoot || root === path.resolve(storeRoot)) continue
-    out = replaceLiteral(out, root, '<home>')
+  const replacements: Array<{ needle: string; replacement: string }> = [
+    ...expandVariants(storeRoot).map((needle) => ({ needle, replacement: '<store>' })),
+    ...expandVariants(home).map((needle) => ({ needle, replacement: '<home>' })),
+    ...expandVariants(cwd).map((needle) => ({ needle, replacement: '<home>' })),
+  ].sort((a, b) => b.needle.length - a.needle.length)
+  // Longest first so <store> wins over a parent <home>/<project> match.
+  for (const { needle, replacement } of replacements) {
+    out = replaceLiteral(out, needle, replacement)
   }
   // Any remaining user-home or generic absolute local path is redacted too.
   out = out.replace(/(?<![\w/])\/(?:Users|home)\/[^/\s"'`<>]+/g, '<home>')
   out = out.replace(/(?<![\w])(?:[A-Za-z]:[\\/])Users[\\/][^\\/\s"'`<>]+/gi, '<home>')
   out = out.replace(/(^|[\s"'`=:([{,;])(\/(?!\/)[^\s"'`<>\\|]+)/g, '$1<home>')
-  out = out.replace(/(^|[\s"'`=:([{,;])([A-Za-z]:\\[^\s"'<>|]+)/g, '$1<home>')
+  out = out.replace(/(^|[\s"'`=:([{,;])([A-Za-z]:[\\/][^\s"'<>|]+)/g, '$1<home>')
   out = out.replace(/(?<![A-Za-z0-9])sk-[A-Za-z0-9._-]{6,}/g, '<redacted>')
   out = out.replace(/\b(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9_]{6,}\b/g, '<redacted>')
   out = out.replace(/\bAKIA[0-9A-Z]{12,}\b/g, '<redacted>')

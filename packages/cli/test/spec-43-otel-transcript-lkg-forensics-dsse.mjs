@@ -428,7 +428,7 @@ test('SPEC-43 skills forensics exports a redacted zip with manifests, quarantine
   assert.equal(preview.ok, true)
   assert.equal(preview.dryRun, true)
   assert.equal(preview.written, false)
-  assert.match(preview.outPath, /reports\/forensics-demo-.*\.zip$/)
+  assert.match(preview.outPath, /reports[/\\]forensics-demo-.*\.zip$/)
   for (const name of ['manifest.json', 'quarantine.json', 'ledger-slice.jsonl', 'admission-provenance.json', 'skill-files-manifest.json']) {
     assert.ok(preview.entries.includes(name), `preview lists ${name}`)
   }
@@ -481,7 +481,7 @@ test('SPEC-43 skills forensics exports a redacted zip with manifests, quarantine
   assert.match(skillManifest.packageDigest, /^sha256:[a-f0-9]{64}$/)
 
   const allText = [...zip.values()].map((data) => data.toString('utf8')).join('\n')
-  for (const leaked of [secret, ghSecret, fx.home, '/Users/alice']) {
+  for (const leaked of [secret, ghSecret, fx.home, '/Users/example']) {
     assert.equal(allText.includes(leaked), false, `forensic bundle must not leak ${leaked}`)
   }
 })

@@ -685,11 +685,23 @@ function probeRealBackend(backend) {
     let sample = null
     try {
       sample = compileOpenShellV1Sample()
-      const lint = spawnSync(binary, ['policy', 'lint', sample.copyPath], {
-        encoding: 'utf8',
-        timeout: 60000,
-        env: process.env,
-      })
+      const useCmd = process.platform === 'win32' && /\.(?:cmd|bat)$/i.test(binary)
+      const lint = useCmd
+        ? spawnSync(
+            process.env.ComSpec || 'cmd.exe',
+            ['/d', '/s', '/c', `""${binary}" policy lint "${sample.copyPath}""`],
+            {
+              encoding: 'utf8',
+              timeout: 60000,
+              env: process.env,
+              windowsVerbatimArguments: true,
+            },
+          )
+        : spawnSync(binary, ['policy', 'lint', sample.copyPath], {
+            encoding: 'utf8',
+            timeout: 60000,
+            env: process.env,
+          })
       if (lint.error) {
         return {
           backend,

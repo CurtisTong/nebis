@@ -686,16 +686,35 @@ test('SPEC-38 verify-runtime-backends --json passes with extended native protoco
 test('SPEC-38 verify-runtime-backends --real runs openshell policy lint when binary is present', (t) => {
   const binDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-spec38-fake-openshell-')))
   t.after(() => fs.rmSync(binDir, { recursive: true, force: true }))
-  const fake = path.join(binDir, 'openshell')
-  fs.writeFileSync(
-    fake,
-    '#!/bin/sh\nif [ "$1" = "policy" ] && [ "$2" = "lint" ] && [ -f "$3" ]; then\n  while IFS= read -r line; do\n    [ "$line" = "version: 1" ] && exit 0\n  done < "$3"\n  exit 8\nfi\nexit 7\n',
-    { mode: 0o755 },
-  )
+  let fake
+  if (process.platform === 'win32') {
+    const helper = path.join(binDir, 'check-openshell.mjs')
+    fs.writeFileSync(
+      helper,
+      [
+        "import fs from 'node:fs'",
+        'const [cmd, sub, file] = process.argv.slice(2)',
+        "if (cmd !== 'policy' || sub !== 'lint' || !file || !fs.existsSync(file)) process.exit(7)",
+        "const lines = fs.readFileSync(file, 'utf8').split(/\\r?\\n/)",
+        "process.exit(lines.includes('version: 1') ? 0 : 8)",
+        '',
+      ].join('\n'),
+    )
+    fake = path.join(binDir, 'openshell.cmd')
+    fs.writeFileSync(fake, `@echo off\r\n"${process.execPath}" "${helper}" %*\r\n`, 'utf8')
+  } else {
+    fake = path.join(binDir, 'openshell')
+    fs.writeFileSync(
+      fake,
+      '#!/bin/sh\nif [ "$1" = "policy" ] && [ "$2" = "lint" ] && [ -f "$3" ]; then\n  while IFS= read -r line; do\n    [ "$line" = "version: 1" ] && exit 0\n  done < "$3"\n  exit 8\nfi\nexit 7\n',
+      { mode: 0o755 },
+    )
+  }
+  const pathEnv = `${binDir}${path.delimiter}${process.env.PATH ?? ''}`
   const res = spawnSync(process.execPath, [verifyScript, '--backend', 'openshell', '--real', '--json'], {
     encoding: 'utf8',
     timeout: 120000,
-    env: cleanEnv({ PATH: binDir, NEBIS_OPENSHELL_BIN: fake }),
+    env: cleanEnv({ PATH: pathEnv, NEBIS_OPENSHELL_BIN: fake }),
   })
   assert.equal(res.status, 0, `stdout:\n${res.stdout}\nstderr:\n${res.stderr}`)
   const result = JSON.parse(res.stdout)

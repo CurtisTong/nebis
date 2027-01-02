@@ -303,7 +303,7 @@ function pathVariants(value: string, cwd: string, home: string): string[] {
   variants.add(raw)
   variants.add(expanded)
   try {
-    if (path.isAbsolute(expanded)) variants.add(path.normalize(expanded))
+    if (path.isAbsolute(expanded)) variants.add(normalizeSlash(path.normalize(expanded)))
     else variants.add(normalizeSlash(path.resolve(cwd, expanded)))
   } catch {
     /* ignore */

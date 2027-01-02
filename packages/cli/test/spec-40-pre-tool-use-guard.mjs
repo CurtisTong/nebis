@@ -435,8 +435,10 @@ test('SPEC-40 guard events are logged redacted and malformed/missing stores stay
   assert.equal(missingAllow.stdout, '')
 
   // Evidence logger never throws even when the target is not writable.
+  const blockerFile = path.join(fx.root, 'not-a-dir')
+  fs.writeFileSync(blockerFile, 'blocker\n')
   assert.doesNotThrow(() => {
-    recordGuardEvent('/dev/null/not-a-store', {
+    recordGuardEvent(path.join(blockerFile, 'not-a-store'), {
       schema: 'nebis-pre-tool-guard/v1',
       decision: 'deny',
       code: 'sensitive-path-denied',
