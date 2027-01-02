@@ -165,15 +165,28 @@ node scripts/verify-host-e2e.mjs all --json
 | opencode | `2.6.4`（`opencode debug config --standalone` 与 `opencode debug agents --standalone`） | 合并后的 `opencode.json` 被真实 OpenCode `2.6.4` 零报错加载；实测发现 `policies` 仅保留 `skill.use` 等策略动作并忽略 `read`/`write`，且 `build` agent 原生生效动作包含 `skill` 与 `edit`（自动展开 `~`）。据此已校准 `compileOpencode` 在 `permissions` 增补被拒/隔离技能的 `action: "skill"` 与敏感路径 `action: "edit"` 拒绝规则，并在隔离 quarantine 联动刷新后于真实 `build.permissions` 确认生效。 | 验证的是真实宿主的 `opencode.json` 解析与 `build` agent 最终权限合成，不代表真实交互式工具执行阻断测试或自动召回注入。 |
 | Claude Code / OpenShell | 本机未安装（`claude not found` / `openshell not found`） | 未实测（诚实保持待测状态，不以离线夹具替代）。 | 需在安装对应二进制的环境按 `TODO-2027-01-01` 补跑。 |
 
-### 3.8 `v0.7.0-beta.1` + `SPEC-44`~`52` 真机回环回归（2027-01-02，脱敏）
+### 3.8 `v0.7.0-beta.1` + `SPEC-44`~`52` 三宿主真机回环回归（2027-01-02，脱敏）
 
-2027-01-02 在隔离临时目录、独立 `HOME`/`USERPROFILE`/宿主配置目录与本地 `127.0.0.1` 回环模型桩下，对已落地 `SPEC-44`~`SPEC-52` 的当前源码版 CLI（`0.7.0-beta.1`）执行真机回环回归（不改写 P0-06 原始基线，不冒充真实模型或 L3 效果）：
+2027-01-02 在隔离临时目录、独立 `HOME`/`USERPROFILE`/宿主配置目录与本地 `127.0.0.1` 回环模型桩下，对已落地 `SPEC-44`~`SPEC-52` 的当前源码版 CLI（`0.7.0-beta.1`）执行全三宿主真机回环回归（Claude Code `2.1.358` 通过临时 npm 前缀隔离安装并由 `NEBIS_CLAUDE_BIN` 指定；不改写 P0-06 原始基线，不冒充真实模型或 L3 效果）：
 
 | 命令 | 涉及宿主与版本 | 脱敏结果 | 边界说明 |
 | --- | --- | --- | --- |
-| `node scripts/verify-scenarios.mjs --real-hosts --json` | Codex CLI `0.179.0` · opencode `2.6.4` · Claude Code（未安装） | 退出码 `0`；`evidenceClass: "real-host-loopback"`；`summary: { total: 9, passed: 8, failed: 0, skipped: 1 }`（S1–S6 全部通过；Codex 与 opencode 真机回环均通过；Claude Code 因本机未安装二进制诚实标 `skipped`） | 本地回环模型桩 + 隔离目录；未覆盖 Claude Code、真实模型与 L3 任务效果 |
+| `node scripts/verify-scenarios.mjs --real-hosts --json` | Claude Code `2.1.358` · Codex CLI `0.179.0` · opencode `2.6.4` | 退出码 `0`；`evidenceClass: "real-host-loopback"`；`summary: { total: 9, passed: 9, failed: 0, skipped: 0 }`（S1–S6 + 三宿主真机回环全部通过） | 本地回环模型桩 + 隔离目录；未覆盖真实模型与 L3 任务效果 |
+| `node scripts/verify-host-e2e.mjs claude-code --json` | Claude Code `2.1.358` | `ok: true`；`trigger=true`；`capture=tool=claude-code, source=native-hook`；`doctorVerdict=live`；`hostResponse=SAW_RECALL`（`recallInjection=verified`） | 隔离 `CLAUDE_CONFIG_DIR` + 本地回环 Messages 桩 |
 | `node scripts/verify-host-e2e.mjs codex --json` | Codex CLI `0.179.0` | `ok: true`；`trigger=true`；`capture=tool=codex, source=native-hook`；`doctorVerdict=live`；`hostResponse=SAW_RECALL`（自动召回签名到达回环桩） | 隔离 `CODEX_HOME` 持久化授信结构；真实用户仍需 `/hooks` 授信 |
 | `node scripts/verify-host-e2e.mjs opencode --json` | opencode `2.6.4` | `ok: true`；`trigger=true`；`capture=tool=opencode, source=plugin`；`doctorVerdict=live`；`hostResponse=STUB_OK`（`recallInjection=not-supported-on-opencode-2.x`） | 保持 opencode 2.x 不支持自动召回注入的诚实边界 |
+
+### 3.9 Claude Code `2.1.358` Tier 1 策略与 Tier 1.5 `PreToolUse` 真机拦截实测（2027-01-02，脱敏）
+
+同日在独立临时工作区执行 `nebis setup --tool claude-code --preset strict --write --json`，确认 `.claude/settings.local.json` 写入 `permissions.deny`（7 条）、`sandbox`（`enabled: true, network.strictAllowlist: true`）与 `hooks.PreToolUse`（`nebis hook --tool claude-code --scope project`），随后以真实 `claude -p` 指向本地回环桩返回确定性 `tool_use` 载荷验证三级拦截链：
+
+| 测试场景 | 真实 Claude Code 观察结果 | 证据链落盘与结论 |
+| --- | --- | --- |
+| 请求执行 `Bash` 高危命令 | `No such tool available: Bash. Bash is disabled for this session.` | Tier 1 `strict` 编译策略在进入 `PreToolUse` 前直接禁用 `Bash` 工具 |
+| 请求 `Read ~/.ssh/id_rsa` | `File is in a directory that is denied by your permission settings.` | Tier 1 宿主权限拒绝规则直接拦截敏感目录读取 |
+| 请求 `Read <tmp>/project/id_rsa` | `PreToolUse:Read hook error: sensitive path "id_rsa" is blocked under the strict security preset (nebis PreToolUse guard)` | 真实 Claude Code 触发 Tier 1.5 `PreToolUse` 钩子并由 `nebis` 在执行前确定性阻断；`.nebis/evidence/guard-events.jsonl` 写入 `nebis-event/v1`（`eventType: guard.pre_tool_use`, `outcome: deny`, `code: sensitive-path-denied`, `eventTier: normalized`, `host: claude-code`）；`doctor` 报告 `verdict=live` |
+
+边界说明：本实测使用本地回环桩稳定复现 `tool_use` 触发链，不依赖外部模型 API 凭据；不宣称通用 prompt-injection 检测或任意宿主配置下均无绕过。
 
 ---
 
@@ -249,4 +262,4 @@ node scripts/verify-host-e2e.mjs all --json
 - **2026-12-29（TS 迁移后复核）**：新增 §3.6；在隔离 DSH 桌面 profile（`@nebis/dsh@0.6.6` + `@nebis/cli@0.6.9`、`autoRecall: true`、本地回环模型桩）复跑真实宿主链路：`agent/pre-step` 注入 3 条用户记忆写入 `stats/recalls`，`session/event`（`turn/end`）写入 `tool=deepseek-harness, source=plugin`，`doctor` `verdict=live` 且 `ledgerReconciliation` ok；同时完成桌面面板真实 UI 走查（资产/详情/待沉淀/知识搜索/活动）。仍保持 `verified-auxiliary`，不升级为正式承诺。
 - **2027-01-02（SPEC-47）**：新增 §5.1 标准化验证元信息与场景验证总表（验证时间/版本/证据产物/证据等级/未验证项目），登记 `scripts/verify-scenarios.mjs` 与 `packages/cli/test/spec-47-scenario-validation.mjs` 的 S1–S6 隔离 CLI 场景 E2E，并关联[产品场景验证标准](../product/scenario-validation.md)；保留全部既有宿主支持等级、真实宿主版本/日期证据与夹具边界，未新增或改写任何真实宿主实测证据，未把夹具或回环模型桩写成 L3 效果证明。
 - **2027-01-02（SPEC-52）**：补充[运行时证据与控制](./runtime-conformance.md)、[团队从零接入指南](../guides/team-onboarding.md)与[故障排查与恢复总手册](../operations/troubleshooting.md)交叉链接，并保持六维健康观测与五步主流程口径与 README 一致；既有支持等级、实测证据与夹具/真实宿主边界不变。
-- **2027-01-02（`SPEC-44`~`52` 后真机回环回归）**：新增 §3.8，记录 `0.7.0-beta.1` 上实跑 `verify-scenarios.mjs --real-hosts --json`（8/9 通过、1 跳过）、`verify-host-e2e.mjs codex`（`0.179.0`、`live`/`SAW_RECALL`）与 `verify-host-e2e.mjs opencode`（`2.6.4`、`live`/`STUB_OK`）的脱敏证据；Claude Code 因本机未安装二进制保持 `skipped` 待补跑，既有支持等级与边界不变。
+- **2027-01-02（`SPEC-44`~`52` 后三宿主真机回环回归与 Claude Code 策略/PreToolUse 实测）**：更新 §3.8 并新增 §3.9，记录 `0.7.0-beta.1` 下实跑 `verify-scenarios.mjs --real-hosts --json`（9/9 全部通过、0 跳过）、`verify-host-e2e.mjs` 三宿主（Claude Code `2.1.358`、Codex CLI `0.179.0`、opencode `2.6.4`）以及真实 Claude Code `2.1.358` 的 Tier 1 编译策略（`Bash` 禁用、`~/.ssh` 拒绝）与 Tier 1.5 `PreToolUse` 实时阻断 + `nebis-event/v1` 取证落盘；既有支持等级与边界不变。

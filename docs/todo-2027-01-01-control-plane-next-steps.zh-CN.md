@@ -33,13 +33,7 @@
 
 ### 1.1 补齐真机三宿主与 Windows CI 实跑核对
 - [ ] **GitHub Actions `test.yml` 全绿确认**：在远端仓库确认最新 `main` 提交（含 `SPEC-44` ~ `SPEC-52` 与扩展后的 `windows-e2e` 矩阵）触发的 `test`（Node 20/22）、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）** 全部绿灯。
-- [ ] **补跑 Claude Code 真机 E2E**：本机已完成 `v0.7.0-beta.1` 下 Codex CLI `0.179.0` 与 opencode `2.6.4`（2027-01-02）真机回环回归；需在装有 Claude Code CLI 的机器补跑：
-  ```bash
-  node scripts/verify-host-e2e.mjs claude-code --json
-  node scripts/verify-cross-agent-reuse.mjs all --json
-  node scripts/verify-scenarios.mjs --real-hosts --json
-  ```
-  并将脱敏结果同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
+- [x] **补跑 Claude Code 真机 E2E 与全三宿主回环回归（2027-01-02）**：已在隔离前缀安装 `@anthropic-ai/claude-code@2.1.358` 并通过 `NEBIS_CLAUDE_BIN` 在 `v0.7.0-beta.1` 上完成 `verify-host-e2e.mjs claude-code --json`（`live`/`SAW_RECALL`）、`verify-cross-agent-reuse.mjs all --json`（三宿主 3/3 通过、`sameExportedAsset=true`）与 `verify-scenarios.mjs --real-hosts --json`（9/9 通过、0 跳过），脱敏结果已同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
 
 ### 1.2 `v0.7.0-beta.1` 预发布与 `v0.7.0` 正式发版准备（按 SPEC-27 门禁执行）
 - [x] **`v0.7.0-beta.1` 预发布升版与 npm `next` 发布（2027-01-02）**：首次 `v0.7.0-beta.0` 被 `windows-e2e` 阻断未发布；修复 Windows CI（`70bfd52`）全绿后，核心锁步组（`@nebis/cli`、`@nebis/nebis` → `0.7.0-beta.1`）与 5 个未发布外围包（`@nebis/skill` `0.6.9-beta.0`、`@nebis/dsh` `0.6.7-beta.0`、`@nebis/opencode` `0.6.5-beta.0`、`@nebis/registry` `0.6.7-beta.0`、`@nebis/provider-gbrain` `0.6.7-beta.0`）已同步 `package-lock.json`、[版本兼容矩阵](./testing/version-compatibility.zh-CN.md) 与中英文 README，通过 `release.mjs` 锁文件与 dry-run 门禁并推送 `v0.7.0-beta.1` 触发 `release.yml` OIDC 发布至 npm `next` tag（不动稳定线 `latest`）。
@@ -73,7 +67,7 @@
 - [ ] **外部扫描器 SARIF 真机样例回归**：使用真实 Cisco Skill Scanner / Snyk Agent Scan 产出的脱敏 SARIF 2.1.0 文件，验证 `nebis skills ingest` 的规则映射、技能路径提取与 `advisory` 展示准确性。
 
 ### 2.2 宿主策略接线与多宿主扩展
-- [ ] **验证 Claude Code 真机读取编译策略与 `PreToolUse` 实时拦截**：在装有 Claude Code CLI 的机器运行 `nebis setup --tool claude-code --preset strict --write`，实际触发 Claude Code 验证 `.claude/settings.local.json` 的 `permissions`、`sandbox` 块与 `PreToolUse` 钩子拦截效果，并根据最新宿主 schema 校正规则语法。
+- [x] **验证 Claude Code 真机读取编译策略与 `PreToolUse` 实时拦截（2027-01-02）**：已在隔离工作区通过 `nebis setup --tool claude-code --preset strict --write` + 真实 Claude Code `2.1.358`（回环 `tool_use` 桩）验证 `.claude/settings.local.json` 的 Tier 1 权限/沙箱（`Bash` 禁用、`~/.ssh` 拒绝）与 Tier 1.5 `PreToolUse` 实时阻断敏感文件读取（`guard-events.jsonl` 写入 `nebis-event/v1` `guard.pre_tool_use` `deny`，`doctor` 报 `live`），脱敏记录见 [宿主验证记录 §3.9](./testing/product-validation.zh-CN.md)。
 - [x] **Codex `execpolicy` 与 opencode 2.6.4 原生策略协议真机校准**：已于 2027-01-02 在隔离环境通过 `codex execpolicy check`（`0.179.0`）与 `opencode debug config/agents --standalone`（`2.6.4`）验证，并同步校准 `compileOpencode`；后续在真实交互式工具执行轮次中继续补充实测证据。
 
 ### 2.3 真实用户首次体验与效果评估（L3）
