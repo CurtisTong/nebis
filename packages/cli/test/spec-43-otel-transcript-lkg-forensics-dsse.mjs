@@ -578,3 +578,27 @@ test('SPEC-43 report emits in-toto v1 provenance and verifies offline Ed25519 DS
   assert.equal(directVerified.ok, true)
   assert.equal(directVerified.keyid, 'direct-key')
 })
+
+test('SPEC-43 CI Cosign/Sigstore provenance interop template stays pinned and aligned', () => {
+  const repoRoot = path.resolve(cliRoot, '..', '..')
+  const templatePath = path.join(repoRoot, 'docs', 'templates', 'github-actions-cosign-provenance.yml')
+  assert.ok(fs.existsSync(templatePath), 'missing github-actions-cosign-provenance.yml')
+  const text = fs.readFileSync(templatePath, 'utf8')
+  for (const needle of [
+    'nebis report --skill-admissions --provenance --sbom --json',
+    'nebis-admission-provenance/v1',
+    'https://in-toto.io/Statement/v1',
+    'urn:nebis:attestation:skill-admission:v1',
+    'attest-blob',
+    'verify-blob-attestation',
+    'runtimeConformance',
+    'unobserved',
+  ]) {
+    assert.ok(text.includes(needle), `cosign provenance template missing ${needle}`)
+  }
+  const usesLines = text.split(/\r?\n/).filter((line) => /^\s*uses:\s*/.test(line))
+  assert.ok(usesLines.length >= 2, 'template must declare pinned checkout/setup-node actions')
+  for (const line of usesLines) {
+    assert.match(line, /@[0-9a-f]{40}\b/, `unpinned action in cosign template: ${line}`)
+  }
+})

@@ -462,6 +462,11 @@ jobs:
       - name: Windows RFC-0006 control-plane suites
         run: |
           node --test packages/cli/test/spec-38-native-protocol-alignment.mjs packages/cli/test/spec-39-quarantine-policy-sync-and-freshness.mjs packages/cli/test/spec-40-pre-tool-use-guard.mjs packages/cli/test/spec-41-cap-draft-and-unified-setup.mjs packages/cli/test/spec-42-mcp-pinning-stego-sbom.mjs packages/cli/test/spec-43-otel-transcript-lkg-forensics-dsse.mjs
+      - name: Windows SPEC-44..51 product optimization & scenario/eval suites
+        run: |
+          node --test packages/cli/test/spec-44-unified-event-and-evidence-chain.mjs packages/cli/test/spec-45-host-capability-matrix-and-degradation.mjs packages/cli/test/spec-46-guided-setup-and-core-workflow.mjs packages/cli/test/spec-47-scenario-validation.mjs packages/cli/test/spec-48-task-effect-evaluation.mjs packages/cli/test/spec-49-knowledge-freshness-and-retirement.mjs packages/cli/test/spec-50-cross-scope-and-team-conflict-governance.mjs packages/cli/test/spec-51-unified-observability-and-health.mjs
+          node scripts/verify-scenarios.mjs --json
+          node scripts/run-task-effect-eval.mjs --json
       - name: Windows control-plane round-trip (paths with spaces, pin, policy-wire, quarantine)
         shell: pwsh
         run: |

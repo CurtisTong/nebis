@@ -4,10 +4,10 @@
 | --- | --- |
 | **文档编号** | TODO-2027-01-01 |
 | **状态** | Active（2027-01-02 更新，按优先级跟踪） |
-| **基线** | `v0.6.9` + `RFC-0005`（`SPEC-29` ~ `SPEC-37`）+ `RFC-0006`（`SPEC-38` ~ `SPEC-43`） |
-| **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006](./rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
+| **基线** | `v0.7.0-beta.1` + `RFC-0005`（`SPEC-29` ~ `SPEC-37`）+ `RFC-0006`（`SPEC-38` ~ `SPEC-43`）+ 产品优化计划（`SPEC-44` ~ `SPEC-52`） |
+| **相关文档** | [RFC-0005](./rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006](./rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [产品优化拆分计划（SPEC-44~52）](./spec-plan-2027-01-02-product-optimization.zh-CN.md) · [平台集成契约（v1/v1.1）](./platform-integration.zh-CN.md) · [阶段 2 后续规划](./plan-2026-12-26-post-phase2-adoption-and-phase3.zh-CN.md) · [团队从零接入指南](./guides/team-onboarding.md) · [5 分钟 CI 快速上手](./guides/ci-control-plane-quickstart.zh-CN.md) · [试点反馈表](./pilot-feedback-template.zh-CN.md) · [已知局限与能力边界](./product/known-limitations.zh-CN.md) |
 
-> **口径说明**：`SPEC-29` ~ `SPEC-43` 的离线控制平面代码、测试、CI 模板、试点采集脚本与文档均已完成并通过全仓验收（含本机隔离实测 Codex CLI `0.179.0` `execpolicy check` 与 OpenCode `2.6.4` `debug config/agents` 协议校准）。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
+> **口径说明**：`SPEC-29` ~ `SPEC-52` 的离线控制平面、统一事件协议、宿主能力矩阵、场景验证、三臂评测框架、知识新鲜度与冲突治理、六维健康观测与六层文档体系均已完成并通过全仓验收（含本机隔离实测 Codex CLI `0.179.0` 与 OpenCode `2.6.4` 原生协议校准与真机回环回归）。本文仅记录**尚未完成或依赖外部真实环境/团队/发版决策**的后续待办事项，禁止把离线夹具或模拟验证计为真实试点或真机实测结果。
 
 ---
 
@@ -24,17 +24,20 @@
 - [x] **SPEC-40 / SPEC-41**：Tier 1.5 `PreToolUse` 离线确定性拦截与会话内即时 Kill-Switch、`skills draft-caps` 最小权限能力草稿推导、`setup --preset` 一站式控制面引导（无宿主名硬编码分支）
 - [x] **SPEC-42 / SPEC-43**：MCP Tool Pinning 防 Rug-Pull、`pnpm`/`yarn`/`uv`/`poetry` 锁文件与外部 `skills-lock.json` 交叉校验、Unicode/Bidi/混淆脚本启发式、CycloneDX 1.6 SBOM（`report --skill-admissions --sbom`）、OTel GenAI/MCP 与宿主 Transcript 运行证据桥接、技能级 LKG 回滚（`skills rollback`）、脱敏离线取证包（`skills forensics`）与 in-toto v1 / Ed25519 DSSE Provenance 签名
 - [x] **本机真机协议校准（2027-01-02）**：隔离实测 Codex CLI `0.179.0` `codex execpolicy check` 解析 `.codex/rules/nebis.rules`（放行/禁止准确匹配）；隔离实测 OpenCode `2.6.4` `debug config/agents --standalone` 并据此校准 `compileOpencode` 增补 `skill` 与 `edit` 拒绝规则；`windows-e2e` CI 矩阵已补齐 `SPEC-38` ~ `SPEC-43`
+- [x] **SPEC-44 ~ SPEC-52 产品优化与六层文档体系（2027-01-02）**：完成 `nebis-event/v1` 统一事件与运行时证据链、`HostCapabilityMatrix` 与降级契约、三宿主统一 `setup` + 五步主流程与配置分层、S1–S6 场景验证（`scripts/verify-scenarios.mjs`）、三臂任务效果评价引擎（`benchmarks/eval-task-effect.mjs` / `scripts/run-task-effect-eval.mjs`）、知识新鲜度与 `add --ttl` / `applicability.paths` 漂移检测、跨作用域与团队冲突治理、六维健康观测 `nebis-health/v1`（`doctor`/`status`/`report` 同源）、六层用户任务文档导航与 4 篇新增文档（`scenario-validation.md`、`runtime-conformance.md`、`team-onboarding.md`、`troubleshooting.md`）
+- [x] **Windows CI 矩阵扩展、平台契约 v1.1 与双宿主真机回环回归（2027-01-02）**：`.github/workflows/test.yml` 的 `windows-e2e` 已增补 `SPEC-44`~`SPEC-51`、`verify-scenarios` 与 `run-task-effect-eval`；[平台集成契约](./platform-integration.zh-CN.md) 与 `platform-contracts.mjs` 已完成 v1.1 增量扩展（纳入 `nebis-event/v1`、`HostCapabilityMatrix`、`nebis-health/v1`、`securityControlPlane`、`policyDecisionChain`、`nebis-admission-provenance/v1` 与场景/三臂协议）；本机隔离实跑 `verify-scenarios.mjs --real-hosts --json`（8/9 通过、Claude Code 未安装标 `skipped`）及 `verify-host-e2e` / `verify-cross-agent-reuse`（Codex `0.179.0` 与 opencode `2.6.4` 全通）
 
 ---
 
 ## 1. P0：近期必须完成（发版准备与真实环境验证）
 
 ### 1.1 补齐真机三宿主与 Windows CI 实跑核对
-- [ ] **GitHub Actions `test.yml` 全绿确认**：在远端仓库确认本次推送（`c18d1be` 及之后）触发的 `test`（Node 20/22）、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）** 全部绿灯，记录首个真实的 Windows 控制面 CI 运行链接。
-- [ ] **补跑 Claude Code 真机 E2E**：本机已完成 Codex CLI `0.179.0` 与 opencode `2.6.4`（2027-01-01）回归；需在装有 Claude Code CLI 的机器补跑：
+- [ ] **GitHub Actions `test.yml` 全绿确认**：在远端仓库确认最新 `main` 提交（含 `SPEC-44` ~ `SPEC-52` 与扩展后的 `windows-e2e` 矩阵）触发的 `test`（Node 20/22）、`docker-replay-integration`、`disclosure`、`packaged`、`registry` 与 **`windows-e2e`（`windows-latest`）** 全部绿灯。
+- [ ] **补跑 Claude Code 真机 E2E**：本机已完成 `v0.7.0-beta.1` 下 Codex CLI `0.179.0` 与 opencode `2.6.4`（2027-01-02）真机回环回归；需在装有 Claude Code CLI 的机器补跑：
   ```bash
   node scripts/verify-host-e2e.mjs claude-code --json
   node scripts/verify-cross-agent-reuse.mjs all --json
+  node scripts/verify-scenarios.mjs --real-hosts --json
   ```
   并将脱敏结果同步至 [宿主验证记录](./testing/product-validation.zh-CN.md) 与 [跨 Agent 复用验证记录](./testing/cross-agent-reuse-validation.zh-CN.md)。
 
@@ -85,7 +88,7 @@
 
 - [ ] **独立可选外围伴侣包（仅当试点团队明确提出“一键拉起沙箱/网关”需求时）**：
   - 沿用 `@nebis/provider-gbrain` / `@nebis/dsh` / `@nebis/opencode` 的协议解耦模式，另立独立包（如 `@nebis/runtime-openshell`、`@nebis/gateway-mcp`），由外围包消费 `<store>/policies/` 与 `<store>/policies/revoked-tokens.json` 并回灌运行日志至 `nebis skills ingest`，严禁引入 `@nebis/cli` 内核。
-- [x] **离线 Provenance 外部 Ed25519 DSSE 签名**（已在 SPEC-43 落地：`report --skill-admissions --provenance --private-key <pem> --key-id <id>`）；后续按需补充 CI 侧 Cosign / Sigstore `attest-blob` 互操作模板。
-- [ ] **跨项目/跨团队集中策略看板数据契约（面向 AI Coding Platform）**：
-  - 扩展 [平台集成契约](./platform-integration.zh-CN.md)，把 `securityControlPlane`、`policyDecisionChain` 与 `admission-provenance/v1` 纳入平台消费面标准 schema。
+- [x] **离线 Provenance 外部 Ed25519 DSSE 签名与 CI Cosign/Sigstore `attest-blob` 互操作模板**：离线 DSSE 签名已在 SPEC-43 落地（`report --skill-admissions --provenance --private-key <pem> --key-id <id>`）；CI 侧 `cosign attest-blob` / `verify-blob-attestation` 互操作模板已于 2027-01-02 补齐至 [docs/templates/github-actions-cosign-provenance.yml](./templates/github-actions-cosign-provenance.yml)（全部外部 action 固定 40 位 SHA，内核保持零网络）。
+- [x] **跨项目/跨团队集中策略看板数据契约（面向 AI Coding Platform，2027-01-02）**：
+  - 已在 [平台集成契约（v1/v1.1）](./platform-integration.zh-CN.md) 与 `packages/cli/test/platform-contracts.mjs` 纳入 `nebis-event/v1`、`HostCapabilityMatrix`、`nebis-health/v1`、`securityControlPlane`、`policyDecisionChain`、`policyInheritance`、`nebis-admission-provenance/v1`、CycloneDX 1.6 SBOM 及场景/三臂评测契约。
 - [ ] **大规模存储索引评估**：仅当真实存储规模超过当前性能基线（`20k` 记忆 / `80k` 账本行，`npm run bench`）时，再评估是否引入可重建的派生索引。

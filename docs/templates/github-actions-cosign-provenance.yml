@@ -1,0 +1,99 @@
+# GitHub Actions Cosign / Sigstore interoperability template for Nebis offline provenance.
+#
+# Copy this file into your team repository as:
+#   .github/workflows/nebis-cosign-provenance.yml
+#
+# All external GitHub Actions are pinned to full 40-character commit SHAs.
+# The Nebis kernel itself stays completely offline (no network, no model calls):
+# it generates `nebis-admission-provenance/v1` (in-toto Statement v1) and optional
+# CycloneDX 1.6 SBOM locally. Cosign / Sigstore `attest-blob` runs only in CI as
+# an optional outer signing/transparency wrapper when your organization wants
+# OIDC keyless Sigstore bundles in addition to offline Ed25519 DSSE envelopes.
+#
+# Evidence boundary: signing an admission predicate proves which policy and
+# digest were evaluated at CI time; it does not prove skill safety or runtime
+# permission conformance (`runtimeConformance` remains `unobserved` without
+# explicit runtime telemetry).
+
+name: Nebis Cosign Provenance Attestation
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  attest-nebis-provenance:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      NEBIS_TEAM_DIR: .
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@08c6903cd8c0fde910a37f88322edcfb5dd907a8 # v5.0.0
+
+      - name: Setup Node.js
+        uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
+        with:
+          node-version: '20'
+
+      - name: Install nebis CLI
+        run: npm install --global @nebis/nebis
+
+      - name: Generate offline admission provenance and CycloneDX SBOM
+        run: |
+          set -eu
+          nebis init --scope project --json > /dev/null
+          nebis remote team validate --dir . --explain --json > nebis-validate.json
+          nebis report --skill-admissions --provenance --sbom --json > nebis-report.json
+
+          node <<'NODE'
+          const fs = require('node:fs')
+          const report = JSON.parse(fs.readFileSync('nebis-report.json', 'utf8'))
+          const provenance = report.provenance
+          if (!provenance || provenance.format !== 'nebis-admission-provenance/v1') {
+            console.error('missing nebis-admission-provenance/v1 statement in nebis-report.json')
+            process.exit(1)
+          }
+          if (provenance._type !== 'https://in-toto.io/Statement/v1') {
+            console.error(`unexpected in-toto statement type: ${provenance._type}`)
+            process.exit(1)
+          }
+          fs.writeFileSync('admission-statement.intoto.json', JSON.stringify(provenance, null, 2) + '\n')
+          fs.writeFileSync('admission-predicate.json', JSON.stringify(provenance.predicate, null, 2) + '\n')
+          if (report.sbom && report.sbom.bomFormat === 'CycloneDX') {
+            fs.writeFileSync('nebis-sbom.cdx.json', JSON.stringify(report.sbom, null, 2) + '\n')
+          }
+          NODE
+
+      - name: Attest team manifest with Cosign (OIDC keyless Sigstore bundle)
+        env:
+          COSIGN_BIN: ${{ vars.COSIGN_BIN || 'cosign' }}
+        run: |
+          set -eu
+          if ! command -v "$COSIGN_BIN" >/dev/null 2>&1; then
+            echo "cosign not found on runner PATH; install a pinned cosign binary or set vars.COSIGN_BIN" >&2
+            exit 1
+          fi
+          if [ ! -f nebis-team.json ]; then
+            echo "nebis-team.json not found in repository root" >&2
+            exit 1
+          fi
+
+          "$COSIGN_BIN" attest-blob \
+            --yes \
+            --predicate admission-predicate.json \
+            --type urn:nebis:attestation:skill-admission:v1 \
+            --bundle nebis-admission.sigstore.json \
+            nebis-team.json
+
+          "$COSIGN_BIN" verify-blob-attestation \
+            --bundle nebis-admission.sigstore.json \
+            --type urn:nebis:attestation:skill-admission:v1 \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp "^https://github\\.com/${GITHUB_REPOSITORY}/\\.github/workflows/" \
+            nebis-team.json

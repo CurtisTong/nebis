@@ -1,11 +1,11 @@
-# nebis 平台集成契约（v1）
+# nebis 平台集成契约（v1 / v1.1 增量扩展）
 
 | 字段 | 内容 |
 | --- | --- |
 | **文档编号** | PLATFORM-INTEGRATION-v1 |
-| **状态** | 生效（随 SPEC-13 落地） |
-| **适用版本** | `nebis-team/v1` · `nebis-mcp/v1` · `nebis-data/v1` |
-| **编写日期** | 2026-12-24 |
+| **状态** | 生效（v1 随 SPEC-13 落地；v1.1 随 SPEC-29 ~ SPEC-52 增量扩展） |
+| **适用版本** | `nebis-team/v1` · `nebis-mcp/v1` · `nebis-data/v1` · `nebis-event/v1` · `nebis-health/v1` · `nebis-admission-provenance/v1` · `nebis-scenario-validation/v1` · `nebis-task-effect/v1`（CLI `0.7.0-beta.1`） |
+| **更新日期** | 2027-01-02 |
 
 > **本文档是什么**：面向上层 AI Coding Platform 的平台无关集成规范，冻结 nebis 三条集成契约面的命令入口、JSON 字段、退出码、只读/写入边界与兼容策略。文档只描述通用契约，不包含内部平台名称、内网域名、仓库地址或私有流水线配置。
 
@@ -15,9 +15,13 @@
 
 | 契约名 | 范围 | 稳定性 |
 | --- | --- | --- |
-| `nebis-team/v1` | 团队知识仓库 + CI 门禁（`nebis remote team policy-hash` / `validate`） | 已冻结 |
+| `nebis-team/v1` | 团队知识仓库 + CI 门禁（`nebis remote team policy-hash` / `validate [--explain]`） | 已冻结（向后兼容增量） |
 | `nebis-mcp/v1` | MCP stdio 工具与宿主分发（`nebis mcp`、`nebis export`） | 已冻结 |
-| `nebis-data/v1` | 数据消费面（`knowledge` / `health` / `conflicts` / `audit` / 基准报告 / `nebis-registry status`） | 已冻结 |
+| `nebis-data/v1` | 数据消费面（`knowledge` / `health` / `conflicts` / `audit` / `status` / `doctor` / `report` / 基准报告 / `nebis-registry status`） | 已冻结（向后兼容增量） |
+| `nebis-event/v1` | 统一内部事件协议与运行时证据链（`record`、`PreToolUse` 拦截、`runtime-evidence`、`trace`、`forensics`） | v1.1 增量冻结 |
+| `nebis-health/v1` | 统一六维运行时可观测性与健康投影（`doctor`/`status`/`report` 同源 `observability` 字段） | v1.1 增量冻结 |
+| `nebis-admission-provenance/v1` | 离线准入证明（`report.provenance`，in-toto Statement v1 / 可选 Ed25519 DSSE 信封 `report.provenanceEnvelope`）与 CycloneDX 1.6 SBOM（`report.sbom`） | v1.1 增量冻结 |
+| `nebis-scenario-validation/v1` & `nebis-task-effect/v1` | S1–S6 场景验证报告与三臂任务效果评价协议（`scripts/verify-scenarios.mjs`、`scripts/run-task-effect-eval.mjs`） | v1.1 增量冻结 |
 
 兼容规则：
 
@@ -222,10 +226,39 @@ nebis remote team validate \
 - `version` / `history[]`：每个技能条目含自动语义版本（`version`，首次 `1.0.0`，正文变化递增 minor）与版本历史；`revoke` 标记 `revoked` 并移除活跃正文，`rollback --to <ver|sha256>` 校验 `.history/skills/<name>/<sha256>.md` 后恢复并递增 patch 版本；`pr-summary` 输出评审 Markdown 摘要。
 - 离线发布签名：`nebis-registry keygen --json` 生成 Ed25519 密钥对；`sign --out <dir> --key <private-key.pem> [--publisher <name>] [--approver <name>] [--write] [--json]` 写入 `nebis-team.sig`（`schema: 1`、`ed25519`，绑定 `id` / `version` / 规范发布 `digest`）；`verify --out <dir> --public-key <public-key.pem> --json` 验签。`publisher`/`approver` 仅为可选来源元数据，registry 与内核不提供账号/RBAC 或审批流；审阅仍由 `--review <file>` 绑定 `manifest.digest` 完成。团队模式 `policy.skills.requireSignature: true` 时内核重算清单规范摘要并仅信任 `policy.skills.trustedPublicKeys`，不读取本机环境变量公钥。
 
-### 5.4 `@nebis/cli` SDK 导出面
+### 5.4 控制平面、统一事件、能力矩阵与健康可观测性增量契约（v1.1，SPEC-29 ~ SPEC-51）
 
-- `@nebis/cli`（`packages/cli/src/api.ts`）仅导出内核原语：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`verificationStatusOf`。
-- 基准评估器（如 `benchmarks/eval-ab.mjs` 的 `evaluateKnowledgeAB`）只存在于 `benchmarks/`，不进入 SDK 导出或 CLI `--json` 契约。
+以下增量契约严格向后兼容 `v1`，供平台控制面、集中看板与审计流水线直接消费：
+
+1. **统一内部事件协议（`nebis-event/v1`，SPEC-44）**
+   - 单一事实源：`packages/cli/src/event-protocol.ts`。
+   - 必填 9 项核心字段 + 协议元数据：`schema: "nebis-event/v1"`、`eventId`（确定性 `ev-<16hex>`）、`sessionId`（`string | null`）、`host`、`projectId`（`string | null`）、`eventType`、`timestamp`、`source`、`eventTier`（`"raw" | "normalized" | "inferred"`）、`evidence`（脱敏对象）、`outcome`（`"allow" | "deny" | "ask" | "observed" | "violation" | "error" | "unknown"`）。
+   - 证据边界：`advisory` / `heuristic` / `agent` 等始终归类为 `eventTier: "inferred"`，不得冒充已验证的运行时执行证据；`PreToolUse` 拦截日志写入 `<store>/evidence/guard-events.jsonl` 并由 `readRuntimeEvidenceChain` 聚合。
+
+2. **统一宿主能力矩阵与降级标准（`HostCapabilityMatrix` / `HostDegradationRule[]`，SPEC-45）**
+   - 单一事实源：`packages/cli/src/adapters-catalog.ts`，通过 `nebis adapters --json` 与 `nebis doctor --json` 的 `adapters[]` 透出。
+   - `capabilityMatrix` 覆盖：`supportedHooks[]`、`preExecutionBlock`、`postExecutionCapture`、`contextInjection`、`realtimeRevocation`、`taskIsolation`、`policyCompileTargets[]`、`supportsPreToolGuard`。
+   - `degradation[]` 每项包含 `{ capability, limitation, fallbackBehavior, userAction }`；`supportLevel`（`committed` / `verified-auxiliary` / `preview` / `unverified`）与能力矩阵严格解耦，不以能力矩阵替代真机 E2E 证据。
+
+3. **统一六维健康与运行时可观测性（`nebis-health/v1`，SPEC-51）**
+   - 单一事实源：`packages/cli/src/observability.ts`，`nebis doctor --json`、`nebis status --json` 与 `nebis report --json` 同源输出顶层 `observability` 字段（纯读、无写副作用）。
+   - 顶层结构：`schema: "nebis-health/v1"`、`scope`、`generatedAt`、`overallHealth`（`"healthy" | "degraded" | "unobserved" | "blocked"`）、`dimensions`、`nextActions[]`。
+   - 六维固定键：`agentConnection`、`hookTrigger`、`eventCapture`、`knowledgeInjection`、`policyEnforcement`、`ledgerIntegrity`；每维固定 `{ status, code, summary, metrics, nextCommand }`。
+
+4. **控制平面态势、策略决策链、Provenance 与 SBOM（SPEC-29 / 42 / 43 / 50）**
+   - `nebis status --json` 新增 `securityControlPlane: { preset, enforcementTier, pinnedSkills, quarantinedSkills }`、`configTiers`、`basicConfigKeys` 与 `lifecycle.coreWorkflow[]`（五步主流程）。
+   - `nebis remote team validate --explain --json` 新增 `policyExplanation`（预设基线 + 显式覆盖 + 生效策略）与 `policyInheritance: { chain[], tighteningConflicts[], exemptionIntersection[], revocationPropagation[] }`；`ledger.jsonl` 准入记录附带 `policyDecisionChain`。
+   - `nebis report --skill-admissions --provenance [--private-key <pem>] [--key-id <id>] --json` 输出顶层 `provenance`（`format: "nebis-admission-provenance/v1"`、in-toto Statement v1 `_type: "https://in-toto.io/Statement/v1"`）与可选顶层 `provenanceEnvelope`（Ed25519 DSSE 信封 `application/vnd.in-toto+json`）；`nebis report --skill-admissions --sbom --json` 输出顶层 `sbom`（离线 CycloneDX 1.6 SBOM/AIBOM）。
+   - `nebis conflicts --json` 每项增量附加 `conflictKind`、`scopes[]` 与 `resolution: { winner, overridable, rationale, suggestedCommands[] }`。
+
+5. **端到端场景与三臂任务效果评价契约（SPEC-47 / 48）**
+   - `node scripts/verify-scenarios.mjs --json` 输出 `nebis-scenario-validation/v1`（`summary`、`scenarios[]`、`evidenceClass`、`unverified[]`）。
+   - `node scripts/run-task-effect-eval.mjs --json` 输出 `nebis-task-effect/v1`（`no-nebis` / `knowledge-only` / `full-nebis` 三臂统计、`controls.confounded` / `underpowered`、知识归因与明确 `evidenceClass` 声明，不以 `synthetic-offline` 冒充真实任务 L3 收益）。
+
+### 5.5 `@nebis/cli` SDK 导出面
+
+- `@nebis/cli`（`packages/cli/src/api.ts`）导出核心内核原语：`main`、`allAdapters`、`inspectAll`、`planWiring`/`planUnwiring`/`applyPlan`、`classify`/`passesGate`、`normalize`/`isLearnable`/`decideTrigger`/`recordToUnifiedEvent`、`UNIFIED_EVENT_SCHEMA`/`createEventId`/`normalizeUnifiedEvent`/`validateUnifiedEvent`/`classifyEventTier`/`readGuardEvents`、`applyTeamPolicy`/`loadTeam`/`mergeStrictTeamPolicy`/`resolveTeamMode`、`createHybridRecallProvider`/`resolveRecallProvider`、`computeContractHashes`/`verifyReplayContract`、`buildHealth`/`effectivenessPenalties`、`OBSERVABILITY_SCHEMA`/`OBSERVABILITY_DIMENSIONS`/`buildObservabilitySnapshot`、`hydrateReplay`/`verificationStatusOf`、`SECURITY_PRESETS`/`explainEffectivePolicy`、`analyzeSkillDependencies`/`parseSkillCapabilities`/`evaluateSkillCapabilities`、`pinSkills`/`verifySkillLock`/`rollbackSkillToLkg`、`buildForensicBundle`、`buildAdmissionProvenance`/`signAdmissionProvenanceDsse`/`verifyAdmissionProvenanceEnvelope`、`compilePolicies`/`detectEnforcementTier`/`applyHostPolicyWiring`、`parseEvidenceInput`/`evaluateRuntimeEvidence`/`readRuntimeEvidenceChain`、`quarantineSkill`/`unquarantineSkill` 与 `createLedgerCheckpoint`/`verifyLedgerCheckpoint`/`verifyLedgerIntegrity`。
+- 基准评估器（如 `benchmarks/eval-ab.mjs` 的 `evaluateKnowledgeAB` 与 `benchmarks/eval-task-effect.mjs` 的 `evaluateTaskEffect`）只存在于 `benchmarks/`，不进入 SDK 导出或 CLI `--json` 契约。
 
 ---
 
@@ -272,11 +305,18 @@ nebis remote team validate \
 
 ```sh
 # 周期采集（只读）并归档到平台侧仓库
+nebis status --json
+nebis doctor --json
+nebis adapters --json
 nebis knowledge --json
 nebis health --json
 nebis conflicts --json
 nebis audit --json
+nebis report --skill-admissions --provenance --json
+nebis report --skill-admissions --sbom --json
 node benchmarks/run-all.mjs --json --out offline-report.json
+node scripts/verify-scenarios.mjs --json
+node scripts/run-task-effect-eval.mjs --json
 nebis-registry status --out ./team-directory --json --from ./receipts
 ```
 

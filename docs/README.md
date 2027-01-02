@@ -51,7 +51,7 @@
 - [团队从零接入指南](./guides/team-onboarding.md)（SPEC-52 新增）：初始化团队 Git 仓 → 策略预设与签名 → CI 门禁 → 成员接入与日常验收 → 冲突与撤销演练。
 - [通用团队 Git 仓库契约与接入指南](./team-git-repo.zh-CN.md)：单仓结构、发布/回读、CI 校验与 [PR 门禁模板](./templates/team-repo-pr-gate.yml)。
 - [多团队协作与治理规范](./team-multi-team-governance.zh-CN.md)：多团队继承、策略语义、变更/豁免/撤销流程与样例演练。
-- [GitHub Actions 门禁模板](./templates/github-actions-nebis-gate.yml) · [GitLab CI 门禁模板](./templates/gitlab-ci-nebis-gate.yml)。
+- [GitHub Actions 门禁模板](./templates/github-actions-nebis-gate.yml) · [GitHub Actions Cosign/Sigstore Provenance 模板](./templates/github-actions-cosign-provenance.yml) · [GitLab CI 门禁模板](./templates/gitlab-ci-nebis-gate.yml)。
 - [nebis 试用反馈表](./pilot-feedback-template.zh-CN.md)：一页式团队试点反馈、阶段验收门槛与只读脱敏证据采集脚本使用说明。
 
 ## 06 验证与运维

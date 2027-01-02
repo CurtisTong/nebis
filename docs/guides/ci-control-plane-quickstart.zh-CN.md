@@ -6,7 +6,7 @@
 | **状态** | Active（2027-01-02；对应 RFC-0005 / RFC-0006，SPEC-29 ~ SPEC-43） |
 | **适用版本** | CLI 0.6.x（离线内核：零网络、零模型调用、无常驻进程） |
 | **目标** | 5 分钟内把 `nebis` 的策略预设、准入诊断、CycloneDX SBOM 与离线 provenance 接进 CI |
-| **相关入口** | [GitHub Actions 模板](../templates/github-actions-nebis-gate.yml) · [GitLab CI 模板](../templates/gitlab-ci-nebis-gate.yml) · [试用反馈表与试点证据采集](../pilot-feedback-template.zh-CN.md) · [RFC-0005 控制平面](../rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006 协议对齐与全链路增强](../rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [团队 Git 仓库接入指南](../team-git-repo.zh-CN.md) · [文档索引](../README.md) |
+| **相关入口** | [GitHub Actions 模板](../templates/github-actions-nebis-gate.yml) · [GitHub Actions Cosign/Sigstore Provenance 模板](../templates/github-actions-cosign-provenance.yml) · [GitLab CI 模板](../templates/gitlab-ci-nebis-gate.yml) · [试用反馈表与试点证据采集](../pilot-feedback-template.zh-CN.md) · [RFC-0005 控制平面](../rfc-0005-full-lifecycle-security-control-plane.zh-CN.md) · [RFC-0006 协议对齐与全链路增强](../rfc-0006-out-of-the-box-control-plane-alignment.zh-CN.md) · [团队 Git 仓库接入指南](../team-git-repo.zh-CN.md) · [文档索引](../README.md) |
 
 > **这份指南证明什么**：在团队仓库中可复现地运行三条离线门禁（`remote team validate --explain`、`doctor --skills --strict`、`report --skill-admissions --provenance`），产出 `nebis-admission-provenance/v1` JSON，并正确理解成功与拒绝退出码。
 >
@@ -41,7 +41,7 @@ nebis remote team validate --dir . --explain
 
 ## 2. 复制 CI 模板（约 2 分钟）
 
-- **GitHub Actions**：把 [docs/templates/github-actions-nebis-gate.yml](../templates/github-actions-nebis-gate.yml) 复制为 `.github/workflows/nebis-gate.yml`。模板里的外部 action 全部固定到 40 位 commit SHA（`actions/checkout`、`actions/setup-node`），不使用未固定版本或额外上传 action。
+- **GitHub Actions**：把 [docs/templates/github-actions-nebis-gate.yml](../templates/github-actions-nebis-gate.yml) 复制为 `.github/workflows/nebis-gate.yml`。模板里的外部 action 全部固定到 40 位 commit SHA（`actions/checkout`、`actions/setup-node`），不使用未固定版本或额外上传 action。如需在 CI 侧用 Cosign / Sigstore 对离线 `nebis-admission-provenance/v1` predicate 追加 OIDC 无密钥 `attest-blob` 透明日志证明，可按需复用 [docs/templates/github-actions-cosign-provenance.yml](../templates/github-actions-cosign-provenance.yml)（可选外围包装，内核本身仍完全离线）。
 - **GitLab CI**：把 [docs/templates/gitlab-ci-nebis-gate.yml](../templates/gitlab-ci-nebis-gate.yml) 的 job 合并进 `.gitlab-ci.yml`。
 
 两个模板执行同一组离线门禁：

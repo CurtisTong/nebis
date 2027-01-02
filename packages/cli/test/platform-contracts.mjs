@@ -229,9 +229,33 @@ test('nebis-data/v1: knowledge/health/conflicts/audit/benchmark/registry status 
   assert.ok(home)
 })
 
-test('platform integration doc covers v1 contracts, exit codes, and carries no private details', () => {
+test('platform integration doc covers v1 & v1.1 contracts, exit codes, and carries no private details', () => {
   const doc = fs.readFileSync(path.join(REPO, 'docs', 'platform-integration.zh-CN.md'), 'utf8')
-  for (const needle of ['nebis-team/v1', 'nebis-mcp/v1', 'nebis-data/v1', 'policy-hash', 'validate', 'tools/list', 'recall', 'capture', 'list_assets', 'knowledgeFixRate', 'EXIT_CODES', 'owner', 'consumers']) {
+  for (const needle of [
+    'nebis-team/v1',
+    'nebis-mcp/v1',
+    'nebis-data/v1',
+    'nebis-event/v1',
+    'nebis-health/v1',
+    'nebis-admission-provenance/v1',
+    'nebis-scenario-validation/v1',
+    'nebis-task-effect/v1',
+    'HostCapabilityMatrix',
+    'HostDegradationRule',
+    'securityControlPlane',
+    'policyDecisionChain',
+    'policyInheritance',
+    'policy-hash',
+    'validate',
+    'tools/list',
+    'recall',
+    'capture',
+    'list_assets',
+    'knowledgeFixRate',
+    'EXIT_CODES',
+    'owner',
+    'consumers',
+  ]) {
     assert.ok(doc.includes(needle), `platform doc missing ${needle}`)
   }
   assert.doesNotMatch(doc, /\/Users\/[A-Za-z0-9._-]+\//)
@@ -244,4 +268,34 @@ test('platform integration doc covers v1 contracts, exit codes, and carries no p
   }
   const index = fs.readFileSync(path.join(REPO, 'docs', 'README.md'), 'utf8')
   assert.ok(index.includes('platform-integration.zh-CN.md'))
+})
+
+test('v1.1 platform control-plane contracts: unified event, capability matrix, observability, provenance & SBOM', (t) => {
+  const { project, run } = makeTemp(t)
+  jsonOf(run(CLI, ['init', '--scope', 'project', '--preset', 'balanced', '--json']), 'init balanced')
+
+  const status = jsonOf(run(CLI, ['status', '--scope', 'project', '--json']), 'status v1.1')
+  assert.equal(status.observability?.schema, 'nebis-health/v1')
+  assert.equal(typeof status.securityControlPlane?.preset, 'string')
+  assert.equal(typeof status.securityControlPlane?.enforcementTier, 'string')
+  assert.ok(Array.isArray(status.lifecycle?.coreWorkflow))
+
+  const doctor = jsonOf(run(CLI, ['doctor', '--json']), 'doctor v1.1')
+  assert.equal(doctor.observability?.schema, 'nebis-health/v1')
+  assert.equal(doctor.observability.overallHealth, status.observability.overallHealth)
+  assert.ok(Array.isArray(doctor.adapters) && doctor.adapters.length >= 7)
+  for (const row of doctor.adapters) {
+    assert.ok(row.capabilityMatrix && Array.isArray(row.capabilityMatrix.supportedHooks), `adapter ${row.id} missing capabilityMatrix`)
+    assert.ok(Array.isArray(row.degradation), `adapter ${row.id} missing degradation`)
+  }
+
+  const report = jsonOf(run(CLI, ['report', '--scope', 'project', '--skill-admissions', '--provenance', '--json']), 'report provenance')
+  assert.equal(report.observability?.schema, 'nebis-health/v1')
+  assert.equal(report.observability.overallHealth, status.observability.overallHealth)
+  assert.equal(report.provenance?.format, 'nebis-admission-provenance/v1')
+  assert.equal(report.provenance?._type, 'https://in-toto.io/Statement/v1')
+
+  const sbom = jsonOf(run(CLI, ['report', '--scope', 'project', '--skill-admissions', '--sbom', '--json']), 'report sbom')
+  assert.equal(sbom.sbom?.bomFormat, 'CycloneDX')
+  assert.equal(sbom.sbom?.specVersion, '1.6')
 })
