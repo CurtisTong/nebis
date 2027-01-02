@@ -1,6 +1,6 @@
 {
   "name": "@nebis/cli",
-  "version": "0.6.9",
+  "version": "0.7.0-beta.0",
   "description": "The nebis kernel: a local, auditable supply-chain and adoption gate for Agent Skills and rules. Zero runtime dependencies, no network calls, no model calls, plain files; remote sync is pluggable via remote-provider/v1.",
   "type": "module",
   "bin": {

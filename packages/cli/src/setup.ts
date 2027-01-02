@@ -306,6 +306,39 @@ function detectTools(project: string, home: string, scope: string, uninstall: bo
   })
 }
 
+const SEMVER_RE = /^(\d{1,9})\.(\d{1,9})\.(\d{1,9})(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?$/
+
+function compareSemver(a: string, b: string): number | null {
+  const left = SEMVER_RE.exec(a)
+  const right = SEMVER_RE.exec(b)
+  if (!left || !right) return null
+  for (let i = 1; i <= 3; i += 1) {
+    const diff = Number(left[i]) - Number(right[i])
+    if (diff !== 0) return diff
+  }
+  const lp = left[4]
+  const rp = right[4]
+  if (!lp && !rp) return 0
+  if (!lp) return 1
+  if (!rp) return -1
+  const lParts = lp.split('.')
+  const rParts = rp.split('.')
+  const len = Math.max(lParts.length, rParts.length)
+  for (let i = 0; i < len; i += 1) {
+    if (i >= lParts.length) return -1
+    if (i >= rParts.length) return 1
+    const aPart = lParts[i]
+    const bPart = rParts[i]
+    if (aPart === bPart) continue
+    const aNum = /^\d+$/.test(aPart)
+    const bNum = /^\d+$/.test(bPart)
+    if (aNum && bNum) return Number(aPart) - Number(bPart)
+    if (aNum !== bNum) return aNum ? -1 : 1
+    return aPart < bPart ? -1 : 1
+  }
+  return 0
+}
+
 // 只读本地包元数据，不执行项目和 PATH 中的程序，也不查询远端版本。
 function checkUpgrade(project: string): UpgradeInfo {
   const candidates = [path.join(project, 'node_modules', '@nebis', 'cli', 'package.json')]
@@ -315,19 +348,17 @@ function checkUpgrade(project: string): UpgradeInfo {
       candidates.push(path.resolve(path.dirname(fs.realpathSync(binary)), '..', 'package.json'))
     } catch { /* 无法解析的入口不能证明版本 */ }
   }
-  const stable = /^\d{1,9}\.\d{1,9}\.\d{1,9}$/
   const upgrade: UpgradeInfo = { current: VERSION, local: null, status: 'unknown', offline: true }
   for (const file of candidates) {
     try {
       const stat = fs.lstatSync(file)
       if (!stat.isFile() || stat.size > 256 * 1024) continue
       const { name, version } = JSON.parse(fs.readFileSync(file, 'utf8'))
-      if (!['@nebis/cli', 'nebis'].includes(name) || typeof version !== 'string' || !stable.test(version)) continue
+      if (!['@nebis/cli', 'nebis'].includes(name) || typeof version !== 'string' || !SEMVER_RE.test(version)) continue
       upgrade.local = version
-      if (stable.test(VERSION)) {
-        const current = VERSION.split('.').map(Number)
-        const diff = version.split('.').map((n, i) => Number(n) - current[i]).find(Boolean)
-        upgrade.status = !diff ? 'current' : diff > 0 ? 'local-newer' : 'local-older'
+      const diff = compareSemver(version, VERSION)
+      if (diff !== null) {
+        upgrade.status = diff === 0 ? 'current' : diff > 0 ? 'local-newer' : 'local-older'
       }
       break
     } catch { /* 本地包可能不存在或无法读取 */ }
