@@ -904,3 +904,47 @@ test('F-02: sharded Rekor virtual entry.logIndex > inclusionProof.logIndex verif
   assert.equal(bad.verified, false)
   assert.equal(bad.reason, 'invalid-inclusion-proof')
 })
+
+test('provenance 端点传播延迟（HTTP 404）时在共享期限内轮询重试，永久 404 超时报错', async () => {
+  const { io, attestations, logs } = fixture()
+  io.provenance = (pkg) => {
+    if (pkg.name === '@nebis/cli' && io.now() < 30_000) return absent()
+    if (pkg.name === '@nebis/provider-gbrain' && io.now() < 45_000) return absent()
+  }
+  const manifest = await release('verify', io)
+  assert.equal(io.now(), 45_000)
+  assert.equal(manifest.packages['@nebis/cli'].provenance.verified, true)
+  assert.equal(manifest.packages['@nebis/provider-gbrain'].provenance.verified, true)
+  // 已成功的包不重复查询 provenance
+  assert.equal(attestations.filter((item) => item.name === '@nebis/skill').length, 1)
+  assert.equal(attestations.filter((item) => item.name === '@nebis/cli').length, 3)
+  assert.equal(attestations.filter((item) => item.name === '@nebis/provider-gbrain').length, 4)
+  assert.ok(logs.some((line) => line.includes('@nebis/cli@1.2.3 等待传播，provenance HTTP 404')))
+
+  // 永久 404 仍在 12 分钟共享截止时间内失败并指明阶段
+  const stuck = fixture()
+  stuck.io.provenance = (pkg) => {
+    if (pkg.name === '@nebis/cli') return absent()
+  }
+  await assert.rejects(release('verify', stuck.io), /12 分钟.*@nebis\/cli@1\.2\.3 provenance HTTP 404/)
+  assert.equal(stuck.io.now(), 720_000)
+
+  // 历史已发布独立版本包即使 provenance 404 也不阻塞重试
+  const oldSha = 'b'.repeat(40)
+  const dshIntegrity = `sha512-${createHash('sha512').update('@nebis/dsh@0.7.0').digest('base64')}`
+  const hist = fixture({ versions: { dsh: '0.7.0' } })
+  hist.io.reply = (name, stage, doc) => {
+    if (name === '@nebis/dsh' && stage === 'doc') {
+      doc.gitHead = oldSha
+      doc.dist.integrity = dshIntegrity
+      return Response.json(doc)
+    }
+  }
+  hist.io.provenance = (pkg) => {
+    if (pkg.name === '@nebis/dsh') return absent()
+  }
+  const histManifest = await release('verify', hist.io)
+  assert.equal(hist.io.now(), 0)
+  assert.equal(histManifest.packages['@nebis/dsh'].status, 'skipped-historical')
+  assert.equal(histManifest.packages['@nebis/dsh'].provenance.present, false)
+})
