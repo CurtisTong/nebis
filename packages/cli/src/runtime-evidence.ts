@@ -53,7 +53,7 @@ export interface AdvisoryFinding {
 
 export interface ParsedEvidenceInput {
   schema: typeof RUNTIME_EVIDENCE_SCHEMA
-  sourceFormat: 'sarif' | 'advisory' | 'runtime-events' | 'mixed'
+  sourceFormat: 'sarif' | 'advisory' | 'runtime-events' | 'otlp' | 'transcript' | 'mixed'
   events: RuntimeEvent[]
   advisoryFindings: AdvisoryFinding[]
 }
@@ -434,12 +434,460 @@ function normalizeEvents(value: unknown): RuntimeEvent[] {
   return events
 }
 
+/* ------------------------------------------- SPEC-43 OTLP spans & transcripts */
+
+function otlpValueToPrimitive(value: unknown): unknown {
+  if (plainObject(value)) {
+    if (typeof value.stringValue === 'string') return value.stringValue
+    if (typeof value.boolValue === 'boolean') return value.boolValue
+    if (value.intValue !== undefined && value.intValue !== null) return String(value.intValue)
+    if (value.doubleValue !== undefined && value.doubleValue !== null) return String(value.doubleValue)
+    if (plainObject(value.arrayValue) && Array.isArray(value.arrayValue.values)) {
+      return value.arrayValue.values
+        .map((item) => otlpValueToPrimitive(item))
+        .filter((item) => item !== null && item !== undefined)
+        .map(String)
+        .join(',')
+    }
+    if (plainObject(value.kvlistValue) && Array.isArray(value.kvlistValue.values)) {
+      const record: Record<string, unknown> = {}
+      for (const item of value.kvlistValue.values) {
+        if (plainObject(item) && typeof item.key === 'string') {
+          record[item.key] = otlpValueToPrimitive(item.value)
+        }
+      }
+      return record
+    }
+    return null
+  }
+  return value
+}
+
+function collectOtlpAttributes(raw: unknown, target: Record<string, unknown> = {}): Record<string, unknown> {
+  if (Array.isArray(raw)) {
+    for (const item of raw) {
+      if (!plainObject(item)) continue
+      const key = stringValue(item.key)
+      if (!key) continue
+      const value = otlpValueToPrimitive(item.value)
+      if (value !== null && value !== undefined) target[key] = value
+    }
+    return target
+  }
+  if (plainObject(raw)) {
+    for (const [key, value] of Object.entries(raw)) {
+      const normalized =
+        plainObject(value) &&
+        ('stringValue' in value ||
+          'intValue' in value ||
+          'doubleValue' in value ||
+          'boolValue' in value ||
+          'arrayValue' in value ||
+          'kvlistValue' in value)
+          ? otlpValueToPrimitive(value)
+          : value
+      if (normalized !== null && normalized !== undefined) target[key] = normalized
+    }
+  }
+  return target
+}
+
+function attrText(attrs: Record<string, unknown>, ...keys: string[]): string | null {
+  for (const key of keys) {
+    const value = attrs[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    if (typeof value === 'number' && Number.isFinite(value)) return String(value)
+    if (typeof value === 'boolean') return value ? 'true' : 'false'
+  }
+  return null
+}
+
+function otlpArguments(attrs: Record<string, unknown>): Record<string, unknown> {
+  for (const key of ['gen_ai.tool.call.arguments', 'tool.arguments', 'arguments', 'input']) {
+    const raw = attrs[key]
+    if (plainObject(raw)) return raw
+    if (typeof raw === 'string' && raw.trim() !== '') {
+      try {
+        const parsed: unknown = JSON.parse(raw)
+        if (plainObject(parsed)) return parsed
+      } catch {
+        /* keep looking for a structured argument object */
+      }
+    }
+  }
+  return {}
+}
+
+function argumentString(args: Record<string, unknown>, ...keys: string[]): string | undefined {
+  for (const key of keys) {
+    const value = args[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    if (Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string')) {
+      return (value as string[]).join(' ')
+    }
+  }
+  return undefined
+}
+
+function otlpTimestamp(span: Record<string, unknown>): string | undefined {
+  const raw = span.startTimeUnixNano ?? span.startTime ?? span.timestamp ?? span.ts
+  if (raw === undefined || raw === null) return undefined
+  if (typeof raw === 'number' && Number.isFinite(raw)) {
+    const ms = raw > 100_000_000_000_000 ? Math.floor(raw / 1_000_000) : raw
+    return Number.isFinite(ms) ? new Date(ms).toISOString() : undefined
+  }
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed === '') return undefined
+    if (/^\d+$/.test(trimmed)) {
+      try {
+        const big = BigInt(trimmed)
+        const ms = big > 100_000_000_000_000n ? Number(big / 1_000_000n) : Number(big)
+        if (Number.isFinite(ms)) return new Date(ms).toISOString()
+      } catch {
+        /* fall through to date parsing */
+      }
+    }
+    if (Number.isFinite(Date.parse(trimmed))) return trimmed
+  }
+  return undefined
+}
+
+function otlpSpanDenied(span: Record<string, unknown>, attrs: Record<string, unknown>): boolean {
+  const decision = (attrText(attrs, 'nebis.decision') ?? '').toLowerCase()
+  if (decision === 'deny' || decision === 'denied' || decision === 'block' || decision === 'blocked') return true
+  if (attrText(attrs, 'error.type')) return true
+  const status = plainObject(span.status) ? span.status : {}
+  const code = status.code ?? attrs['status.code'] ?? attrs['otel.status_code']
+  if (code === 2 || code === '2') return true
+  if (typeof code === 'string' && /^(?:ERROR|STATUS_CODE_ERROR)$/i.test(code.trim())) return true
+  return false
+}
+
+function hostToolKind(name: string): RuntimeEventKind | null {
+  const lower = name.trim().toLowerCase()
+  if (lower === '') return null
+  if (['write', 'edit', 'multiedit', 'multi_edit', 'create_file'].includes(lower)) return 'fs_write'
+  if (['read', 'read_file', 'view'].includes(lower)) return 'fs_read'
+  if (
+    ['webfetch', 'web_fetch', 'websearch', 'web_search', 'http.request', 'http_request'].includes(lower) ||
+    lower.includes('http.request') ||
+    lower.includes('http_request')
+  ) {
+    return 'net_egress'
+  }
+  if (['bash', 'shell', 'exec', 'execute', 'run_command', 'shell_command', 'exec_command'].includes(lower)) return 'exec'
+  return null
+}
+
+function normalizeOtlpSpan(rawSpan: Record<string, unknown>, inheritedAttrs: Record<string, unknown>): RuntimeEvent | null {
+  const attrs = collectOtlpAttributes(rawSpan.attributes, { ...inheritedAttrs })
+  const spanName = stringValue(rawSpan.name) ?? ''
+  const operation = attrText(attrs, 'gen_ai.operation.name')
+  const genTool = attrText(attrs, 'gen_ai.tool.name')
+  const mcpMethod = attrText(attrs, 'mcp.method.name')
+  const mcpServer = attrText(attrs, 'mcp.server.name')
+  const mcpTool = attrText(attrs, 'mcp.tool.name')
+  const isToolCall =
+    (operation ?? '').toLowerCase() === 'execute_tool' ||
+    Boolean(genTool) ||
+    Boolean(mcpMethod) ||
+    /^execute_tool\b/i.test(spanName) ||
+    /^tools\/call\b/i.test(spanName)
+  if (!isToolCall) return null
+
+  const args = otlpArguments(attrs)
+  const explicitSkill = extractSkill(attrs['nebis.skill'], attrs['gen_ai.skill.name'], attrs['skill'])
+  const ts = otlpTimestamp(rawSpan)
+  const detail = `otel:${operation ?? mcpMethod ?? (spanName || 'span')}`
+  const isMcp =
+    Boolean(mcpMethod) ||
+    Boolean(mcpServer) ||
+    Boolean(mcpTool) ||
+    Boolean(genTool?.startsWith('mcp__')) ||
+    /^tools\/call\b/i.test(spanName)
+
+  if (isMcp) {
+    const rawTool = genTool ?? mcpTool
+    let target: string | undefined
+    if (rawTool && rawTool.startsWith('mcp__')) target = rawTool
+    else if (rawTool && mcpServer) target = `mcp__${mcpServer}__${rawTool}`
+    else if (rawTool) target = rawTool
+    else if (mcpServer) target = mcpServer
+    else if (mcpMethod) target = mcpMethod
+    const kind: RuntimeEventKind = otlpSpanDenied(rawSpan, attrs) ? 'mcp_tool_denied' : 'mcp_tool_authorized'
+    const skill = explicitSkill ?? skillFromPath(target ?? '') ?? ''
+    return {
+      source: 'mcp-gateway',
+      skill,
+      kind,
+      ...(target !== undefined ? { target } : {}),
+      detail,
+      ...(ts !== undefined ? { ts } : {}),
+    }
+  }
+
+  const candidates = [
+    genTool,
+    attrText(attrs, 'tool.name'),
+    attrText(attrs, 'tool_name'),
+    attrText(attrs, 'tool'),
+    spanName.replace(/^execute_tool\s*[:/]?\s*/i, ''),
+    spanName,
+  ].filter((candidate): candidate is string => Boolean(candidate))
+  let kind: RuntimeEventKind | null = null
+  for (const candidate of candidates) {
+    kind = hostToolKind(candidate)
+    if (kind) break
+  }
+  if (!kind) return null
+  let target: string | undefined
+  if (kind === 'fs_write' || kind === 'fs_read') {
+    target =
+      attrText(attrs, 'file_path', 'path', 'gen_ai.tool.call.file_path', 'code.filepath', 'file.name') ??
+      argumentString(args, 'file_path', 'path', 'file', 'target_file', 'absolute_path', 'notebook_path')
+  } else if (kind === 'net_egress') {
+    target =
+      attrText(attrs, 'url', 'http.url', 'http.url.full', 'http.target', 'server.address', 'net.peer.name', 'net.host.name', 'domain', 'host') ??
+      argumentString(args, 'url', 'uri', 'query', 'search_query', 'q')
+  } else if (kind === 'exec') {
+    target =
+      attrText(attrs, 'command', 'cmd', 'process.command', 'shell.command', 'gen_ai.tool.call.arguments') ??
+      argumentString(args, 'command', 'cmd', 'script', 'command_line')
+  }
+  const skill = explicitSkill ?? skillFromPath(target ?? '') ?? ''
+  return {
+    source: 'host',
+    skill,
+    kind,
+    ...(target !== undefined ? { target } : {}),
+    detail,
+    ...(ts !== undefined ? { ts } : {}),
+  }
+}
+
+function normalizeOtlp(root: Record<string, unknown>): RuntimeEvent[] {
+  const events: RuntimeEvent[] = []
+  const resourceSpans = Array.isArray(root.resourceSpans) ? root.resourceSpans : []
+  for (const rawResourceSpan of resourceSpans) {
+    if (!plainObject(rawResourceSpan)) continue
+    const resource = plainObject(rawResourceSpan.resource) ? rawResourceSpan.resource : {}
+    const resourceAttrs = collectOtlpAttributes(resource.attributes)
+    const scopeSpans = Array.isArray(rawResourceSpan.scopeSpans)
+      ? rawResourceSpan.scopeSpans
+      : Array.isArray(rawResourceSpan.instrumentationLibrarySpans)
+        ? rawResourceSpan.instrumentationLibrarySpans
+        : []
+    for (const rawScopeSpan of scopeSpans) {
+      if (!plainObject(rawScopeSpan)) continue
+      const scope = plainObject(rawScopeSpan.scope) ? rawScopeSpan.scope : {}
+      const scopeAttrs = collectOtlpAttributes(scope.attributes)
+      const inherited = { ...resourceAttrs, ...scopeAttrs }
+      const spans = Array.isArray(rawScopeSpan.spans) ? rawScopeSpan.spans : []
+      for (const rawSpan of spans) {
+        if (!plainObject(rawSpan)) continue
+        const event = normalizeOtlpSpan(rawSpan, inherited)
+        if (event) events.push(event)
+      }
+    }
+  }
+  return events
+}
+
+const TRANSCRIPT_SKILL_MD = /(?:^|[\\/])skills?[\\/]([a-z0-9][a-z0-9-]{0,63})[\\/]SKILL\.md(?:[?#].*)?$/i
+
+function coerceTranscriptInput(raw: unknown): Record<string, unknown> {
+  if (plainObject(raw)) return raw
+  if (typeof raw === 'string') {
+    const trimmed = raw.trim()
+    if (trimmed.startsWith('{') || trimmed.startsWith('[')) {
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (plainObject(parsed)) return parsed
+      } catch {
+        /* fall back to raw text */
+      }
+    }
+    return { __raw: raw }
+  }
+  return {}
+}
+
+function pickInputString(input: Record<string, unknown>, keys: readonly string[]): string | undefined {
+  for (const key of keys) {
+    const value = input[key]
+    if (typeof value === 'string' && value.trim() !== '') return value.trim()
+    if (Array.isArray(value) && value.length > 0 && value.every((item) => typeof item === 'string')) {
+      return (value as string[]).join(' ')
+    }
+  }
+  return undefined
+}
+
+interface TranscriptToolCall {
+  name: string
+  input: Record<string, unknown>
+  ts?: string
+}
+
+function transcriptToolCalls(entry: unknown): TranscriptToolCall[] {
+  if (!plainObject(entry)) return []
+  const ts =
+    stringValue(entry.timestamp) ??
+    stringValue(entry.ts) ??
+    stringValue(entry.created_at) ??
+    stringValue(entry.createdAt) ??
+    undefined
+  const calls: TranscriptToolCall[] = []
+  const message = plainObject(entry.message) ? entry.message : null
+  const content = message && Array.isArray(message.content)
+    ? message.content
+    : Array.isArray(entry.content)
+      ? entry.content
+      : null
+  if (content) {
+    for (const block of content) {
+      if (!plainObject(block)) continue
+      if (block.type !== 'tool_use') continue
+      const name = stringValue(block.name) ?? stringValue(block.tool_name)
+      if (!name) continue
+      calls.push({
+        name,
+        input: coerceTranscriptInput(block.input ?? block.arguments),
+        ...(ts !== undefined ? { ts } : {}),
+      })
+    }
+  }
+  const payload = plainObject(entry.payload) ? entry.payload : null
+  const payloadType = payload ? stringValue(payload.type) : stringValue(entry.type)
+  if (payload && (payloadType === 'function_call' || payloadType === 'custom_tool_call' || payloadType === 'tool_call')) {
+    const name = stringValue(payload.name) ?? stringValue(payload.tool_name) ?? stringValue(payload.tool)
+    if (name) {
+      calls.push({
+        name,
+        input: coerceTranscriptInput(payload.arguments ?? payload.input ?? payload.args),
+        ...(ts !== undefined ? { ts } : {}),
+      })
+    }
+  } else if (!payload && plainObject(entry) && entry.type === 'function_call') {
+    const name = stringValue(entry.name) ?? stringValue(entry.tool_name) ?? stringValue(entry.tool)
+    if (name) {
+      calls.push({
+        name,
+        input: coerceTranscriptInput(entry.arguments ?? entry.input ?? entry.args),
+        ...(ts !== undefined ? { ts } : {}),
+      })
+    }
+  }
+  return calls
+}
+
+function isTranscriptEntry(value: unknown): boolean {
+  return transcriptToolCalls(value).length > 0
+}
+
+/**
+ * Extract runtime events from a Claude Code / Codex transcript stream.
+ *
+ * The most recent `Read .../skills/<name>/SKILL.md` activates that skill; every
+ * subsequent tool call is tagged `source: 'host'` and
+ * `detail: 'host-transcript:tool_use'`. This is transcript evidence, never
+ * kernel sandbox enforcement.
+ */
+export function extractTranscriptRuntimeEvents(input: string | readonly unknown[]): RuntimeEvent[] {
+  let entries: unknown[]
+  if (typeof input === 'string') {
+    const parsed: unknown[] = []
+    const lines = input.split(/\r?\n/)
+    for (let index = 0; index < lines.length; index += 1) {
+      const line = lines[index].trim()
+      if (line === '') continue
+      try {
+        parsed.push(JSON.parse(line))
+      } catch (err: unknown) {
+        const message = err instanceof Error ? err.message : String(err)
+        throw new Error(`invalid transcript JSONL at line ${index + 1}: ${message}`)
+      }
+    }
+    entries = parsed
+  } else if (Array.isArray(input)) {
+    entries = [...input]
+  } else {
+    entries = []
+  }
+  const events: RuntimeEvent[] = []
+  let activeSkill: string | null = null
+  for (const entry of entries) {
+    for (const call of transcriptToolCalls(entry)) {
+      const name = call.name
+      const lower = name.toLowerCase()
+      const pathValue = pickInputString(call.input, [
+        'file_path',
+        'path',
+        'filePath',
+        'file',
+        'target_file',
+        'absolute_path',
+        'notebook_path',
+      ])
+      const isRead = lower === 'read' || lower === 'read_file' || lower === 'view'
+      if (isRead && pathValue) {
+        const match = TRANSCRIPT_SKILL_MD.exec(pathValue.replace(/\\/g, '/'))
+        if (match) {
+          activeSkill = match[1].toLowerCase()
+          continue
+        }
+      }
+      if (!activeSkill) continue
+      let kind: RuntimeEventKind | null = null
+      let target: string | undefined
+      if (['write', 'edit', 'multiedit', 'multi_edit'].includes(lower)) {
+        kind = 'fs_write'
+        target = pathValue
+      } else if (isRead) {
+        kind = 'fs_read'
+        target = pathValue
+      } else if (['webfetch', 'web_fetch', 'websearch', 'web_search'].includes(lower)) {
+        kind = 'net_egress'
+        target = pickInputString(call.input, ['url', 'uri', 'query', 'search_query', 'q', 'prompt'])
+      } else if (['bash', 'shell', 'exec_command', 'shell_command'].includes(lower)) {
+        kind = 'exec'
+        target =
+          pickInputString(call.input, ['command', 'cmd', 'script', 'command_line']) ??
+          (typeof call.input.__raw === 'string' && call.input.__raw.trim() !== '' ? call.input.__raw.trim() : undefined)
+      } else if (name.startsWith('mcp__')) {
+        kind = 'mcp_tool_authorized'
+        target = name
+      }
+      if (!kind) continue
+      events.push({
+        source: 'host',
+        skill: activeSkill,
+        kind,
+        ...(target !== undefined ? { target } : {}),
+        detail: 'host-transcript:tool_use',
+        ...(call.ts !== undefined ? { ts: call.ts } : {}),
+      })
+    }
+  }
+  return events
+}
+
 function handleJsonValue(value: unknown): { sourceFormat: ParsedEvidenceInput['sourceFormat']; events: RuntimeEvent[]; advisoryFindings: AdvisoryFinding[] } {
   if (Array.isArray(value)) {
+    if (value.some((item) => isTranscriptEntry(item))) {
+      return { sourceFormat: 'transcript', events: extractTranscriptRuntimeEvents(value), advisoryFindings: [] }
+    }
     return { sourceFormat: 'runtime-events', events: normalizeEvents(value), advisoryFindings: [] }
   }
   if (!plainObject(value)) {
     throw new Error('unsupported evidence input: expected a JSON object or array')
+  }
+  if (Array.isArray(value.resourceSpans)) {
+    return { sourceFormat: 'otlp', events: normalizeOtlp(value), advisoryFindings: [] }
+  }
+  if (isTranscriptEntry(value)) {
+    return { sourceFormat: 'transcript', events: extractTranscriptRuntimeEvents([value]), advisoryFindings: [] }
   }
   if (Array.isArray(value.runs)) {
     const sarif = normalizeSarif(value)
@@ -490,28 +938,45 @@ export function parseEvidenceInput(rawText: string): ParsedEvidenceInput {
     }
   }
 
+  const parsedLines: unknown[] = []
+  const lines = text.split(/\r?\n/)
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index].trim()
+    if (line === '') continue
+    try {
+      parsedLines.push(JSON.parse(line))
+    } catch (err: unknown) {
+      const message = err instanceof Error ? err.message : String(err)
+      throw new Error(`invalid JSONL evidence at line ${index + 1}: ${message}`)
+    }
+  }
+  if (parsedLines.some((entry) => isTranscriptEntry(entry))) {
+    return {
+      schema: RUNTIME_EVIDENCE_SCHEMA,
+      sourceFormat: 'transcript',
+      events: extractTranscriptRuntimeEvents(parsedLines),
+      advisoryFindings: [],
+    }
+  }
+
   const events: RuntimeEvent[] = []
   const advisoryFindings: AdvisoryFinding[] = []
   let sawEvents = false
   let sawAdvisory = false
   let sawSarif = false
-  const lines = text.split(/\r?\n/)
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index].trim()
-    if (line === '') continue
-    let parsed: unknown
-    try {
-      parsed = JSON.parse(line)
-    } catch (err: unknown) {
-      const message = err instanceof Error ? err.message : String(err)
-      throw new Error(`invalid JSONL evidence at line ${index + 1}: ${message}`)
-    }
+  let sawOtlp = false
+  for (const parsed of parsedLines) {
     if (Array.isArray(parsed)) {
       events.push(...normalizeEvents(parsed))
       sawEvents = true
       continue
     }
     if (!plainObject(parsed)) continue
+    if (Array.isArray(parsed.resourceSpans)) {
+      events.push(...normalizeOtlp(parsed))
+      sawOtlp = true
+      continue
+    }
     if (Array.isArray(parsed.runs)) {
       const sarif = normalizeSarif(parsed)
       advisoryFindings.push(...sarif.advisoryFindings)
@@ -539,13 +1004,15 @@ export function parseEvidenceInput(rawText: string): ParsedEvidenceInput {
     }
   }
   const sourceFormat: ParsedEvidenceInput['sourceFormat'] =
-    [sawEvents, sawAdvisory || sawSarif].filter(Boolean).length > 1
+    [sawEvents, sawAdvisory || sawSarif, sawOtlp].filter(Boolean).length > 1
       ? 'mixed'
-      : sawSarif && !sawEvents
-        ? 'sarif'
-        : sawAdvisory && !sawEvents
-          ? 'advisory'
-          : 'runtime-events'
+      : sawOtlp && !sawEvents && !sawAdvisory && !sawSarif
+        ? 'otlp'
+        : sawSarif && !sawEvents
+          ? 'sarif'
+          : sawAdvisory && !sawEvents
+            ? 'advisory'
+            : 'runtime-events'
   return {
     schema: RUNTIME_EVIDENCE_SCHEMA,
     sourceFormat,

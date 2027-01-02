@@ -26,6 +26,7 @@ import { promptContext } from './recall.js'
 import { configErrors } from './views.js'
 import { readStdin } from './cli-stdin.js'
 import { newBatchId } from './commands-reflect.js'
+import { evaluatePreToolUse, recordGuardEvent } from './pre-tool-guard.js'
 import type { HookTranslation } from './hook.js'
 import type { NormalizedRecord, TriggerDecision } from './record.js'
 import type { QueueRecord, StoreError, UsageRecord } from './store.js'
@@ -401,6 +402,28 @@ async function hookInner(flags: CliFlags, cwd: string, skip: HookSkip, scopeChoi
   }
 
   const event = raw?.hook_event_name ?? raw?.hookEventName
+  if (event === 'PreToolUse') {
+    // SPEC-40: deterministic offline guard. It runs before translation and
+    // never falls through to the record pipeline.
+    const evaluation = evaluatePreToolUse(raw, {
+      scope,
+      cwd,
+      home: os.homedir(),
+      config: loadConfig(cwd),
+    })
+    if (evaluation.decision === 'deny' || evaluation.decision === 'ask') {
+      recordGuardEvent(layout(scope, { cwd }).root, evaluation, {
+        session: raw.session_id ?? raw.sessionId,
+        home: os.homedir(),
+      })
+    }
+    if (flags.json) {
+      out(evaluation, true)
+    } else if (evaluation.decision !== 'allow' && evaluation.hookSpecificOutput) {
+      process.stdout.write(JSON.stringify({ hookSpecificOutput: evaluation.hookSpecificOutput }) + '\n')
+    }
+    return
+  }
   const capabilities = adapter.capabilities ?? {}
   if (capabilities.skillRead && event === 'PostToolUse') {
     const read = await observedSkillRead(raw, scope, tool, cwd)

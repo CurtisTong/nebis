@@ -325,6 +325,211 @@ function parsePackageLock(file: string, packages: Map<string, DependencyPackage>
   }
 }
 
+function parsePnpmPackageKey(rawKey: string): { name: string; version: string } | null {
+  let key = rawKey.trim()
+  if (!key) return null
+  const peerStart = key.indexOf('(')
+  if (peerStart >= 0) key = key.slice(0, peerStart)
+  if (key.startsWith('/')) key = key.slice(1)
+  let name = ''
+  let version = ''
+  const at = key.lastIndexOf('@')
+  if (at > 0) {
+    name = key.slice(0, at)
+    version = key.slice(at + 1)
+  } else {
+    const slash = key.lastIndexOf('/')
+    if (slash > 0) {
+      name = key.slice(0, slash)
+      version = key.slice(slash + 1)
+    }
+  }
+  if (!name || !version) return null
+  if (name.includes('@') && !name.startsWith('@')) return null
+  if (name.startsWith('@') && !name.includes('/')) return null
+  return { name, version }
+}
+
+function parsePnpmLock(file: string, packages: Map<string, DependencyPackage>): void {
+  const text = readTextFile(file)
+  if (text === null) return
+  const lines = text.split(/\r?\n/)
+  let inSection = false
+  let entryIndent: number | null = null
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]
+    if (line.trim() === '' || /^\s*#/.test(line)) continue
+    if (/^\S/.test(line)) {
+      const top = /^([A-Za-z0-9_-]+):\s*(?:#.*)?$/.exec(line)
+      const section = top?.[1]
+      inSection = section === 'packages' || section === 'snapshots'
+      entryIndent = null
+      continue
+    }
+    if (!inSection) continue
+    const indent = /^ */.exec(line)?.[0].length ?? 0
+    if (entryIndent === null) entryIndent = indent
+    if (indent !== entryIndent) continue
+    const match = /^(?:\s+)('([^']+)'|"([^"]+)"|([^:]+?)):\s*(?:#.*)?$/.exec(line)
+    if (!match) continue
+    const rawKey = match[2] ?? match[3] ?? match[4] ?? ''
+    const parsed = parsePnpmPackageKey(rawKey)
+    if (!parsed) continue
+    pushPackage(
+      packages,
+      {
+        ecosystem: 'npm',
+        name: parsed.name,
+        spec: parsed.version,
+        locked: true,
+      },
+      { overwriteLocked: true },
+    )
+  }
+}
+
+function nameFromYarnSpec(rawSpec: string): string | null {
+  let spec = stripQuotes(rawSpec.trim())
+  if (!spec || spec.startsWith('__')) return null
+  const colon = spec.indexOf(':')
+  // Yarn Berry may prefix the key with a protocol descriptor; keep the full
+  // descriptor when it is an `npm:` spec (the name still precedes '@').
+  if (colon > 0 && !spec.startsWith('@') && !spec.includes('@')) {
+    // Not a package spec (for example `__metadata:`) — ignore.
+    return null
+  }
+  const at = spec.indexOf('@', 1)
+  if (at > 0) spec = spec.slice(0, at)
+  spec = spec.replace(/^["']|["']$/g, '').trim()
+  if (!spec || spec.startsWith('_')) return null
+  return spec
+}
+
+function parseYarnLock(file: string, packages: Map<string, DependencyPackage>): void {
+  const text = readTextFile(file)
+  if (text === null) return
+  const lines = text.split(/\r?\n/)
+  let names: string[] = []
+  let version: string | null = null
+  let integrity: string | null = null
+  const flush = () => {
+    if (version && names.length > 0) {
+      for (const name of names) {
+        pushPackage(
+          packages,
+          {
+            ecosystem: 'npm',
+            name,
+            spec: version,
+            locked: true,
+            ...(integrity ? { integrity } : {}),
+          },
+          { overwriteLocked: true },
+        )
+      }
+    }
+    names = []
+    version = null
+    integrity = null
+  }
+  for (const line of lines) {
+    if (line.trim() === '') {
+      flush()
+      continue
+    }
+    if (/^\S/.test(line)) {
+      flush()
+      const header = line.trim().replace(/:\s*(?:#.*)?$/, '')
+      if (!header || header.startsWith('#') || header.startsWith('__metadata')) continue
+      // Yarn v1 may list several comma-separated descriptor keys per block.
+      const parts: string[] = []
+      let current = ''
+      let quote: string | null = null
+      for (const ch of header) {
+        if (quote) {
+          current += ch
+          if (ch === quote) quote = null
+          continue
+        }
+        if (ch === '"' || ch === "'") {
+          quote = ch
+          current += ch
+          continue
+        }
+        if (ch === ',') {
+          parts.push(current)
+          current = ''
+          continue
+        }
+        current += ch
+      }
+      if (current.trim()) parts.push(current)
+      const found = new Set<string>()
+      for (const part of parts) {
+        const name = nameFromYarnSpec(part)
+        if (name) found.add(name)
+      }
+      names = [...found]
+      continue
+    }
+    if (names.length === 0 && version === null) continue
+    const versionMatch = /^\s+version:?\s+["']?([^"'\s]+)["']?\s*(?:#.*)?$/.exec(line)
+    if (versionMatch) {
+      version = versionMatch[1]
+      continue
+    }
+    const integrityMatch = /^\s+(?:integrity|checksum)\s+["']?([^"'\s]+)["']?/.exec(line)
+    if (integrityMatch) integrity = integrityMatch[1]
+  }
+  flush()
+}
+
+function parseTomlPackageLock(file: string, packages: Map<string, DependencyPackage>): void {
+  const text = readTextFile(file)
+  if (text === null) return
+  let inPackage = false
+  let name: string | null = null
+  let version: string | null = null
+  const flush = () => {
+    if (name && version) {
+      pushPackage(
+        packages,
+        {
+          ecosystem: 'pypi',
+          name: name.toLowerCase(),
+          spec: version,
+          locked: true,
+        },
+        { overwriteLocked: true },
+      )
+    }
+    name = null
+    version = null
+  }
+  for (const rawLine of text.split(/\r?\n/)) {
+    const line = rawLine.trim()
+    if (line === '[[package]]') {
+      flush()
+      inPackage = true
+      continue
+    }
+    if (line.startsWith('[[') || line.startsWith('[')) {
+      if (inPackage) flush()
+      inPackage = false
+      continue
+    }
+    if (!inPackage) continue
+    const nameMatch = /^name\s*=\s*["']([^"']+)["']/.exec(line)
+    if (nameMatch) {
+      name = nameMatch[1]
+      continue
+    }
+    const versionMatch = /^version\s*=\s*["']([^"']+)["']/.exec(line)
+    if (versionMatch) version = versionMatch[1]
+  }
+  if (inPackage) flush()
+}
+
 function parseRequirementLine(rawLine: string): { name: string; spec: string } | null {
   const line = rawLine.replace(/\s+#.*$/, '').replace(/\s+/g, ' ').trim()
   if (!line || line.startsWith('#') || line.startsWith('-')) return null
@@ -585,8 +790,12 @@ export function analyzeSkillDependencies(
   const packagesMap = new Map<string, DependencyPackage>()
   parsePackageJson(path.join(dir, 'package.json'), packagesMap)
   parsePackageLock(path.join(dir, 'package-lock.json'), packagesMap)
+  parsePnpmLock(path.join(dir, 'pnpm-lock.yaml'), packagesMap)
+  parseYarnLock(path.join(dir, 'yarn.lock'), packagesMap)
   parseRequirementsTxt(path.join(dir, 'requirements.txt'), packagesMap)
   parsePyproject(path.join(dir, 'pyproject.toml'), packagesMap)
+  parseTomlPackageLock(path.join(dir, 'uv.lock'), packagesMap)
+  parseTomlPackageLock(path.join(dir, 'poetry.lock'), packagesMap)
   const packages = [...packagesMap.values()].sort((a, b) => {
     if (a.ecosystem !== b.ecosystem) return a.ecosystem.localeCompare(b.ecosystem)
     if (a.name !== b.name) return a.name.localeCompare(b.name)

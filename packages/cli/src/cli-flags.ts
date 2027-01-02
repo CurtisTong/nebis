@@ -3,7 +3,7 @@ import type { CliFlags } from './types.js'
 
 /** Validate flags against the command that owns them. */
 export function commandFlagError(command: string, flags: CliFlags, args: string[]): string | undefined {
-  const owners = {
+  const owners: Record<string, string | string[]> = {
     delivery: 'usage', check: 'reflect-submit',
     title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add',
     runs: 'replay', 'allow-unsafe-local': 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote', mode: 'demo',
@@ -17,30 +17,34 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     strict: 'doctor',
     in: 'ledger',
     checkpoint: 'ledger',
-    'private-key': 'ledger',
+    'private-key': ['ledger', 'report'],
     'public-key': 'ledger',
-    'key-id': 'ledger',
+    'key-id': ['ledger', 'report'],
     exact: 'restore',
     skills: 'doctor',
     'skill-admissions': 'report',
-    preset: 'init',
     'policy-target': 'export',
     'apply-host-policy': 'export',
     explain: 'team',
     provenance: 'report',
+    sbom: 'report',
   }
   // Boolean parser options default to false, so "set" is `=== true` for them;
   // string options are unset only when undefined.
   const active = (flag: string): boolean =>
     typeof flags[flag] === 'boolean' ? flags[flag] : flags[flag] !== undefined
   for (const [flag, owner] of Object.entries(owners)) {
-    if (active(flag) && command !== owner) return `--${flag} is only for ${owner}`
+    const allowed = Array.isArray(owner) ? owner : [owner]
+    if (active(flag) && !allowed.includes(command)) {
+      return `--${flag} is only for ${allowed.join(' or ')}`
+    }
   }
   if (active('dir') && command !== 'skills' && command !== 'team') return '--dir is only for skills or remote team'
   // Flags several commands share. A flag nobody consumes on this command used
   // to be accepted silently (`status --runs 5`, `gc --days 7`), so a typo or a
   // wrong command looked like it had taken effect.
   const shared = {
+    preset: ['init', 'setup'],
     show: ['versions', 'gaps'],
     session: ['usage', 'recall'],
     limit: ['gaps', 'pull', 'recall'],
@@ -59,11 +63,13 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     apply: ['adapters', 'knowledge'],
   }
   for (const [flag, allowed] of Object.entries(shared)) {
-    if (active(flag) && !allowed.includes(command)) return `--${flag} is not for ${command} (only for ${allowed.join(', ')})`
+    if (!active(flag) || allowed.includes(command)) continue
+    if (flag === 'preset') return '--preset is only for init or setup'
+    return `--${flag} is not for ${command} (only for ${allowed.join(', ')})`
   }
   if (flags.host !== undefined && command !== 'mcp') return '--host is only for mcp'
   if (flags.pack !== undefined && command !== 'export') return '--pack is only for export'
-  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined) && command !== 'ledger') {
+  if (flags.out !== undefined && !(command === 'export' && flags.pack !== undefined) && command !== 'ledger' && command !== 'skills') {
     return '--out requires export --pack'
   }
   if (flags.skill !== undefined && command !== 'improve' && command !== 'add' && !(command === 'export' && flags.pack !== undefined)) {
@@ -84,7 +90,7 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
     return '--valid-until is only for add or knowledge govern'
   }
   if (flags.reason !== undefined && command !== 'proposal' && command !== 'skills' && !(command === 'audit' && flags.rollback) && !(command === 'knowledge' && args[0] === 'govern')) {
-    return '--reason is only for proposal, audit --rollback or knowledge govern, or skills quarantine/unquarantine'
+    return '--reason is only for proposal, audit --rollback or knowledge govern, or skills quarantine/unquarantine/rollback'
   }
   if (flags.action !== undefined && !(command === 'knowledge' && args[0] === 'govern')) {
     return '--action is only for knowledge govern'
@@ -114,7 +120,14 @@ export function commandFlagError(command: string, flags: CliFlags, args: string[
   if (flags['expect-attempt'] !== undefined && (!flags['expect-batch'] || !/^\d+$/.test(flags['expect-attempt']))) {
     return '--expect-attempt requires --expect-batch and a nonnegative integer'
   }
+  if (command === 'report' && !flags.provenance) {
+    if (active('private-key')) return '--private-key requires report --provenance'
+    if (active('key-id')) return '--key-id requires report --provenance'
+  }
   if (flags.provenance && !flags['skill-admissions']) {
     return '--provenance requires report --skill-admissions'
+  }
+  if (flags.sbom && !flags['skill-admissions']) {
+    return '--sbom requires report --skill-admissions'
   }
 }

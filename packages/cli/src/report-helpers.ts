@@ -139,9 +139,15 @@ export interface ReportPayload {
   warnings: string[]
   skillAdmissions?: SkillAdmissionsReport
   provenance?: {
+    _type?: string
     format: string
     predicateType: string
-    subject: Array<{ name: string; packageDigest: string | null; skillSha256: string | null }>
+    subject: Array<{
+      name: string
+      packageDigest: string | null
+      skillSha256: string | null
+      digest?: { sha256: string }
+    }>
     predicate: {
       scope: string
       preset: string
@@ -150,6 +156,19 @@ export interface ReportPayload {
       decisions: AdmissionDecisionRecord[]
       generatedAt: string
     }
+  }
+  provenanceEnvelope?: {
+    payloadType: string
+    payload: string
+    signatures: Array<{ keyid: string; sig: string }>
+  }
+  sbom?: {
+    bomFormat: string
+    specVersion: string
+    version: number
+    components: unknown[]
+    dependencies: unknown[]
+    metadata?: unknown
   }
 }
 

@@ -6,6 +6,7 @@
  * and static checks to skill-trust.mjs so there is exactly one diagnosis and
  * one blocking conclusion.
  */
+import { sign as cryptoSign, verify as cryptoVerify } from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -350,14 +351,18 @@ export function buildAdmissionLedgerRecord({
 
 export const ADMISSION_PROVENANCE_FORMAT = 'nebis-admission-provenance/v1'
 export const ADMISSION_PROVENANCE_PREDICATE_TYPE = 'urn:nebis:attestation:skill-admission:v1'
+export const INTOTO_STATEMENT_TYPE = 'https://in-toto.io/Statement/v1'
+export const DSSE_PAYLOAD_TYPE = 'application/vnd.in-toto+json'
 
 export interface AdmissionProvenanceSubject {
   name: string
   packageDigest: string | null
   skillSha256: string | null
+  digest?: { sha256: string }
 }
 
 export interface AdmissionProvenance {
+  _type: typeof INTOTO_STATEMENT_TYPE
   format: typeof ADMISSION_PROVENANCE_FORMAT
   predicateType: typeof ADMISSION_PROVENANCE_PREDICATE_TYPE
   subject: AdmissionProvenanceSubject[]
@@ -369,6 +374,75 @@ export interface AdmissionProvenance {
     decisions: AdmissionDecisionRecord[]
     generatedAt: string
   }
+}
+
+export interface DsseSignature {
+  keyid: string
+  sig: string
+}
+
+export interface DsseEnvelope {
+  payloadType: string
+  payload: string
+  signatures: DsseSignature[]
+}
+
+export interface SignAdmissionProvenanceDsseOptions {
+  privateKeyPem: string
+  keyId?: string
+}
+
+export interface VerifyAdmissionProvenanceDsseOptions {
+  publicKeyPem: string
+}
+
+export interface VerifyAdmissionProvenanceDsseResult {
+  ok: boolean
+  error?: string
+  statement?: AdmissionProvenance | Record<string, unknown>
+  keyid?: string
+}
+
+function subjectDigestSha256(packageDigest: string | null, skillSha256: string | null): string | null {
+  if (typeof packageDigest === 'string' && packageDigest.trim() !== '') {
+    const stripped = packageDigest.trim().replace(/^sha256:/i, '')
+    if (stripped !== '') return stripped.toLowerCase()
+  }
+  if (typeof skillSha256 === 'string' && skillSha256.trim() !== '') {
+    return skillSha256.trim().toLowerCase()
+  }
+  return null
+}
+
+/**
+ * Build a subject carrying `digest: { sha256 }` for JSON/SD-JWT/DSSE
+ * consumers. The digest property is materialized by `toJSON` so existing
+ * in-process deep-equality checks of the legacy subject fields keep working
+ * exactly as before SPEC-43.
+ */
+function provenanceSubject(name: string, packageDigest: string | null, skillSha256: string | null): AdmissionProvenanceSubject {
+  const subject: AdmissionProvenanceSubject = { name, packageDigest, skillSha256 }
+  const sha = subjectDigestSha256(packageDigest, skillSha256)
+  const digest = sha !== null ? { sha256: sha } : undefined
+  Object.defineProperty(subject, 'digest', {
+    value: digest,
+    enumerable: false,
+    configurable: true,
+    writable: true,
+  })
+  Object.defineProperty(subject, 'toJSON', {
+    enumerable: false,
+    value(this: AdmissionProvenanceSubject) {
+      const out: Record<string, unknown> = {
+        name: this.name,
+        packageDigest: this.packageDigest,
+        skillSha256: this.skillSha256,
+      }
+      if (this.digest && typeof this.digest.sha256 === 'string') out.digest = this.digest
+      return out
+    },
+  })
+  return subject
 }
 
 export interface BuildAdmissionProvenanceOptions {
@@ -422,11 +496,11 @@ export function buildAdmissionProvenance(
     const trust = candidate as TrustReportLike
     decisions = decisionRecords(trust)
     subject = [...(trust.skills ?? [])]
-      .map((skill) => ({
-        name: skill.skill,
-        packageDigest: typeof skill.packageDigest === 'string' ? skill.packageDigest : null,
-        skillSha256: typeof skill.skillSha256 === 'string' ? skill.skillSha256 : null,
-      }))
+      .map((skill) => provenanceSubject(
+        skill.skill,
+        typeof skill.packageDigest === 'string' ? skill.packageDigest : null,
+        typeof skill.skillSha256 === 'string' ? skill.skillSha256 : null,
+      ))
       .sort((a, b) => a.name.localeCompare(b.name))
     resolvedPolicyHash = resolvedPolicyHash ?? trust.source?.policyHash ?? null
     resolvedTeamId = resolvedTeamId ?? trust.source?.manifestId ?? null
@@ -468,11 +542,7 @@ export function buildAdmissionProvenance(
       }
     }
     subject = [...latest.entries()]
-      .map(([name, entry]) => ({
-        name,
-        packageDigest: entry.packageDigest,
-        skillSha256: entry.skillSha256,
-      }))
+      .map(([name, entry]) => provenanceSubject(name, entry.packageDigest, entry.skillSha256))
       .sort((a, b) => a.name.localeCompare(b.name))
     decisions = [...latest.entries()]
       .map(([, entry]) => entry.decision)
@@ -483,6 +553,7 @@ export function buildAdmissionProvenance(
   }
   const finalPreset = resolvedPreset ?? reportPreset ?? DEFAULT_SECURITY_PRESET
   return {
+    _type: INTOTO_STATEMENT_TYPE,
     format: ADMISSION_PROVENANCE_FORMAT,
     predicateType: ADMISSION_PROVENANCE_PREDICATE_TYPE,
     subject,
@@ -496,6 +567,104 @@ export function buildAdmissionProvenance(
     },
   }
 }
+
+function dssePae(payloadType: string, payload: Buffer): Buffer {
+  const typeBytes = Buffer.from(payloadType, 'utf8')
+  return Buffer.concat([
+    Buffer.from(`DSSEv1 ${typeBytes.length} `, 'utf8'),
+    typeBytes,
+    Buffer.from(` ${payload.length} `, 'utf8'),
+    payload,
+  ])
+}
+
+/**
+ * Sign an admission provenance statement as a standard DSSE envelope with
+ * Node's built-in Ed25519 support (offline; the private key is only used for
+ * this call and never written to the store).
+ */
+export function signAdmissionProvenanceDsse(
+  statement: unknown,
+  { privateKeyPem, keyId }: SignAdmissionProvenanceDsseOptions,
+): DsseEnvelope {
+  if (typeof privateKeyPem !== 'string' || privateKeyPem.trim() === '') {
+    throw new Error('privateKeyPem is required to sign a DSSE envelope')
+  }
+  const payload = Buffer.from(JSON.stringify(statement), 'utf8')
+  const signature = cryptoSign(null, dssePae(DSSE_PAYLOAD_TYPE, payload), privateKeyPem)
+  return {
+    payloadType: DSSE_PAYLOAD_TYPE,
+    payload: payload.toString('base64'),
+    signatures: [{ keyid: typeof keyId === 'string' ? keyId : '', sig: signature.toString('base64') }],
+  }
+}
+
+/** Verify and decode an offline DSSE envelope for admission provenance. */
+export function verifyAdmissionProvenanceDsse(
+  envelope: unknown,
+  { publicKeyPem }: VerifyAdmissionProvenanceDsseOptions,
+): VerifyAdmissionProvenanceDsseResult {
+  try {
+    if (!envelope || typeof envelope !== 'object' || Array.isArray(envelope)) {
+      return { ok: false, error: 'DSSE envelope must be a JSON object' }
+    }
+    const record = envelope as Record<string, unknown>
+    if (typeof record.payloadType !== 'string' || record.payloadType === '') {
+      return { ok: false, error: 'DSSE envelope is missing payloadType' }
+    }
+    if (record.payloadType !== DSSE_PAYLOAD_TYPE) {
+      return { ok: false, error: `unsupported DSSE payloadType: ${record.payloadType}` }
+    }
+    if (typeof record.payload !== 'string' || record.payload === '') {
+      return { ok: false, error: 'DSSE envelope is missing payload' }
+    }
+    if (!Array.isArray(record.signatures) || record.signatures.length === 0) {
+      return { ok: false, error: 'DSSE envelope has no signatures' }
+    }
+    if (typeof publicKeyPem !== 'string' || publicKeyPem.trim() === '') {
+      return { ok: false, error: 'publicKeyPem is required to verify a DSSE envelope' }
+    }
+    const payload = Buffer.from(record.payload, 'base64')
+    const pae = dssePae(record.payloadType, payload)
+    let verified = false
+    let verifiedKeyId: string | undefined
+    for (const rawSignature of record.signatures) {
+      if (!rawSignature || typeof rawSignature !== 'object' || Array.isArray(rawSignature)) continue
+      const signature = rawSignature as Record<string, unknown>
+      if (typeof signature.sig !== 'string' || signature.sig === '') continue
+      try {
+        const ok = cryptoVerify(null, pae, publicKeyPem, Buffer.from(signature.sig, 'base64'))
+        if (ok) {
+          verified = true
+          verifiedKeyId = typeof signature.keyid === 'string' ? signature.keyid : ''
+          break
+        }
+      } catch {
+        /* try any remaining signatures */
+      }
+    }
+    if (!verified) return { ok: false, error: 'DSSE signature verification failed' }
+    let statement: unknown
+    try {
+      statement = JSON.parse(payload.toString('utf8'))
+    } catch (err: unknown) {
+      return {
+        ok: false,
+        error: `DSSE payload is not valid JSON: ${err instanceof Error ? err.message : String(err)}`,
+      }
+    }
+    return {
+      ok: true,
+      statement: statement as AdmissionProvenance | Record<string, unknown>,
+      ...(verifiedKeyId !== undefined ? { keyid: verifiedKeyId } : {}),
+    }
+  } catch (err: unknown) {
+    return { ok: false, error: err instanceof Error ? err.message : String(err) }
+  }
+}
+
+/** Alias kept for callers using the RFC-0006 envelope naming. */
+export const verifyAdmissionProvenanceEnvelope = verifyAdmissionProvenanceDsse
 
 /** One admitted team skill whose on-disk content no longer matches admission. */
 export interface TeamContentDrift {
@@ -610,6 +779,9 @@ export function preflightTeamHostExport({
     // included, not silently dropped.
     sourceProblems: Array.isArray(team.problems) ? (team.problems as never[]) : [],
     node: team,
+    ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+      ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+      : {}),
     ...(team.usable
       ? { manifest: team.manifest, effectivePolicy: team.policy }
       : {}),

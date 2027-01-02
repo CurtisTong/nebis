@@ -58,8 +58,12 @@ import { writeReport } from './report-html.js'
 import { formatReport } from './report-format.js'
 import { SkillAuditError, buildSkillAdmissionsReport } from './skill-admission-audit.js'
 import type { SkillAdmissionsReport } from './skill-admission-audit.js'
-import { buildAdmissionProvenance } from './skill-admission.js'
+import { buildAdmissionProvenance, signAdmissionProvenanceDsse } from './skill-admission.js'
 import { normalizeSecurityPreset } from './policy-presets.js'
+import { buildCycloneDxSbom } from './sbom.js'
+import { readSkillLock } from './skill-lock.js'
+import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
+import { teamForConfig } from './team.js'
 import {
   coverageOf,
   dayOf,
@@ -101,6 +105,10 @@ export interface BuildReportOptions {
   locale?: string
   includeSkillAdmissions?: boolean
   includeProvenance?: boolean
+  includeSbom?: boolean
+  /** Offline Ed25519 private key PEM used only to sign the provenance statement. */
+  privateKeyPem?: string
+  keyId?: string
 }
 
 /**
@@ -109,7 +117,7 @@ export interface BuildReportOptions {
  */
 export function buildReport(
   scope: string,
-  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false, includeProvenance = false }: BuildReportOptions = {},
+  { cwd = process.cwd(), home = os.homedir(), days: requestedDays, config = {}, now = Date.now(), locale = DEFAULT_LOCALE, includeSkillAdmissions = false, includeProvenance = false, includeSbom = false, privateKeyPem, keyId }: BuildReportOptions = {},
 ): ReportPayload {
   const warnings: string[] = []
   const retention: ReportPayload['retention'] = {
@@ -583,7 +591,52 @@ export function buildReport(
         preset,
         generatedAt: new Date(now).toISOString(),
       })
+      if (typeof privateKeyPem === 'string' && privateKeyPem.trim() !== '') {
+        payload.provenanceEnvelope = signAdmissionProvenanceDsse(payload.provenance, {
+          privateKeyPem,
+          ...(typeof keyId === 'string' && keyId !== '' ? { keyId } : {}),
+        })
+      }
     }
+  }
+  if (includeSbom) {
+    const sbomPreset = normalizeSecurityPreset(config.SECURITY_PRESET) ?? undefined
+    let localReports: ReturnType<typeof diagnoseLocalSkills> = []
+    try {
+      localReports = diagnoseLocalSkills({ cwd, home, scopes: [scope], preset: sbomPreset })
+    } catch {
+      localReports = []
+    }
+    let teamReport: ReturnType<typeof diagnoseTeamSkills> | null = null
+    try {
+      const resolvedTeam = teamForConfig(config, { cwd, home })
+      if (resolvedTeam.configured && resolvedTeam.root) {
+        teamReport = diagnoseTeamSkills({
+          root: resolvedTeam.root,
+          cwd,
+          home,
+          ...(sbomPreset ? { preset: sbomPreset } : {}),
+          ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+            ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+            : {}),
+          sourceProblems: resolvedTeam.problems,
+          node: resolvedTeam,
+          ...(resolvedTeam.usable ? { manifest: resolvedTeam.manifest, effectivePolicy: resolvedTeam.policy } : {}),
+        })
+      }
+    } catch {
+      teamReport = null
+    }
+    const lockRead = readSkillLock(scope, { cwd, home })
+    const mcpTools = lockRead.ok ? lockRead.lock?.mcpTools ?? {} : {}
+    payload.sbom = buildCycloneDxSbom({
+      scope,
+      localReports,
+      teamReport,
+      mcpTools,
+      generatedAt: new Date(now).toISOString(),
+      toolVersion: VERSION,
+    })
   }
   return payload
 }
@@ -599,6 +652,17 @@ export function cmdReport(flags: CliFlags, cwd: string) {
   // "No store" and "a store with nothing in it" are different answers, and a
   // funnel of zeros is the wrong one for the first. `gc` refuses the same way.
   if (!exists(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)
+  let privateKeyPem: string | undefined
+  if (typeof flags['private-key'] === 'string' && flags['private-key'].trim() !== '') {
+    const keyPath = path.resolve(cwd, flags['private-key'].trim())
+    if (!exists(keyPath)) die(`private key not found: ${keyPath}`, 2)
+    try {
+      privateKeyPem = fs.readFileSync(keyPath, 'utf8')
+    } catch (err: unknown) {
+      die(`cannot read private key ${keyPath}: ${err instanceof Error ? err.message : String(err)}`, 2)
+    }
+  }
+  const keyId = typeof flags['key-id'] === 'string' && flags['key-id'].trim() !== '' ? flags['key-id'].trim() : undefined
   let report: ReportPayload
   try {
     report = buildReport(scope, {
@@ -609,9 +673,15 @@ export function cmdReport(flags: CliFlags, cwd: string) {
       locale: resolveLocale(flags.locale),
       includeSkillAdmissions: Boolean(flags['skill-admissions']),
       includeProvenance: Boolean(flags.provenance),
+      includeSbom: Boolean(flags.sbom),
+      ...(privateKeyPem !== undefined ? { privateKeyPem } : {}),
+      ...(keyId !== undefined ? { keyId } : {}),
     })
   } catch (err) {
     if (err instanceof SkillAuditError) die(err.message, 3)
+    if (typeof privateKeyPem === 'string' && /DSSE|private key|key/i.test(err instanceof Error ? err.message : String(err))) {
+      die(`cannot sign provenance statement: ${err instanceof Error ? err.message : String(err)}`, 3)
+    }
     throw err
   }
   // `--write` is the artifact for somebody who is not at the terminal: the same

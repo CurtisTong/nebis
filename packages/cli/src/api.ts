@@ -23,7 +23,22 @@ export {
 } from './policy-presets.js'
 export { analyzeSkillDependencies } from './skill-deps.js'
 export { parseSkillCapabilities, evaluateSkillCapabilities } from './skill-capabilities.js'
-export { pinSkills, unpinSkill, verifySkillLock } from './skill-lock.js'
+export {
+  pinSkills,
+  unpinSkill,
+  verifySkillLock,
+  listSkillLkgSnapshots,
+  rollbackSkillToLkg,
+  LKG_DIR_NAME,
+} from './skill-lock.js'
+export { buildForensicBundle, FORENSICS_BUNDLE_FORMAT } from './forensics.js'
+export {
+  buildAdmissionProvenance,
+  signAdmissionProvenanceDsse,
+  verifyAdmissionProvenanceDsse,
+  verifyAdmissionProvenanceEnvelope,
+  DSSE_PAYLOAD_TYPE,
+} from './skill-admission.js'
 export { POLICY_TARGETS, compilePolicies, detectEnforcementTier } from './policy-compiler.js'
 export {
   planHostPolicyWiring,

@@ -19,7 +19,7 @@ import type { TeamRevoked } from './team.js'
 import { preflightLocalSkillClosure, preflightLocalSkillLock, preflightLocalSkillQuarantine, preflightTeamHostExport } from './skill-admission.js'
 import { diagnoseLocalSkills } from './skill-trust.js'
 import { explainEffectivePolicy } from './policy-presets.js'
-import { POLICY_TARGETS, compilePolicies, parsePolicyTargets, writeCompiledPolicies } from './policy-compiler.js'
+import { ALL_POLICY_TARGETS, compilePolicies, parsePolicyTargets, writeCompiledPolicies } from './policy-compiler.js'
 import { applyHostPolicyUnwiring, applyHostPolicyWiring } from './host-policy-wire.js'
 import { computeSkillPackage } from './skill-package.js'
 import { canonicalJson } from './skill-deps.js'
@@ -94,7 +94,7 @@ function memoryNoteSuffix(memory: MemoryNoteMemory) {
   return parts.length > 0 ? ` (${parts.join('; ')})` : ''
 }
 
-const TIER1_TARGET_IDS = ['claude-code', 'codex'] as const
+const TIER1_TARGET_IDS = ['claude-code', 'codex', 'codex-rules', 'opencode'] as const
 type Tier1Target = (typeof TIER1_TARGET_IDS)[number]
 
 function isTier1Target(value: string): value is Tier1Target {
@@ -105,7 +105,7 @@ function tier1TargetsFromPolicyTarget(raw: unknown): Tier1Target[] {
   const parsed = parsePolicyTargets(String(raw ?? ''))
   if (!parsed) {
     die(
-      `invalid --policy-target: ${String(raw ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+      `invalid --policy-target: ${String(raw ?? '')} (known: ${ALL_POLICY_TARGETS.join(', ')}, all, all-extended)`,
       2,
     )
   }
@@ -231,7 +231,7 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
     const parsed = parsePolicyTargets(String(flags['policy-target'] ?? ''))
     if (!parsed) {
       die(
-        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${ALL_POLICY_TARGETS.join(', ')}, all, all-extended)`,
         2,
       )
     }
@@ -256,7 +256,7 @@ function cmdExportPolicyTargets(flags: CliFlags, { scope, cwd, home }: { scope: 
     const parsed = parsePolicyTargets(String(flags['policy-target'] ?? ''))
     if (!parsed) {
       die(
-        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${POLICY_TARGETS.join(', ')}, all)`,
+        `invalid --policy-target: ${String(flags['policy-target'] ?? '')} (known: ${ALL_POLICY_TARGETS.join(', ')}, all, all-extended)`,
         2,
       )
     }

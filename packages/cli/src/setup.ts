@@ -7,10 +7,20 @@ import type { Adapter } from './adapters-catalog.js'
 import { readBoundaries } from './task-log.js'
 import { assertProjectDirectory, die, KERNEL_ROOT, out, VERSION } from './cli-core.js'
 import { chineseText } from './locale.js'
-import { readJsonl, resolveOnPath } from './util.js'
+import { readJson, readJsonl, resolveOnPath, sha256, writeJson } from './util.js'
 import { discoverProjectRoot } from './scope.js'
-import { initScope, layout } from './store.js'
+import { appendLedger, assertNoPendingStoreTx, initScope, layout, listSkills, withStoreLock } from './store.js'
 import { oneLine } from './text.js'
+import { TIER1_HOST_TARGETS, applyHostPolicyUnwiring, applyHostPolicyWiring, supportsPreToolGuardWiring } from './host-policy-wire.js'
+import type { HostPolicyWiringResult, Tier1HostTarget } from './host-policy-wire.js'
+import { compilePolicies, writeCompiledPolicies } from './policy-compiler.js'
+import type { CompilePolicySkillEntry, PolicyTarget, WriteCompiledPoliciesResult } from './policy-compiler.js'
+import { DEFAULT_SECURITY_PRESET, SECURITY_PRESETS, getPresetDefinition, normalizeSecurityPreset } from './policy-presets.js'
+import type { SecurityPreset } from './policy-presets.js'
+import { checkConfigValues } from './risk-config.js'
+import { diagnoseLocalSkills } from './skill-trust.js'
+import { readSkillLock } from './skill-lock.js'
+import { canonicalJson } from './skill-deps.js'
 import { applyPlan, directCommand, planWiring, removalText, requiresTrust, setupEvents as events } from './wire.js'
 import type { AppliedPlan, WirePlan } from './wire.js'
 import type { HookEvents, HookGroup, HookHandler, HostConfig } from './wire-hosts.js'
@@ -77,6 +87,19 @@ interface SetupActivity {
   events: Record<string, { count: number; lastSeenAt: string | null }>
 }
 
+interface SetupControlPlane {
+  preset: SecurityPreset
+  presetExplicit: boolean
+  presetChanged: boolean
+  unpinnedSkills: string[]
+  hostPolicyTarget: Tier1HostTarget | null
+  hostPolicyApplied: boolean
+  hostPolicyWiring: HostPolicyWiringResult | null
+  compiledPolicies: WriteCompiledPoliciesResult | null
+  nextCommands: string[]
+  error?: string
+}
+
 interface SetupReportInput {
   version: string
   tool: string
@@ -86,6 +109,7 @@ interface SetupReportInput {
   wiring: SetupWiring
   activity: SetupActivity
   suggestions: string[]
+  controlPlane: SetupControlPlane
 }
 
 type SetupOptions = {
@@ -332,7 +356,204 @@ function setupReason(reason: string | null | undefined): string | undefined {
   return `安装失败，请检查权限和本地环境（${reason}）`
 }
 
-function report({ version, tool, scope, write, store, wiring, activity, suggestions }: SetupReportInput, zh: boolean, adapter: Adapter): string {
+function readValidConfigKeys(file: string): Record<string, unknown> {
+  if (!fs.existsSync(file)) return {}
+  try {
+    const parsed = readJson<unknown>(file, {})
+    if (!object(parsed)) return {}
+    const valid: Record<string, unknown> = {}
+    for (const [key, value] of Object.entries(parsed)) {
+      if (checkConfigValues({ [key]: value }).length === 0) valid[key] = value
+    }
+    return valid
+  } catch {
+    return {}
+  }
+}
+
+function tier1TargetFor(tool: string): Tier1HostTarget | null {
+  return (TIER1_HOST_TARGETS as readonly string[]).includes(tool) ? (tool as Tier1HostTarget) : null
+}
+
+function localUnpinnedSkills(scope: string, opts: SetupOptions): string[] {
+  try {
+    const names = [...new Set(listSkills(scope, opts))].sort()
+    const lock = readSkillLock(scope, { cwd: opts.cwd, home: opts.home })
+    if (!lock.ok || !lock.lock) return names
+    const pinned = new Set(Object.keys(lock.lock.skills))
+    return names.filter((name) => !pinned.has(name))
+  } catch {
+    return []
+  }
+}
+
+function buildPolicyEntries(scope: string, opts: SetupOptions, preset: SecurityPreset): CompilePolicySkillEntry[] {
+  const reports = diagnoseLocalSkills({
+    cwd: opts.cwd,
+    home: opts.home,
+    scopes: [scope],
+    preset,
+  })
+  const entries: CompilePolicySkillEntry[] = []
+  for (const report of reports) {
+    for (const skill of report.skills) {
+      const caps = skill.capabilities as { digest?: unknown; status?: unknown } | undefined
+      entries.push({
+        ...(skill as unknown as CompilePolicySkillEntry),
+        skill: skill.skill,
+        scope: skill.scope,
+        admission: skill.admission,
+        packageDigest: typeof skill.packageDigest === 'string' ? skill.packageDigest : null,
+        dependencyGraphDigest: typeof skill.dependencyGraphDigest === 'string' ? skill.dependencyGraphDigest : null,
+        capabilityDigest: typeof caps?.digest === 'string' ? caps.digest : null,
+        ...(typeof caps?.status === 'string' ? { capabilityStatus: caps.status } : {}),
+      })
+    }
+  }
+  return entries
+}
+
+function compileControlPlanePolicies(
+  target: Tier1HostTarget,
+  entries: readonly CompilePolicySkillEntry[],
+  preset: SecurityPreset,
+) {
+  const def = getPresetDefinition(preset)
+  const policyHash = sha256(
+    canonicalJson({
+      preset,
+      capabilityDefault: def.capabilityDefault,
+      runtimeViolationAction: def.runtimeViolationAction,
+    }),
+  )
+  const generatedAt = new Date().toISOString()
+  const artifacts = compilePolicies(
+    {
+      skills: entries,
+      preset,
+      policyHash,
+      generatedAt,
+      policy: {
+        runtimeViolationAction: def.runtimeViolationAction,
+        capabilityDefault: def.capabilityDefault,
+      },
+    },
+    [target as PolicyTarget],
+  )
+  return { artifacts, policyHash, generatedAt }
+}
+
+function previewControlPlanePolicies(
+  scope: string,
+  opts: SetupOptions,
+  tool: string,
+  preset: SecurityPreset,
+  paths: ReturnType<typeof layout>,
+  controlPlane: SetupControlPlane,
+) {
+  const target = tier1TargetFor(tool)
+  if (!target) return
+  try {
+    const entries = buildPolicyEntries(scope, opts, preset)
+    const { artifacts } = compileControlPlanePolicies(target, entries, preset)
+    controlPlane.compiledPolicies = writeCompiledPolicies(paths.root, artifacts, { write: false })
+    const wiring = applyHostPolicyWiring({
+      scope,
+      cwd: opts.cwd,
+      home: opts.home,
+      compiledArtifacts: artifacts,
+      wirePreToolGuard: supportsPreToolGuardWiring(target),
+      write: false,
+    })
+    controlPlane.hostPolicyWiring = wiring
+    if (!wiring.ok) {
+      controlPlane.error = wiring.error ?? wiring.errors[0] ?? 'host policy wiring refused'
+    }
+  } catch (err) {
+    controlPlane.error = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function applyControlPlanePolicies(
+  scope: string,
+  opts: SetupOptions,
+  tool: string,
+  preset: SecurityPreset,
+  paths: ReturnType<typeof layout>,
+  controlPlane: SetupControlPlane,
+) {
+  const target = tier1TargetFor(tool)
+  if (!target) return
+  try {
+    const entries = buildPolicyEntries(scope, opts, preset)
+    const { artifacts, policyHash, generatedAt } = compileControlPlanePolicies(target, entries, preset)
+    withStoreLock(
+      scope,
+      () => {
+        assertNoPendingStoreTx(scope, { cwd: opts.cwd, home: opts.home })
+        const compiled = writeCompiledPolicies(paths.root, artifacts, { write: true })
+        controlPlane.compiledPolicies = compiled
+        appendLedger(
+          scope,
+          {
+            ts: generatedAt,
+            scope,
+            event: 'policy:compiled',
+            preset,
+            policyHash,
+            targets: artifacts.map((artifact) => artifact.target),
+            files: compiled.files.map((file) => ({
+              target: file.target,
+              path: file.path,
+              sha256: file.sha256,
+              enforcementTier: file.enforcementTier,
+            })),
+          },
+          { cwd: opts.cwd, home: opts.home },
+        )
+        const applied = applyHostPolicyWiring({
+          scope,
+          cwd: opts.cwd,
+          home: opts.home,
+          compiledArtifacts: artifacts,
+          wirePreToolGuard: supportsPreToolGuardWiring(target),
+          write: true,
+        })
+        controlPlane.hostPolicyWiring = applied
+        if (!applied.ok) {
+          throw new Error(applied.error ?? applied.errors[0] ?? 'host policy wiring refused')
+        }
+        controlPlane.hostPolicyApplied = true
+        appendLedger(
+          scope,
+          {
+            ts: new Date().toISOString(),
+            scope,
+            event: 'policy:host-wired',
+            targets: applied.targets.map((item) => item.target),
+            policyHash,
+            files: applied.targets.map((item) => ({
+              target: item.target,
+              path: item.targetFile,
+              targetFile: item.targetFile,
+              action: item.action,
+              added: item.added,
+              removed: item.removed,
+              backupFile: item.backupFile,
+              written: item.written,
+            })),
+          },
+          { cwd: opts.cwd, home: opts.home },
+        )
+      },
+      { cwd: opts.cwd, home: opts.home },
+    )
+  } catch (err) {
+    controlPlane.error = err instanceof Error ? err.message : String(err)
+  }
+}
+
+function report({ version, tool, scope, write, store, wiring, activity, suggestions, controlPlane }: SetupReportInput, zh: boolean, adapter: Adapter): string {
   const { environment, upgrade, compatibility, uninstall } = wiring
   const skillReads = adapter.capabilities?.skillRead === true
   const states: Record<string, string> = { installed: '已安装', uninstalled: '无受管命令', missing: '未安装', outdated: '需要更新', disabled: '已禁用', invalid: '无效', create: '新建', update: '更新', unchanged: '无需修改', error: '拒绝', current: '版本一致', 'local-newer': '本地版本较新', 'local-older': '本地版本较旧', unknown: '无法确认本地版本' }
@@ -359,6 +580,15 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
     uninstall && `受管命令  ${wiring.applied ? '已移除' : '计划移除'} ${wiring.removed} 条  ${wiring.removedEvents.join(', ')}`,
     wiring.applied && '已写入宿主配置。',
     wiring.verified && '已核验磁盘上的钩子配置。',
+    ...((controlPlane.presetExplicit || store.initialized) ? [
+      `控制面  预设=${controlPlane.preset}${controlPlane.presetExplicit ? '（显式指定）' : ''}${controlPlane.presetChanged ? ' 将变更' : ''}`,
+      `未锁定技能  ${controlPlane.unpinnedSkills.length ? controlPlane.unpinnedSkills.join(', ') : '无'}`,
+      controlPlane.hostPolicyTarget && `宿主策略目标  ${controlPlane.hostPolicyTarget}  ${controlPlane.hostPolicyApplied ? '已应用' : controlPlane.hostPolicyWiring ? '已预览' : '未应用'}`,
+      controlPlane.compiledPolicies && `编译策略  ${controlPlane.compiledPolicies.written ? '已写入' : '预览'}  ${controlPlane.compiledPolicies.files.map((file) => file.path).join(', ')}`,
+      ...(controlPlane.hostPolicyWiring?.targets ?? []).map((target) => `  宿主 ${target.target}  ${target.action}  ${target.targetFile}`),
+      controlPlane.error && `控制面提示  ${controlPlane.error}`,
+      controlPlane.nextCommands.length > 0 && `控制面下一步  ${controlPlane.nextCommands.join(' ; ')}`,
+    ] : []),
     `此存储最近一次原生钩子记录  ${activity.lastSeenAt ?? '尚未观测到'}`,
     '各事件历史记录次数与最近时间（配置写入不计入）', ...history,
     activity.incomplete && '部分活动记录无法读取。', ...suggestions,
@@ -378,6 +608,15 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
     uninstall && `Managed commands ${wiring.applied ? 'removed' : 'to remove'}  ${wiring.removed}  ${wiring.removedEvents.join(', ')}`,
     wiring.applied && 'Host configuration written.',
     wiring.verified && 'Hook configuration verified on disk.',
+    ...((controlPlane.presetExplicit || store.initialized) ? [
+      `Control plane  preset=${controlPlane.preset}${controlPlane.presetExplicit ? ' (explicit)' : ''}${controlPlane.presetChanged ? ' changed' : ''}`,
+      `Unpinned skills  ${controlPlane.unpinnedSkills.length ? controlPlane.unpinnedSkills.join(', ') : 'none'}`,
+      controlPlane.hostPolicyTarget && `Host policy target  ${controlPlane.hostPolicyTarget}  ${controlPlane.hostPolicyApplied ? 'applied' : controlPlane.hostPolicyWiring ? 'planned' : 'not applied'}`,
+      controlPlane.compiledPolicies && `Compiled policy  ${controlPlane.compiledPolicies.written ? 'written' : 'preview'}  ${controlPlane.compiledPolicies.files.map((file) => file.path).join(', ')}`,
+      ...(controlPlane.hostPolicyWiring?.targets ?? []).map((target) => `  host ${target.target}  ${target.action}  ${target.targetFile}`),
+      controlPlane.error && `Control plane note  ${controlPlane.error}`,
+      controlPlane.nextCommands.length > 0 && `Next control-plane steps  ${controlPlane.nextCommands.join(' ; ')}`,
+    ] : []),
     `Last native hook in this store  ${activity.lastSeenAt ?? 'not observed'}`,
     'Historical event counts and last observation (configuration writes excluded)', ...history,
     activity.incomplete && 'Some activity records could not be read.', ...suggestions,
@@ -387,9 +626,17 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
 export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
   const { scope = 'project', write = false, uninstall = false } = flags
   const zh = chineseText(flags)
-  const extra = Object.keys(flags).find((key) => flags[key] !== false && !['tool', 'scope', 'write', 'uninstall', 'json', 'locale'].includes(key))
+  const extra = Object.keys(flags).find((key) => flags[key] !== false && flags[key] !== undefined && !['tool', 'scope', 'write', 'uninstall', 'json', 'locale', 'preset'].includes(key))
   if (args.length || extra || (flags.tool !== undefined && !Object.hasOwn(events, flags.tool)) || !['project', 'user'].includes(scope)) {
-    die(`usage: nebis setup [--tool ${Object.keys(events).join('|')}] [--scope project|user] [--uninstall] [--write] [--json]`, 2)
+    die(`usage: nebis setup [--tool ${Object.keys(events).join('|')}] [--scope project|user] [--preset ${SECURITY_PRESETS.join('|')}] [--uninstall] [--write] [--json]`, 2)
+  }
+  let requestedPreset: SecurityPreset | undefined
+  if (flags.preset !== undefined) {
+    const normalized = normalizeSecurityPreset(flags.preset)
+    if (normalized === null) {
+      die(`invalid --preset: ${flags.preset} (known: ${SECURITY_PRESETS.join(', ')})`, 2)
+    }
+    requestedPreset = normalized
   }
   assertProjectDirectory(scope, cwd)
   const home = os.homedir()
@@ -407,6 +654,22 @@ export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
   const opts: SetupOptions = { cwd: scope === 'project' ? project : cwd, home, scope, uninstall, autoRecall: true, kernelRoot: KERNEL_ROOT }
   const adapter = BUILTIN_ADAPTERS.find((item) => item.id === tool) as Adapter
   const paths = layout(scope, opts)
+  const initialConfig = readValidConfigKeys(paths.config)
+  const currentPreset = normalizeSecurityPreset(initialConfig.SECURITY_PRESET) ?? DEFAULT_SECURITY_PRESET
+  const effectivePreset = requestedPreset ?? currentPreset
+  const controlPlane: SetupControlPlane = {
+    preset: effectivePreset,
+    presetExplicit: requestedPreset !== undefined,
+    presetChanged:
+      requestedPreset !== undefined &&
+      (requestedPreset !== currentPreset || initialConfig.SECURITY_PRESET !== requestedPreset),
+    unpinnedSkills: localUnpinnedSkills(scope, opts),
+    hostPolicyTarget: tier1TargetFor(tool),
+    hostPolicyApplied: false,
+    hostPolicyWiring: null,
+    compiledPolicies: null,
+    nextCommands: [],
+  }
   const initialized = () => [paths.memory, paths.ledger, paths.queue, paths.skills].every((file) => fs.existsSync(file))
   const store = { root: paths.root, initialized: initialized(), created: false }
   const { plan, wiring, pathsChecked } = inspectWiring(adapter, opts)
@@ -438,6 +701,74 @@ export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
     wiring.staleEvents = check.staleEvents
     wiring.reason = result.error ?? check.reason ?? (wiring.verified && (uninstall || store.initialized) ? null : 'Setup verification failed.')
   }
+  if (write && uninstall && controlPlane.hostPolicyTarget && !wiring.reason) {
+    try {
+      const unwired = applyHostPolicyUnwiring({
+        scope,
+        cwd: opts.cwd,
+        home: opts.home,
+        targets: [controlPlane.hostPolicyTarget],
+        write: true,
+      })
+      controlPlane.hostPolicyWiring = unwired
+      controlPlane.hostPolicyApplied = false
+      if (!unwired.ok) {
+        controlPlane.error = unwired.error ?? unwired.errors[0] ?? 'host policy unwiring refused'
+      } else if (unwired.written && store.initialized) {
+        appendLedger(
+          scope,
+          {
+            ts: new Date().toISOString(),
+            scope,
+            event: 'policy:host-unwired',
+            targets: unwired.targets.map((item) => item.target),
+            files: unwired.targets.map((item) => ({
+              target: item.target,
+              path: item.targetFile,
+              targetFile: item.targetFile,
+              action: item.action,
+              removed: item.removed,
+              backupFile: item.backupFile,
+              written: item.written,
+            })),
+          },
+          { cwd: opts.cwd, home: opts.home },
+        )
+      }
+    } catch (err) {
+      controlPlane.error = err instanceof Error ? err.message : String(err)
+    }
+  }
+  if (requestedPreset !== undefined && !uninstall) {
+    if (write) {
+      if (!wiring.reason && wiring.verified) {
+        const latestConfig = readValidConfigKeys(paths.config)
+        writeJson(paths.config, { ...latestConfig, SECURITY_PRESET: requestedPreset })
+        if (controlPlane.hostPolicyTarget) {
+          applyControlPlanePolicies(scope, opts, tool, requestedPreset, paths, controlPlane)
+        }
+      }
+    } else if (controlPlane.hostPolicyTarget) {
+      previewControlPlanePolicies(scope, opts, tool, requestedPreset, paths, controlPlane)
+    }
+  }
+  const nextCommands: string[] = []
+  if (!uninstall) {
+    const scopeSuffix = scope === 'project' ? '' : ` --scope ${scope}`
+    if (!write) {
+      nextCommands.push(`nebis setup --tool ${tool} --scope ${scope}${requestedPreset !== undefined ? ` --preset ${controlPlane.preset}` : ''} --write`)
+    } else if (controlPlane.hostPolicyTarget && requestedPreset === undefined) {
+      nextCommands.push(`nebis setup --tool ${tool} --scope ${scope} --preset ${controlPlane.preset} --write`)
+    }
+    if (controlPlane.unpinnedSkills.length > 0) {
+      nextCommands.push(`nebis skills draft-caps${scopeSuffix}`)
+      nextCommands.push(`nebis skills pin --write${scopeSuffix}`)
+    }
+    if (write && requestedPreset !== undefined && controlPlane.hostPolicyTarget && !controlPlane.hostPolicyApplied) {
+      nextCommands.push(`nebis setup --tool ${tool} --scope ${scope} --preset ${controlPlane.preset} --write`)
+    }
+  }
+  controlPlane.nextCommands = [...new Set(nextCommands)]
   const suggestions: string[] = []
   const target = `--tool ${tool} --scope ${scope}`
   const suggest = (en: string, cn: string) => suggestions.push(zh ? cn : en)
@@ -461,6 +792,6 @@ export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
     suggest(`Optional: preview nebis export ${target} for native skill discovery. Automatic recall works without export.`, `可选运行 nebis export ${target} 预览技能导出。自动召回无需导出。`)
     suggest('Run nebis doctor to diagnose hooks and nebis status to review recorded activity.', '运行 nebis doctor 诊断钩子，运行 nebis status 查看记录状态。')
   }
-  const result = { version: VERSION, tool, scope, write, store, wiring, activity: seen, suggestions }
+  const result = { version: VERSION, tool, scope, write, store, wiring, activity: seen, suggestions, controlPlane }
   out(result, flags.json, flags.json ? undefined : report(result, zh, adapter))
 }

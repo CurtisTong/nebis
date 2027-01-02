@@ -581,6 +581,11 @@ export function validateTeamRepo({
     },
   })
   const blocking = reportBlocking(skillTrust)
+  for (const sourceProblem of skillTrust.source?.problems ?? []) {
+    if (sourceProblem.code === 'revocation-stale') {
+      errors.push(err(sourceProblem.code, sourceProblem.file ?? 'nebis-team.json', sourceProblem.detail))
+    }
+  }
   const warnings: TeamValidationProblem[] = [...blocking.warnings]
   const revocationEntries = inheritedNode ? (inheritedNode.revoked ?? []) : manifestRevocations(manifest)
   const revocationUpdated = revocationUpdatedAt(revocationEntries)
@@ -596,6 +601,10 @@ export function validateTeamRepo({
       if (reason.code === 'skill-revoked') continue
       if (SIGNATURE_CODES.has(reason.code)) continue
       if (reason.code === 'declaration-invalid') {
+        warnings.push({ code: reason.code, file: reason.file, detail: reason.detail })
+        continue
+      }
+      if (reason.code === 'external-lock-mismatch' && skill.admission !== 'denied') {
         warnings.push({ code: reason.code, file: reason.file, detail: reason.detail })
         continue
       }
@@ -733,7 +742,7 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
           .map((entry) => `${oneLine(String(entry.value), 64)} (${entry.source})`)
           .join(', ')
       }
-      const fields: Array<keyof typeof explanation.effective> = [
+      const fields: Array<'requireSignature' | 'requirePackageDigest' | 'requireDigest' | 'staticFindings' | 'dependencyLock' | 'capabilityDefault' | 'runtimeViolationAction' | 'skillVerification'> = [
         'requireSignature',
         'requirePackageDigest',
         'requireDigest',
@@ -752,6 +761,11 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
         ...fields.map((field) =>
           `  ${String(field).padEnd(24)} ${String(explanation.baseline[field]).padEnd(20)} ${overrideFor(String(field)).padEnd(28)} ${String(explanation.effective[field])}`,
         ),
+        ...(explanation.revocationMaxAgeHours !== undefined
+          ? [
+              `  ${'revocationMaxAgeHours'.padEnd(24)} ${'—'.padEnd(20)} ${overrideFor('revocationMaxAgeHours').padEnd(28)} ${String(explanation.revocationMaxAgeHours)}`,
+            ]
+          : []),
       )
     }
     const text = lines.join('\n')

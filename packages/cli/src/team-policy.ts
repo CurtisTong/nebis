@@ -76,6 +76,28 @@ function mergeVerificationRuleSelection(
 const WAIVABLE_STATIC_CODES = new Set(['bypass-phrase', 'second-control-layer'])
 const DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 
+/** Upper bound for `REVOCATION_MAX_AGE_HOURS` / `policy.skills.revocationMaxAgeHours` (10 years). */
+export const REVOCATION_MAX_AGE_HOURS_LIMIT = 87600
+
+/** Normalize an optional revocation freshness limit: integer 0..87600, else undefined. */
+export function validRevocationMaxAgeHours(value: unknown): number | undefined {
+  if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value)) return undefined
+  if (value < 0 || value > REVOCATION_MAX_AGE_HOURS_LIMIT) return undefined
+  return value
+}
+
+/**
+ * Monotonic merge for revocation freshness limits: positive values tighten
+ * (smaller hours wins), `0` only disables when no layer enables the gate.
+ */
+export function stricterRevocationMaxAgeHours(values: readonly unknown[]): number | undefined {
+  const valid = values.map((value) => validRevocationMaxAgeHours(value)).filter((value): value is number => value !== undefined)
+  const positives = valid.filter((value) => value > 0)
+  if (positives.length > 0) return Math.min(...positives)
+  if (valid.some((value) => value === 0)) return 0
+  return undefined
+}
+
 /** One manifest problem, named by kind, file and human detail. */
 export interface TeamPolicyProblem {
   kind: string
@@ -130,6 +152,7 @@ export interface TeamSkillPolicy {
   deniedSkills?: string[]
   deniedPublicKeys?: string[]
   exemptions?: TeamSkillExemption[]
+  revocationMaxAgeHours?: number
   [key: string]: unknown
 }
 
@@ -349,6 +372,9 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
   const requireMandatoryDigest = normalized.some((l) => l.policy.skills?.requireMandatoryDigest === true)
   const requireSignature = normalized.some((l) => l.policy.skills?.requireSignature === true)
   const staticFindings = normalized.some((l) => l.policy.skills?.staticFindings === 'block') ? 'block' : undefined
+  const revocationMaxAgeHours = stricterRevocationMaxAgeHours(
+    normalized.map((l) => l.policy.skills?.revocationMaxAgeHours),
+  )
   const allowedSkills = mergeSkillAllowlists(normalized.map((l) => l.policy.skills?.allowedSkills))
   const deniedSkillsMerged = mergeSkillDenylists(normalized.map((l) => l.policy.skills?.deniedSkills))
   const deniedSkills = deniedSkillsMerged.length > 0 ? deniedSkillsMerged : undefined
@@ -435,6 +461,11 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
     'skills.staticFindings',
     normalized.map((l) => ({ source: l.source, value: l.policy.skills?.staticFindings ?? 'warn' })),
     staticFindings ?? 'warn',
+  )
+  recordMerged(
+    'skills.revocationMaxAgeHours',
+    normalized.map((l) => ({ source: l.source, value: l.policy.skills?.revocationMaxAgeHours })),
+    revocationMaxAgeHours,
   )
   recordMerged(
     'skills.allowedSkills',
@@ -540,6 +571,7 @@ export function detectPolicyConflicts(layers: PolicyLayerInput[] = []): PolicyCo
       ...(trustedPublicKeys && trustedPublicKeys.length > 0 ? { trustedPublicKeys } : {}),
       ...(verificationRules ? { verificationRules } : {}),
       ...(staticFindings ? { staticFindings } : {}),
+      ...(revocationMaxAgeHours !== undefined ? { revocationMaxAgeHours } : {}),
       ...(allowedSkills !== undefined ? { allowedSkills } : {}),
       ...(deniedSkills ? { deniedSkills } : {}),
       ...(deniedPublicKeys ? { deniedPublicKeys } : {}),
@@ -589,6 +621,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
     ? (skills.verification as string)
     : undefined
   const staticFindings = skills.staticFindings === 'block' ? 'block' : undefined
+  const revocationMaxAgeHours = validRevocationMaxAgeHours(skills.revocationMaxAgeHours)
   const preset = normalizeSecurityPreset(source.preset)
   const allowedSkills = cleanSkillNames(skills.allowedSkills)
   const deniedSkillsList = cleanSkillNames(skills.deniedSkills)
@@ -630,6 +663,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
     verification !== undefined ||
     verificationRules !== undefined ||
     staticFindings !== undefined ||
+    revocationMaxAgeHours !== undefined ||
     allowedSkills !== undefined ||
     deniedSkills !== undefined ||
     deniedPublicKeys !== undefined ||
@@ -644,6 +678,7 @@ export function canonicalTeamPolicy(policy: unknown = {}): CanonicalTeamPolicy {
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules !== undefined ? { verificationRules } : {}),
       ...(staticFindings !== undefined ? { staticFindings } : {}),
+      ...(revocationMaxAgeHours !== undefined ? { revocationMaxAgeHours } : {}),
       ...(allowedSkills !== undefined ? { allowedSkills } : {}),
       ...(deniedSkills !== undefined ? { deniedSkills } : {}),
       ...(deniedPublicKeys !== undefined ? { deniedPublicKeys } : {}),
@@ -786,7 +821,7 @@ export function normalizePolicy(raw: unknown, file: string): NormalizedPolicy {
         raw.skills,
         [
           'requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature', 'trustedPublicKeys',
-          'verification', 'verificationRules', 'staticFindings',
+          'verification', 'verificationRules', 'staticFindings', 'revocationMaxAgeHours',
           'allowedSkills', 'deniedSkills', 'deniedPublicKeys', 'exemptions',
         ],
         'policy.skills',
@@ -832,6 +867,20 @@ export function normalizePolicy(raw: unknown, file: string): NormalizedPolicy {
           problems.push(problem('manifest-policy', file, 'policy.skills.staticFindings must be warn or block'))
         } else if (raw.skills.staticFindings === 'block') {
           skillsPolicy.staticFindings = 'block'
+        }
+      }
+      if (raw.skills.revocationMaxAgeHours !== undefined) {
+        const age = validRevocationMaxAgeHours(raw.skills.revocationMaxAgeHours)
+        if (age === undefined) {
+          problems.push(
+            problem(
+              'manifest-policy',
+              file,
+              `policy.skills.revocationMaxAgeHours must be an integer from 0 to ${REVOCATION_MAX_AGE_HOURS_LIMIT}`,
+            ),
+          )
+        } else {
+          skillsPolicy.revocationMaxAgeHours = age
         }
       }
       for (const key of ['allowedSkills', 'deniedSkills']) {
@@ -978,6 +1027,7 @@ export function normalizePolicy(raw: unknown, file: string): NormalizedPolicy {
         skillsPolicy.verification !== undefined ||
         skillsPolicy.verificationRules !== undefined ||
         skillsPolicy.staticFindings !== undefined ||
+        skillsPolicy.revocationMaxAgeHours !== undefined ||
         skillsPolicy.allowedSkills !== undefined ||
         skillsPolicy.deniedSkills !== undefined ||
         skillsPolicy.deniedPublicKeys !== undefined ||
@@ -1054,6 +1104,9 @@ export function applyTeamPolicy(
         ...all.filter((rule) => (rule as { require?: unknown } | null | undefined)?.require !== 'replay'),
       ]
     })()
+    const localRevocation = validRevocationMaxAgeHours(config.REVOCATION_MAX_AGE_HOURS)
+    const effectiveRevocationMaxAgeHours =
+      stricterRevocationMaxAgeHours([policy.skills?.revocationMaxAgeHours, localRevocation]) ?? 0
     const baseConfig = { ...config }
     // Do not let a filtered-out local rule survive via the `...config` spread.
     delete baseConfig.SKILL_VERIFICATION_RULES
@@ -1076,12 +1129,15 @@ export function applyTeamPolicy(
         : {}),
       TEAM_REQUIRE_SKILL_DIGEST: Boolean(policy.skills?.requireDigest || presetBaseline?.requireDigest),
       TEAM_REQUIRE_MANDATORY_SKILL_DIGEST: Boolean(policy.skills?.requireMandatoryDigest),
+      REVOCATION_MAX_AGE_HOURS: effectiveRevocationMaxAgeHours,
     })
   }
+  const invalidLocalRevocation = validRevocationMaxAgeHours(config.REVOCATION_MAX_AGE_HOURS)
   return attach({
     ...config,
     teamMode: true,
     teamPolicyInvalid: true,
+    REVOCATION_MAX_AGE_HOURS: invalidLocalRevocation && invalidLocalRevocation > 0 ? invalidLocalRevocation : 0,
     ...hardMandatoryCaps,
     SECURITY_PRESET: 'strict',
     REPLAY_REQUIRE_ISOLATION: true,
@@ -1142,6 +1198,10 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
   const verificationRules = selected.verificationRules
   const staticFindings =
     p.skills?.staticFindings === 'block' || c.skills?.staticFindings === 'block' ? 'block' : undefined
+  const revocationMaxAgeHours = stricterRevocationMaxAgeHours([
+    p.skills?.revocationMaxAgeHours,
+    c.skills?.revocationMaxAgeHours,
+  ])
   const allowedSkills = mergeSkillAllowlists([p.skills?.allowedSkills, c.skills?.allowedSkills])
   const deniedSkillsMerged = mergeSkillDenylists([p.skills?.deniedSkills, c.skills?.deniedSkills])
   const deniedSkills = deniedSkillsMerged.length > 0 ? deniedSkillsMerged : undefined
@@ -1158,6 +1218,7 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
     verification !== undefined ||
     verificationRules.length > 0 ||
     staticFindings !== undefined ||
+    revocationMaxAgeHours !== undefined ||
     allowedSkills !== undefined ||
     deniedSkills !== undefined ||
     deniedPublicKeys !== undefined ||
@@ -1172,6 +1233,7 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
       ...(verification !== undefined ? { verification } : {}),
       ...(verificationRules.length > 0 ? { verificationRules } : {}),
       ...(staticFindings !== undefined ? { staticFindings } : {}),
+      ...(revocationMaxAgeHours !== undefined ? { revocationMaxAgeHours } : {}),
       ...(allowedSkills !== undefined ? { allowedSkills } : {}),
       ...(deniedSkills !== undefined ? { deniedSkills } : {}),
       ...(deniedPublicKeys !== undefined ? { deniedPublicKeys } : {}),

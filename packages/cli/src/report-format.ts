@@ -199,6 +199,20 @@ export function formatReport(report: ReportPayload): string {
         `team=${oneLine(provenance.predicate.teamId ?? 'unknown', 80)}  policyHash=${oneLine(provenance.predicate.policyHash ?? 'unknown', 80)}  ` +
         `generatedAt=${provenance.predicate.generatedAt}`,
     )
+    if (report.provenanceEnvelope) {
+      const signature = report.provenanceEnvelope.signatures[0]
+      lines.push(
+        `  DSSE envelope: payloadType=${report.provenanceEnvelope.payloadType}  signatures=${report.provenanceEnvelope.signatures.length}  keyid=${oneLine(signature?.keyid ?? '', 80)}`,
+      )
+    }
+  }
+  if (report.sbom) {
+    const sbom = report.sbom
+    lines.push(
+      '',
+      locale === 'zh' ? '离线 CycloneDX SBOM/AIBOM:' : 'offline CycloneDX SBOM/AIBOM:',
+      `  bomFormat=${sbom.bomFormat}  specVersion=${sbom.specVersion}  components=${sbom.components.length}  dependencies=${sbom.dependencies.length}`,
+    )
   }
   return lines.join('\n')
 }

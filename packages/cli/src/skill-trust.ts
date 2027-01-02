@@ -21,10 +21,12 @@ import { evaluateSkillCapabilities, parseSkillCapabilities } from './skill-capab
 import { analyzeSkillDependencies, verifyDependencyClosure } from './skill-deps.js'
 import type { DependencyClosureNode } from './skill-deps.js'
 import { readSkillLock, verifySkillLock } from './skill-lock.js'
-import { readQuarantinedSkills } from './skill-quarantine.js'
+import { computeSkillPackage } from './skill-package.js'
+import { SKILL_QUARANTINE_FORMAT, readQuarantinedSkills } from './skill-quarantine.js'
 import { layout, listSkills, orphanSkillDirs, skillDir } from './store.js'
 import { findRevocation, loadTeamNode, manifestRevocations, readManifest, readTeamSkills, revocationTimeOf, revocationUpdatedAt, teamForConfig, teamPolicyHash } from './team.js'
 import { verifyTeamNodeSignatureResult } from './team-signature.js'
+import { stricterRevocationMaxAgeHours } from './team-policy.js'
 import { conflictMarker, oneLine, sha256 } from './util.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import type { TeamManifestData, TeamNode, TeamProblem, TeamRevoked, TeamSkill } from './team.js'
@@ -219,6 +221,7 @@ export interface SkillTrustSource {
   manifestVersion: string | null
   publishedAt?: string | null
   revocationUpdatedAt?: string | null
+  revocationMaxAgeHours?: number
   policyHash: string | null
   usable: boolean
   signatureKeyId: string | null
@@ -303,10 +306,19 @@ export interface AdmittedTeamSkillsView {
   contentDigests: Record<string, string>
 }
 
+export interface QuarantineSimulation {
+  scope?: string
+  skill: string
+  quarantined: boolean
+  reason?: string
+}
+
 export interface DiagnoseTeamSkillsOptions {
   root?: string
   cwd?: string
   preset?: string
+  revocationMaxAgeHours?: number
+  simulateQuarantine?: QuarantineSimulation | readonly QuarantineSimulation[]
   /** Pre-loaded manifest; `undefined` loads it from `root`. Team-layer data, narrowed below. */
   manifest?: unknown
   effectivePolicy?: unknown
@@ -331,6 +343,7 @@ export interface DiagnoseLocalSkillsOptions {
   home?: string
   scopes?: string[]
   preset?: string
+  simulateQuarantine?: QuarantineSimulation | readonly QuarantineSimulation[]
 }
 
 interface AdmissionInput {
@@ -522,47 +535,214 @@ function parseDeclarations(text: unknown, file: string): SkillDeclarations {
   return { status, fields, reasons }
 }
 
-function staticFindingsFor(text: unknown, file: string): StaticFinding[] {
-  if (typeof text !== 'string' || text === '') return []
+const BLOCKABLE_STATIC_CODES = new Set([
+  'bypass-phrase',
+  'second-control-layer',
+  'hidden-unicode-tags',
+  'bidi-control-chars',
+  'obfuscated-script-exec',
+])
+
+const STEGO_SCRIPT_EXTENSIONS = new Set(['.sh', '.js', '.mjs', '.ts', '.py'])
+
+function stegoFindingsFor(text: string, file: string): StaticFinding[] {
+  if (!text) return []
   const findings: StaticFinding[] = []
-  if (hasRuleBypassText({ scope: 'skill', patch: { after: text } })) {
+  if (
+    /[\u{E0000}-\u{E007F}]/u.test(text) ||
+    /[\u200B-\u200F\u2060-\u2064\uFEFF]{3,}/.test(text)
+  ) {
     findings.push({
-      code: 'bypass-phrase',
+      code: 'hidden-unicode-tags',
       severity: 'high',
       source: 'heuristic',
-      detail: 'matched static bypass phrase pattern',
+      detail: 'contains Unicode tag-block or repeated zero-width hidden characters',
       file,
     })
   }
-  const control = secondControlLayer({ scope: 'skill', action: 'add', patch: { after: text } })
-  if (control) {
+  if (/[\u202A-\u202E\u2066-\u2069]/.test(text)) {
     findings.push({
-      code: 'second-control-layer',
+      code: 'bidi-control-chars',
       severity: 'high',
       source: 'heuristic',
-      detail: `matched static ${control} pattern`,
+      detail: 'contains bidirectional override/isolate control characters (Trojan Source)',
       file,
     })
   }
-  for (const kind of findSecrets(text)) {
+  const obfuscatedPatterns = [
+    /base64\s+(?:-d|--decode)[^\n]*\|\s*(?:sh|bash|zsh)/i,
+    /eval\s+\$\([^)]*base64/i,
+    /Buffer\.from\([^)]+,\s*['"](?:base64|hex)['"]\)[\s\S]{0,120}\b(?:exec|execSync|spawn|eval)\b/i,
+    /xxd\s+-r[^\n]*\|\s*(?:sh|bash)/i,
+  ]
+  if (obfuscatedPatterns.some((pattern) => pattern.test(text))) {
     findings.push({
-      code: 'secret',
+      code: 'obfuscated-script-exec',
       severity: 'high',
       source: 'heuristic',
-      detail: `secret-like content: ${kind}`,
-      file,
-    })
-  }
-  if (localPathIn(text)) {
-    findings.push({
-      code: 'local-path',
-      severity: 'high',
-      source: 'heuristic',
-      detail: 'contains a local path',
+      detail: 'decodes base64/hex payload into shell or eval',
       file,
     })
   }
   return findings
+}
+
+function collectStaticScriptFiles(skillDir: string): { rel: string; full: string }[] {
+  const files: { rel: string; full: string }[] = []
+  const safeLstat = (file: string): fs.Stats | null => {
+    try {
+      return fs.lstatSync(file)
+    } catch {
+      return null
+    }
+  }
+  // Root-level bundled scripts only (never follow symlinks).
+  let rootEntries: fs.Dirent[] = []
+  try {
+    rootEntries = fs.readdirSync(skillDir, { withFileTypes: true })
+  } catch {
+    rootEntries = []
+  }
+  rootEntries.sort((a, b) => a.name.localeCompare(b.name))
+  for (const entry of rootEntries) {
+    if (!entry.isFile()) continue
+    const ext = path.extname(entry.name).toLowerCase()
+    if (!STEGO_SCRIPT_EXTENSIONS.has(ext)) continue
+    const full = path.join(skillDir, entry.name)
+    const stat = safeLstat(full)
+    if (!stat || !stat.isFile() || stat.isSymbolicLink()) continue
+    files.push({ rel: entry.name, full })
+  }
+  const scriptsDir = path.join(skillDir, 'scripts')
+  const scriptsStat = safeLstat(scriptsDir)
+  if (!scriptsStat || !scriptsStat.isDirectory() || scriptsStat.isSymbolicLink()) return files
+  let visited = 0
+  const walk = (dir: string, rel: string, depth: number) => {
+    if (depth > 6 || visited > 100) return
+    let entries: fs.Dirent[] = []
+    try {
+      entries = fs.readdirSync(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    entries.sort((a, b) => a.name.localeCompare(b.name))
+    for (const entry of entries) {
+      if (visited > 100) return
+      const full = path.join(dir, entry.name)
+      const relPath = rel ? `${rel}/${entry.name}` : entry.name
+      const stat = safeLstat(full)
+      if (!stat || stat.isSymbolicLink()) continue
+      if (stat.isDirectory()) {
+        walk(full, relPath, depth + 1)
+        continue
+      }
+      if (!stat.isFile()) continue
+      const ext = path.extname(entry.name).toLowerCase()
+      if (!STEGO_SCRIPT_EXTENSIONS.has(ext)) continue
+      visited += 1
+      files.push({ rel: `scripts/${relPath}`, full })
+    }
+  }
+  walk(scriptsDir, '', 0)
+  return files
+}
+
+function scriptStaticFindingsFor(skillDir: string | null | undefined, skillFile: string): StaticFinding[] {
+  if (!skillDir) return []
+  const files = collectStaticScriptFiles(skillDir)
+  if (files.length === 0) return []
+  const dirDisplay = skillFile.includes('/') ? skillFile.slice(0, skillFile.lastIndexOf('/')) : ''
+  const findings: StaticFinding[] = []
+  for (const file of files) {
+    let text: string
+    try {
+      const stat = fs.lstatSync(file.full)
+      if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 512 * 1024) continue
+      text = fs.readFileSync(file.full, 'utf8')
+    } catch {
+      continue
+    }
+    const display = dirDisplay ? `${dirDisplay}/${file.rel}` : file.rel
+    findings.push(...stegoFindingsFor(text, display))
+  }
+  return findings
+}
+
+function staticFindingsFor(text: unknown, file: string, skillDir?: string | null): StaticFinding[] {
+  const findings: StaticFinding[] = []
+  if (typeof text === 'string' && text !== '') {
+    if (hasRuleBypassText({ scope: 'skill', patch: { after: text } })) {
+      findings.push({
+        code: 'bypass-phrase',
+        severity: 'high',
+        source: 'heuristic',
+        detail: 'matched static bypass phrase pattern',
+        file,
+      })
+    }
+    const control = secondControlLayer({ scope: 'skill', action: 'add', patch: { after: text } })
+    if (control) {
+      findings.push({
+        code: 'second-control-layer',
+        severity: 'high',
+        source: 'heuristic',
+        detail: `matched static ${control} pattern`,
+        file,
+      })
+    }
+    for (const kind of findSecrets(text)) {
+      findings.push({
+        code: 'secret',
+        severity: 'high',
+        source: 'heuristic',
+        detail: `secret-like content: ${kind}`,
+        file,
+      })
+    }
+    if (localPathIn(text)) {
+      findings.push({
+        code: 'local-path',
+        severity: 'high',
+        source: 'heuristic',
+        detail: 'contains a local path',
+        file,
+      })
+    }
+    findings.push(...stegoFindingsFor(text, file))
+  }
+  findings.push(...scriptStaticFindingsFor(skillDir, file))
+  return findings
+}
+
+function normalizedDigestHex(value: unknown): string | null {
+  if (typeof value !== 'string') return null
+  let normalized = value.trim().toLowerCase()
+  if (normalized.startsWith('sha256:')) normalized = normalized.slice('sha256:'.length)
+  return normalized === '' ? null : normalized
+}
+
+function externalLockMismatchFor(
+  name: string,
+  deps: SkillDependencyReport,
+  actualDigest: string | null,
+): SkillTrustProblem | null {
+  const deterministic = deps.deterministic as
+    | { externalLock?: Array<{ name?: unknown; computedHash?: unknown }> }
+    | undefined
+  const entries = Array.isArray(deterministic?.externalLock) ? deterministic.externalLock : []
+  const entry = entries.find((item) => item && item.name === name)
+  if (!entry || typeof entry.computedHash !== 'string' || entry.computedHash.trim() === '') return null
+  const expected = normalizedDigestHex(entry.computedHash)
+  if (expected === null) return null
+  const actual = normalizedDigestHex(actualDigest)
+  if (actual !== null && expected === actual) return null
+  return {
+    code: 'external-lock-mismatch',
+    file: 'skills-lock.json',
+    detail:
+      `skills/${name}: external skills-lock.json computedHash ${expected} ` +
+      `does not match package digest ${actual ?? 'unavailable'}`,
+  }
 }
 
 function frontmatterCheck(text: unknown, expectedName: string, label: string): { status: string; reason: string | null } {
@@ -787,6 +967,43 @@ function applyRuntimeEvidenceToSkills(
   }
 }
 
+function quarantineSimulations(
+  value: QuarantineSimulation | readonly QuarantineSimulation[] | undefined,
+): QuarantineSimulation[] {
+  if (!value) return []
+  return (Array.isArray(value) ? value : [value]) as QuarantineSimulation[]
+}
+
+function syntheticQuarantineRecord(scope: string, skill: string, reason?: string): QuarantineRecord {
+  return {
+    format: SKILL_QUARANTINE_FORMAT,
+    schema: 1,
+    skill,
+    scope,
+    reason: reason ?? 'quarantine preview',
+    quarantinedAt: '',
+    evidenceDigest: null,
+    severity: null,
+    triggeredBy: 'preview',
+  }
+}
+
+function applyQuarantineSimulation(
+  records: Record<string, QuarantineRecord>,
+  scope: string,
+  simulations: readonly QuarantineSimulation[],
+): void {
+  for (const simulation of simulations) {
+    if (!simulation || typeof simulation.skill !== 'string' || typeof simulation.quarantined !== 'boolean') continue
+    if (simulation.scope !== undefined && simulation.scope !== scope) continue
+    if (simulation.quarantined) {
+      records[simulation.skill] = syntheticQuarantineRecord(scope, simulation.skill, simulation.reason)
+    } else {
+      delete records[simulation.skill]
+    }
+  }
+}
+
 export function diagnoseTeamSkills({
   root,
   cwd: givenCwd,
@@ -801,14 +1018,21 @@ export function diagnoseTeamSkills({
   home = os.homedir(),
   env = process.env,
   now = Date.now(),
+  revocationMaxAgeHours: givenRevocationMaxAgeHours,
+  simulateQuarantine,
 }: DiagnoseTeamSkillsOptions = {}): SkillTrustReport {
   const absRoot = path.resolve(root ?? '.')
   const diagnoseCwd = givenCwd ?? process.cwd()
   const projectStoreRoot = layout('project', { cwd: diagnoseCwd, home }).root
   const userStoreRoot = layout('user', { cwd: diagnoseCwd, home }).root
+  const simulations = quarantineSimulations(simulateQuarantine)
+  const userQuarantined = readQuarantinedSkills('user', { cwd: diagnoseCwd, home })
+  const projectQuarantined = readQuarantinedSkills('project', { cwd: diagnoseCwd, home })
+  applyQuarantineSimulation(userQuarantined, 'user', simulations)
+  applyQuarantineSimulation(projectQuarantined, 'project', simulations)
   const quarantinedSkills: Record<string, QuarantineRecord> = {
-    ...readQuarantinedSkills('user', { cwd: diagnoseCwd, home }),
-    ...readQuarantinedSkills('project', { cwd: diagnoseCwd, home }),
+    ...userQuarantined,
+    ...projectQuarantined,
   }
   const runtimeEvidence =
     readIngestedRuntimeEvidence(projectStoreRoot) ?? readIngestedRuntimeEvidence(userStoreRoot)
@@ -881,6 +1105,61 @@ export function diagnoseTeamSkills({
         ...manifestProblems.map((item) => problemOf(item, absRoot)),
         ...nonSkillProblems.map((item) => problemOf(item, absRoot)),
       ])
+    }
+  }
+
+  // SPEC-39: offline revocation freshness gate. When an effective positive
+  // limit is in force, the team manifest must carry a fresh enough
+  // publishedAt / revocation timestamp or admission fails closed.
+  const effectiveRevocationMaxAgeHours = stricterRevocationMaxAgeHours([
+    effectivePolicy?.skills?.revocationMaxAgeHours,
+    givenRevocationMaxAgeHours,
+  ])
+  let revocationStale = false
+  if (effectiveRevocationMaxAgeHours !== undefined && effectiveRevocationMaxAgeHours > 0 && manifest) {
+    const freshnessAnchors: number[] = []
+    const pushAnchor = (value: unknown): void => {
+      if (typeof value !== 'string' || value.trim() === '') return
+      const parsed = Date.parse(value)
+      if (Number.isFinite(parsed)) freshnessAnchors.push(parsed)
+    }
+    pushAnchor(manifest.publishedAt)
+    const revocationsForFreshness = allRevocations()
+    for (const entry of revocationsForFreshness) {
+      pushAnchor(entry.revokedAt)
+      pushAnchor(entry.since)
+    }
+    pushAnchor(revocationUpdatedAt(revocationsForFreshness))
+    if (freshnessAnchors.length === 0) {
+      revocationStale = true
+      sourceProblems = dedupeProblems([
+        ...sourceProblems,
+        {
+          code: 'revocation-stale',
+          file: 'nebis-team.json',
+          detail:
+            `team manifest has no valid publishedAt or revocation timestamp ` +
+            `(revocationMaxAgeHours=${effectiveRevocationMaxAgeHours} hours limit)`,
+        },
+      ])
+    } else {
+      const newest = Math.max(...freshnessAnchors)
+      const limitMs = effectiveRevocationMaxAgeHours * 3600 * 1000
+      const ageMs = now - newest
+      if (ageMs > limitMs) {
+        revocationStale = true
+        const ageHours = (ageMs / 3600000).toFixed(1)
+        sourceProblems = dedupeProblems([
+          ...sourceProblems,
+          {
+            code: 'revocation-stale',
+            file: 'nebis-team.json',
+            detail:
+              `team revocation freshness timestamp is ${ageHours} hours old ` +
+              `(limit ${effectiveRevocationMaxAgeHours} hours, revocationMaxAgeHours=${effectiveRevocationMaxAgeHours})`,
+          },
+        ])
+      }
     }
   }
 
@@ -1077,7 +1356,8 @@ export function diagnoseTeamSkills({
       problemsByName.set(name, list)
     }
     if (unmappedProblems) usable = false
-    const staticPolicyBlock = effectivePolicy?.skills?.staticFindings === 'block'
+    const staticPolicyBlock =
+      effectivePolicy?.skills?.staticFindings === 'block' || capabilityPreset === 'strict'
     const policyUnknown = sourceProblems.some((item) => !SIGNATURE_CODES.has(item.code))
     const today = new Date(now).toISOString().slice(0, 10)
     const policySkills = effectivePolicy?.skills
@@ -1198,15 +1478,16 @@ export function diagnoseTeamSkills({
           detail: `skills/${name}: package digest ${loadedSkill.packageDigest} does not match manifest packageDigest ${state.packageDigest}`,
         })
       }
-      const findings = staticFindingsFor(text, fileRel)
+      const skillDirPath = loadedSkill?.dir ?? path.join(absRoot, 'skills', name)
+      const findings = staticFindingsFor(text, fileRel, skillDirPath)
       for (const finding of findings) {
         if (finding.code === 'secret' || finding.code === 'local-path') {
-          reasons.push({ code: finding.code, file: fileRel, detail: finding.detail })
-        } else if (staticPolicyBlock && (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer')) {
+          reasons.push({ code: finding.code, file: finding.file ?? fileRel, detail: finding.detail })
+        } else if (staticPolicyBlock && BLOCKABLE_STATIC_CODES.has(finding.code)) {
           if (!activeExemptionCodes.has(finding.code)) {
             reasons.push({
               code: 'static-finding-blocked',
-              file: fileRel,
+              file: finding.file ?? fileRel,
               detail: `heuristic ${finding.code} blocked by team policy`,
             })
           }
@@ -1233,7 +1514,6 @@ export function diagnoseTeamSkills({
         : parseDeclarations(text, fileRel)
       if (declarations.status === 'invalid') reasons.push(...declarations.reasons)
 
-      const skillDirPath = loadedSkill?.dir ?? path.join(absRoot, 'skills', name)
       const depsInfo = dependencyReportFor(skillDirPath, name)
       const capInfo = capabilityReportFor(skillDirPath, text, capabilityPreset, { teamUndeclaredExempt: true })
       const capabilityDenied = capInfo.status === 'denied'
@@ -1242,6 +1522,10 @@ export function diagnoseTeamSkills({
           reasons.push({ ...reason, file: fileRel })
         }
       }
+      const actualPackageDigest = loadedSkill?.packageDigest ?? computeSkillPackage(skillDirPath).digest
+      const externalLockMismatch = externalLockMismatchFor(name, depsInfo.report, actualPackageDigest)
+      if (externalLockMismatch) reasons.push(externalLockMismatch)
+      const externalLockDenied = capabilityPreset === 'strict' && Boolean(externalLockMismatch)
 
       let frontmatter: string
       if (loadedSkill) {
@@ -1293,10 +1577,10 @@ export function diagnoseTeamSkills({
           finding.code === 'secret' ||
           finding.code === 'local-path' ||
           (staticPolicyBlock &&
-            (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') &&
+            BLOCKABLE_STATIC_CODES.has(finding.code) &&
             !activeExemptionCodes.has(finding.code)),
       )
-      const policy = revoked || staticDenied || listDeniedReason !== null || capabilityDenied
+      const policy = revoked || staticDenied || externalLockDenied || listDeniedReason !== null || capabilityDenied
         ? 'denied'
         : policyUnknown
           ? 'unknown'
@@ -1318,7 +1602,7 @@ export function diagnoseTeamSkills({
         })
       }
       const status = revoked ? 'revoked' : loadedSkill ? state.status : 'invalid'
-      const admission = quarantineRecord
+      const admission = quarantineRecord || externalLockDenied
         ? 'denied'
         : admissionFrom({
             status,
@@ -1338,7 +1622,7 @@ export function diagnoseTeamSkills({
         declarations: { status: declarations.status, fields: declarations.fields },
         exemptions: exemptionRecords,
         skillSha256: actualHash,
-        packageDigest: loadedSkill?.packageDigest ?? null,
+        packageDigest: actualPackageDigest,
         packageCoverage: loadedSkill?.packageCoverage ?? 'unavailable',
         packageFiles: loadedSkill?.packageFiles ?? 0,
         version: (state as { version?: string | null }).version ?? null,
@@ -1375,7 +1659,7 @@ export function diagnoseTeamSkills({
   }
   applyDependencyClosure(skills, [...closureNodesOf(skills), ...closureNodesOf(localKnownSkills)], capabilityPreset)
   const summary = summarize(skills)
-  const ok = usable && summary.denied === 0 && summary.unknown === 0
+  const ok = usable && summary.denied === 0 && summary.unknown === 0 && !revocationStale
   const reportRevocations = allRevocations()
   const report: SkillTrustReport = {
     schema: TRUST_SCHEMA,
@@ -1391,6 +1675,9 @@ export function diagnoseTeamSkills({
       manifestVersion: manifest?.version ?? null,
       publishedAt: manifest?.publishedAt ?? null,
       revocationUpdatedAt: revocationUpdatedAt(reportRevocations),
+      ...(effectiveRevocationMaxAgeHours !== undefined && effectiveRevocationMaxAgeHours > 0
+        ? { revocationMaxAgeHours: effectiveRevocationMaxAgeHours }
+        : {}),
       policyHash: manifest && effectivePolicy ? teamPolicyHash(effectivePolicy) : null,
       usable,
       signatureKeyId,
@@ -1410,6 +1697,7 @@ function diagnoseLocalSkillsCore({
   home = os.homedir(),
   scopes = ['project', 'user', 'builtin'],
   preset: givenPreset,
+  simulateQuarantine,
 }: DiagnoseLocalSkillsOptions = {}): SkillTrustReport[] {
   const preset = normalizeSecurityPreset(givenPreset) ?? DEFAULT_SECURITY_PRESET
   const requireLock = getPresetDefinition(preset).dependencyLock === 'require'
@@ -1421,6 +1709,7 @@ function diagnoseLocalSkillsCore({
     if (scope === 'builtin' && names.length === 0) continue
     const root = layout(scope, { cwd, home }).root
     const quarantinedSkills = readQuarantinedSkills(scope, { cwd, home })
+    applyQuarantineSimulation(quarantinedSkills, scope, quarantineSimulations(simulateQuarantine))
     const runtimeEvidence = readIngestedRuntimeEvidence(root)
     const enforcementTier = detectEnforcementTier(root)
     const lockRead = readSkillLock(scope, { cwd, home })
@@ -1460,10 +1749,17 @@ function diagnoseLocalSkillsCore({
       } else {
         frontmatter = text === null ? 'unknown' : 'valid'
       }
-      const findings = staticFindingsFor(text, displayPath)
+      const staticPolicyBlock = getPresetDefinition(preset).staticFindings === 'block'
+      const findings = staticFindingsFor(text, displayPath, dir)
       for (const finding of findings) {
         if (finding.code === 'secret' || finding.code === 'local-path') {
-          reasons.push({ code: finding.code, file: displayPath, detail: finding.detail })
+          reasons.push({ code: finding.code, file: finding.file ?? displayPath, detail: finding.detail })
+        } else if (staticPolicyBlock && BLOCKABLE_STATIC_CODES.has(finding.code)) {
+          reasons.push({
+            code: 'static-finding-blocked',
+            file: finding.file ?? displayPath,
+            detail: `heuristic ${finding.code} blocked by ${preset} preset`,
+          })
         }
       }
       const declarations = text === null
@@ -1479,6 +1775,10 @@ function diagnoseLocalSkillsCore({
           reasons.push({ ...reason, file: displayPath })
         }
       }
+      const actualPackageDigest = computeSkillPackage(dir).digest
+      const externalLockMismatch = externalLockMismatchFor(name, depsInfo.report, actualPackageDigest)
+      if (externalLockMismatch) reasons.push(externalLockMismatch)
+      const externalLockDenied = preset === 'strict' && Boolean(externalLockMismatch)
 
       let lockStatus: 'verified' | 'drifted' | 'unpinned' | 'corrupt'
       if (lockRead.exists && !lockRead.ok) {
@@ -1533,7 +1833,7 @@ function diagnoseLocalSkillsCore({
       const checks: SkillTrustChecks = {
         releaseSignature: 'not-applicable',
         digest: 'not-applicable',
-        policy: capabilityDenied || lockBlocked ? 'denied' : 'not-applicable',
+        policy: capabilityDenied || lockBlocked || externalLockDenied ? 'denied' : 'not-applicable',
         frontmatter,
         staticFindings: findings.map(({ file: _file, ...finding }) => finding),
         runtimeConformance: 'unobserved',
@@ -1541,6 +1841,7 @@ function diagnoseLocalSkillsCore({
       const denied = frontmatter === 'invalid' ||
         capabilityDenied ||
         Boolean(quarantineRecord) ||
+        externalLockDenied ||
         reasons.some((item) => HARD_REASON_CODES.has(item.code))
       const status = denied ? 'invalid' : 'published'
       skills.push({
@@ -1552,6 +1853,7 @@ function diagnoseLocalSkillsCore({
         checks,
         declarations: { status: declarations.status, fields: declarations.fields },
         exemptions: [],
+        packageDigest: actualPackageDigest,
         dependencies: depsInfo.report,
         capabilities: capInfo.report,
         lockStatus,
@@ -1608,6 +1910,10 @@ export function diagnoseLocalSkills(options: DiagnoseLocalSkillsOptions = {}): S
         cwd,
         home,
         preset,
+        ...(options.simulateQuarantine !== undefined ? { simulateQuarantine: options.simulateQuarantine } : {}),
+        ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+          ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+          : {}),
         sourceProblems: team.problems,
         node: team,
         ...(team.usable ? { manifest: team.manifest, effectivePolicy: team.policy } : {}),
@@ -1680,6 +1986,9 @@ export function admittedTeamSkills(
     sourceProblems: team.problems,
     node: team,
     ...(normalizeSecurityPreset(config.SECURITY_PRESET) ? { preset: String(config.SECURITY_PRESET) } : {}),
+    ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+      ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+      : {}),
     ...(team.usable ? { manifest: team.manifest, effectivePolicy: team.policy } : {}),
   })
   const blocking = reportBlocking(report)
@@ -1731,12 +2040,23 @@ export function reportBlocking(report: SkillTrustReport | null | undefined): Blo
       }
     }
     for (const finding of skill.checks?.staticFindings ?? []) {
-      if (finding.code === 'bypass-phrase' || finding.code === 'second-control-layer') {
+      if (BLOCKABLE_STATIC_CODES.has(finding.code)) {
         if (!skill.reasons?.some((reason) => reason.code === 'static-finding-blocked')) {
           warnings.push({
             code: finding.code,
             file: skill.path,
             detail: finding.detail,
+          })
+        }
+      }
+    }
+    if (skill.admission !== 'denied') {
+      for (const reason of skill.reasons ?? []) {
+        if (reason.code === 'external-lock-mismatch') {
+          warnings.push({
+            code: reason.code,
+            file: reason.file ?? 'skills-lock.json',
+            detail: reason.detail,
           })
         }
       }
@@ -1780,12 +2100,19 @@ export function renderSkillTrustLines(skillTrust: SkillTrustViewLike | null | un
   }
   if (tier) lines.push(zh ? `  enforcementTier=${tier}` : `  enforcementTier=${tier}`)
   for (const report of reports) {
+    const sourceCodes = (report.source?.problems ?? [])
+      .map((item) => item.code)
+      .filter((code, index, all) => typeof code === 'string' && all.indexOf(code) === index)
     if (report.source?.usable === false) {
-      const codes = (report.source.problems ?? []).map((item) => item.code).join(', ') || 'unknown'
+      const codes = sourceCodes.join(', ') || 'unknown'
       lines.push(`  ${report.source.kind}  source=unusable  reasons=${codes}`)
+    } else if (sourceCodes.length > 0) {
+      lines.push(`  ${report.source?.kind ?? 'team'}  source=blocked  reasons=${sourceCodes.join(', ')}`)
     }
     if ((report.skills ?? []).length === 0) {
-      if (report.source?.usable !== false) lines.push(`  ${report.source.kind}  (none)`)
+      if (report.source?.usable !== false && sourceCodes.length === 0) {
+        lines.push(`  ${report.source.kind}  (none)`)
+      }
       continue
     }
     for (const skill of report.skills) {

@@ -122,6 +122,9 @@ export const DEFAULTS = {
   REMOTE_PROVIDER: null,
   // SPEC-29: baseline security preset (strict | balanced | permissive).
   SECURITY_PRESET: DEFAULT_SECURITY_PRESET,
+  // SPEC-39: max age (hours) of a team manifest's revocation freshness anchor
+  // before offline admission fails closed. 0 disables the gate.
+  REVOCATION_MAX_AGE_HOURS: 0,
 }
 
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
@@ -359,6 +362,12 @@ export function checkConfigValues(raw: Record<string, unknown> = {}): ConfigProb
   if ('REPLAY_MAX_RUN_AGE_DAYS' in raw) {
     const value = Number(raw.REPLAY_MAX_RUN_AGE_DAYS)
     if (!Number.isInteger(value) || value < 0) bad('REPLAY_MAX_RUN_AGE_DAYS', 'must be an integer of at least 0')
+  }
+  if ('REVOCATION_MAX_AGE_HOURS' in raw) {
+    const value = raw.REVOCATION_MAX_AGE_HOURS
+    if (typeof value !== 'number' || !Number.isFinite(value) || !Number.isInteger(value) || value < 0 || value > 87600) {
+      bad('REVOCATION_MAX_AGE_HOURS', 'must be an integer from 0 to 87600')
+    }
   }
   for (const key of [
     'RECALL_MAX_BYTES',

@@ -8,6 +8,7 @@ import path from 'node:path'
 
 import { EXIT_CODES, die, finish, loadConfig, out, resolvedScope } from './cli-core.js'
 import { explainEffectivePolicy, getPresetDefinition } from './policy-presets.js'
+import type { RuntimeEvent } from './runtime-evidence.js'
 import {
   RUNTIME_EVIDENCE_SCHEMA,
   evaluateRuntimeEvidence,
@@ -16,9 +17,21 @@ import {
   writeIngestedRuntimeEvidence,
 } from './runtime-evidence.js'
 import { quarantineSkill, unquarantineSkill } from './skill-quarantine.js'
+import { refreshPoliciesAfterQuarantineChange } from './quarantine-policy-sync.js'
+import type { PolicyRefreshResult } from './quarantine-policy-sync.js'
 import { diagnoseLocalSkills, diagnoseTeamSkills } from './skill-trust.js'
-import { pinSkills, unpinSkill, verifySkillLock } from './skill-lock.js'
-import { appendLedger, layout } from './store.js'
+import {
+  listSkillLkgSnapshots,
+  pinMcpTools,
+  pinSkills,
+  rollbackSkillToLkg,
+  unpinSkill,
+  verifyMcpTools,
+  verifySkillLock,
+} from './skill-lock.js'
+import { buildForensicBundle } from './forensics.js'
+import { CAPABILITY_DRAFT_SCHEMA, draftSkillCapabilities, writeSkillCapabilityDraft } from './skill-cap-draft.js'
+import { appendLedger, layout, listSkills, skillDir } from './store.js'
 import { teamForConfig } from './team.js'
 import { SKILL_NAME } from './validate.js'
 import type { CliFlags } from './types.js'
@@ -29,13 +42,190 @@ function lockIssueSummary(result: { issues: Array<{ code: string; skill: string 
     .join(', ') || 'skill-lock-drift'
 }
 
+function draftCapLines(entry: {
+  skill: string
+  manifestPath: string
+  capabilities: {
+    fs: { read: string[]; write: string[] }
+    net: { egress: string[] }
+    exec: { mode: string; commands: string[] }
+    secrets: { env: string[] }
+    mcp: { servers: string[]; tools: string[] }
+  }
+  rationale: unknown[]
+  warnings: string[]
+  nextCommand: string
+  written?: boolean
+  skipped?: boolean
+  reason?: string
+}, write: boolean): string[] {
+  const caps = entry.capabilities
+  return [
+    `${entry.skill}  ${write
+      ? entry.written
+        ? 'draft written'
+        : entry.skipped
+          ? `skipped (${entry.reason ?? 'manifest exists'})`
+          : 'draft preview'
+      : 'draft preview'}`,
+    `  manifest: ${entry.manifestPath}`,
+    `  capabilities: fs.read=${caps.fs.read.join(',') || '-'}  fs.write=${caps.fs.write.join(',') || '-'}  net=${caps.net.egress.join(',') || '-'}  exec=${caps.exec.mode}${caps.exec.commands.length ? `(${caps.exec.commands.join(',')})` : ''}  secrets=${caps.secrets.env.join(',') || '-'}  mcp=${caps.mcp.servers.join(',') || '-'}/${caps.mcp.tools.join(',') || '-'}`,
+    `  rationale: ${entry.rationale.length} item(s)  warnings: ${entry.warnings.length}`,
+    ...entry.warnings.map((warning) => `  warning: ${warning}`),
+    `  next: ${entry.nextCommand}`,
+  ]
+}
+
+function policyRefreshLines(refresh: PolicyRefreshResult, write: boolean): string[] {
+  if (!refresh.active) return []
+  const targets = refresh.compiledTargets.length > 0 ? refresh.compiledTargets.join(', ') : '(none)'
+  const hosts = refresh.hostTargets.length > 0 ? refresh.hostTargets.join(', ') : '(none)'
+  return [
+    write
+      ? `policyRefresh: ${refresh.written ? 'refreshed' : 'not written'}  compiled=${targets}  host=${hosts}`
+      : `policyRefresh: plan (dry run — add --write to apply)  compiled=${targets}  host=${hosts}`,
+    ...(refresh.files && refresh.files.length > 0
+      ? refresh.files.map((file) => `  policy ${file.target}  ${file.path}`)
+      : []),
+    ...(refresh.hostPolicyWiring
+      ? refresh.hostPolicyWiring.targets.map(
+          (target) => `  host ${target.target}  ${target.action}  ${target.targetFile}`,
+        )
+      : []),
+    ...(refresh.errors && refresh.errors.length > 0
+      ? refresh.errors.map((error) => `  policyRefresh error: ${error}`)
+      : []),
+  ]
+}
+
 export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string): unknown {
   const [sub, ...rest] = args
   const home = os.homedir()
   const scope = resolvedScope(flags, cwd)
   if (flags.dir !== undefined) die(`--dir is not for skills ${sub ?? ''}`.trim(), 2)
 
+  if (sub === 'draft-caps') {
+    if (rest.length > 1) die('skills draft-caps takes at most one skill name', 2)
+    const local = listSkills(scope, { cwd, home })
+    let names: string[]
+    if (rest.length === 1) {
+      const name = rest[0]
+      if (!SKILL_NAME.test(name)) die(`invalid skill name: ${JSON.stringify(name)}`, 2)
+      if (!local.includes(name)) die(`no local skill named "${name}" in ${scope} scope`, 3)
+      names = [name]
+    } else {
+      names = local
+    }
+    const storeRoot = layout(scope, { cwd, home }).root
+    let runtimeEvents: RuntimeEvent[] = []
+    try {
+      const evidence = readIngestedRuntimeEvidence(storeRoot)
+      if (Array.isArray(evidence?.events)) runtimeEvents = evidence.events
+    } catch {
+      runtimeEvents = []
+    }
+    const writeMode = Boolean(flags.write)
+    const results = names.map((name) => {
+      const dir = skillDir(scope, name, { cwd, home })
+      const draft = draftSkillCapabilities(dir, {
+        skillName: name,
+        runtimeEvents,
+      })
+      const writeResult = writeSkillCapabilityDraft(dir, draft, { write: writeMode })
+      if (writeMode && writeResult.written) {
+        appendLedger(
+          scope,
+          {
+            ts: new Date().toISOString(),
+            scope,
+            event: 'skill:cap-draft-written',
+            skill: name,
+            name,
+            path: writeResult.path,
+            draft: true,
+            source: 'heuristic',
+            capabilities: draft.capabilities,
+            warningCount: draft.warnings.length,
+          },
+          { cwd, home },
+        )
+      }
+      return {
+        ...draft,
+        dryRun: !writeMode,
+        written: Boolean(writeResult.written),
+        skipped: Boolean(writeResult.skipped),
+        ...(writeResult.reason ? { reason: writeResult.reason } : {}),
+      }
+    })
+    const header = writeMode
+      ? `skills draft-caps written (${scope})`
+      : `skills draft-caps plan (dry run — add --write to apply) (${scope})`
+    const reminder = writeMode
+      ? [
+          'review each skill-manifest.json (draft: true) before pinning; existing manifests were not overwritten',
+          'next: nebis skills pin --write',
+        ]
+      : ['next: add --write to create skill-manifest.json for skills that do not have one yet']
+    if (rest.length === 1) {
+      const single = results[0]
+      const lines = [
+        header,
+        ...draftCapLines(single, writeMode),
+        ...reminder,
+      ]
+      out(single, flags.json, lines.join('\n'))
+      return single
+    }
+    const payload = {
+      schema: CAPABILITY_DRAFT_SCHEMA,
+      scope,
+      dryRun: !writeMode,
+      written: results.some((entry) => entry.written),
+      skills: results,
+      drafts: results,
+    }
+    const lines = [
+      header,
+      ...(results.length === 0 ? ['(no local skills in this scope)'] : results.flatMap((entry) => draftCapLines(entry, writeMode))),
+      ...reminder,
+    ]
+    out(payload, flags.json, lines.join('\n'))
+    return payload
+  }
+
   if (sub === 'pin') {
+    const snapshotArg = typeof flags.file === 'string' ? flags.file.trim() : ''
+    if (snapshotArg !== '') {
+      if (rest.length > 0) die('skills pin --file takes no positional arguments', 2)
+      const resolvedFile = path.resolve(cwd, snapshotArg)
+      let snapshotText: string
+      try {
+        snapshotText = fs.readFileSync(resolvedFile, 'utf8')
+      } catch (err: unknown) {
+        die(`cannot read MCP tools snapshot ${resolvedFile}: ${err instanceof Error ? err.message : String(err)}`, 2)
+      }
+      const result = pinMcpTools(scope, snapshotText, { cwd, home, write: Boolean(flags.write) })
+      if (!result.ok) {
+        const message = result.error ?? 'MCP tool pin failed'
+        return finish(result, flags.json, `skills pin refused: ${message}`, {
+          code: EXIT_CODES.REFUSED,
+          error: message,
+        })
+      }
+      const lines = [
+        flags.write
+          ? `pinned ${result.pinned.length} MCP tool(s) (${scope})`
+          : `MCP tools pin plan (dry run — add --write to apply) (${scope})`,
+        `lockfile: ${result.lockPath}`,
+        ...result.pinned.map((key) => {
+          const entry = result.entries?.[key]
+          return `  ${key}  schema=${entry?.schemaDigest ?? ''} description=${entry?.descriptionDigest ?? ''}`
+        }),
+      ]
+      out(result, flags.json, lines.join('\n'))
+      return result
+    }
     if (rest.length > 1) die('skills pin takes at most one skill name', 2)
     const names = rest.length === 1 ? [rest[0]] : []
     let result: ReturnType<typeof pinSkills>
@@ -86,32 +276,154 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
     return result
   }
 
+  if (sub === 'rollback') {
+    if (rest.length !== 1) die('skills rollback requires exactly one skill name', 2)
+    const name = rest[0]
+    if (!SKILL_NAME.test(name)) die(`invalid skill name: ${JSON.stringify(name)}`, 2)
+    const reason = typeof flags.reason === 'string' ? flags.reason.trim() : ''
+    if (reason === '') die('skills rollback requires --reason <text>', 2)
+    const result = rollbackSkillToLkg(scope, name, {
+      cwd,
+      home,
+      reason,
+      write: Boolean(flags.write),
+    })
+    if (!result.ok) {
+      const message = result.error ?? 'skill rollback failed'
+      return finish(result, flags.json, `skills rollback refused: ${message}`, {
+        code: EXIT_CODES.REFUSED,
+        error: message,
+      })
+    }
+    const lines = [
+      flags.write
+        ? `rolled back ${name} to LKG snapshot ${result.targetSnapshot ?? ''} (${scope})`
+        : `skills rollback plan (dry run — add --write to apply) (${scope})`,
+      `skill: ${name}`,
+      `targetSnapshot: ${result.targetSnapshot ?? '(none)'}`,
+      `currentPackageDigest: ${result.currentPackageDigest ?? '(missing/invalid)'}`,
+      `targetPackageDigest: ${result.targetSnapshotDigest ?? result.packageDigest ?? ''}`,
+      `reason: ${result.reason ?? reason}`,
+      ...(result.wouldRestore ? ['wouldRestore: true'] : []),
+      ...(result.restored ? [`restored: true  packageDigest=${result.packageDigest ?? ''}`] : []),
+      ...(result.lockPath ? [`lockfile: ${result.lockPath}`] : []),
+    ]
+    out(result, flags.json, lines.join('\n'))
+    return result
+  }
+
+  if (sub === 'forensics') {
+    if (rest.length !== 1) die('skills forensics requires exactly one skill name', 2)
+    const name = rest[0]
+    if (!SKILL_NAME.test(name)) die(`invalid skill name: ${JSON.stringify(name)}`, 2)
+    const outArg = typeof flags.out === 'string' ? flags.out.trim() : ''
+    const result = buildForensicBundle(scope, name, {
+      cwd,
+      home,
+      ...(outArg !== '' ? { outPath: outArg } : {}),
+      write: Boolean(flags.write),
+    })
+    if (!result.ok) {
+      const message = result.error ?? 'forensic bundle export failed'
+      return finish(result, flags.json, `skills forensics refused: ${message}`, {
+        code: EXIT_CODES.REFUSED,
+        error: message,
+      })
+    }
+    const lines = [
+      flags.write
+        ? `forensic bundle exported for ${name} (${scope})`
+        : `skills forensics plan (dry run — add --write to write the zip) (${scope})`,
+      `format: ${result.format}`,
+      `out: ${result.outPath}`,
+      `entries: ${result.entries.length}`,
+      ...result.entries.map((entry) => `  ${entry}`),
+      ...(result.written
+        ? [`written: ${result.outPath} (${result.bytes ?? 0} bytes, sha256=${result.bundleSha256 ?? ''})`]
+        : []),
+    ]
+    out(result, flags.json, lines.join('\n'))
+    return result
+  }
+
   if (sub === 'verify') {
     if (rest.length > 0) die('skills verify takes no arguments', 2)
     const config = loadConfig(cwd)
     const preset = typeof config.SECURITY_PRESET === 'string' ? config.SECURITY_PRESET : undefined
-    const result = verifySkillLock(scope, { cwd, home, preset })
+    const localResult = verifySkillLock(scope, { cwd, home, preset })
+    const snapshotArg = typeof flags.file === 'string' ? flags.file.trim() : ''
+    if (snapshotArg === '') {
+      const lines = [
+        localResult.ok
+          ? `skill lock verified (${scope}, preset=${localResult.preset}): ${localResult.verified.length} pinned, ${localResult.lockExists ? 'lockfile present' : 'no lockfile'}`
+          : `skill lock verification failed (${scope}, preset=${localResult.preset}): ${lockIssueSummary(localResult)}`,
+        `lockfile: ${localResult.lockPath}`,
+        ...localResult.verified.map((name) => `  verified  ${name}`),
+        ...localResult.drifted.map((name) => `  drifted   ${name}`),
+        ...localResult.missing.map((name) => `  missing   ${name}`),
+        ...localResult.unpinned.map((name) => `  unpinned  ${name}`),
+        ...localResult.issues.map(
+          (issue) => `  issue     ${issue.code}${issue.skill ? ` ${issue.skill}` : ''}: ${issue.detail}`,
+        ),
+      ]
+      if (!localResult.ok) {
+        return finish(localResult, flags.json, lines.join('\n'), {
+          code: EXIT_CODES.REFUSED,
+          error: `local skill lock verification failed: ${lockIssueSummary(localResult)}`,
+        })
+      }
+      out(localResult, flags.json, lines.join('\n'))
+      return localResult
+    }
+    const resolvedFile = path.resolve(cwd, snapshotArg)
+    let snapshotText: string
+    try {
+      snapshotText = fs.readFileSync(resolvedFile, 'utf8')
+    } catch (err: unknown) {
+      die(`cannot read MCP tools snapshot ${resolvedFile}: ${err instanceof Error ? err.message : String(err)}`, 2)
+    }
+    const mcpResult = verifyMcpTools(scope, snapshotText, { cwd, home, preset })
+    const mcpIssuesWithSkill = mcpResult.issues.map((issue) => ({ ...issue, skill: null }))
+    const allIssues = [...localResult.issues, ...mcpIssuesWithSkill]
+    const ok = localResult.ok && mcpResult.ok
+    const combined = {
+      ...localResult,
+      ok,
+      local: localResult,
+      mcp: mcpResult,
+      mcpOk: mcpResult.ok,
+      mcpIssues: mcpResult.issues,
+      mcpVerified: mcpResult.verified,
+      mcpDrifted: mcpResult.drifted,
+      mcpUnpinned: mcpResult.unpinned,
+      mcpMissing: mcpResult.missing,
+      issues: allIssues,
+    }
     const lines = [
-      result.ok
-        ? `skill lock verified (${scope}, preset=${result.preset}): ${result.verified.length} pinned, ${result.lockExists ? 'lockfile present' : 'no lockfile'}`
-        : `skill lock verification failed (${scope}, preset=${result.preset}): ${lockIssueSummary(result)}`,
-      `lockfile: ${result.lockPath}`,
-      ...result.verified.map((name) => `  verified  ${name}`),
-      ...result.drifted.map((name) => `  drifted   ${name}`),
-      ...result.missing.map((name) => `  missing   ${name}`),
-      ...result.unpinned.map((name) => `  unpinned  ${name}`),
-      ...result.issues.map(
+      ok
+        ? `skill lock verified (${scope}, preset=${localResult.preset}): ${localResult.verified.length} pinned, MCP tools verified ${mcpResult.verified.length}`
+        : `skill lock verification failed (${scope}, preset=${localResult.preset}): ${lockIssueSummary({ issues: allIssues })}`,
+      `lockfile: ${localResult.lockPath}`,
+      ...localResult.verified.map((name) => `  verified  ${name}`),
+      ...localResult.drifted.map((name) => `  drifted   ${name}`),
+      ...localResult.missing.map((name) => `  missing   ${name}`),
+      ...localResult.unpinned.map((name) => `  unpinned  ${name}`),
+      ...mcpResult.verified.map((key) => `  mcp verified  ${key}`),
+      ...mcpResult.drifted.map((key) => `  mcp drifted   ${key}`),
+      ...mcpResult.missing.map((key) => `  mcp missing   ${key}`),
+      ...mcpResult.unpinned.map((key) => `  mcp unpinned  ${key}`),
+      ...allIssues.map(
         (issue) => `  issue     ${issue.code}${issue.skill ? ` ${issue.skill}` : ''}: ${issue.detail}`,
       ),
     ]
-    if (!result.ok) {
-      return finish(result, flags.json, lines.join('\n'), {
+    if (!ok) {
+      return finish(combined, flags.json, lines.join('\n'), {
         code: EXIT_CODES.REFUSED,
-        error: `local skill lock verification failed: ${lockIssueSummary(result)}`,
+        error: `skill lock verification failed: ${lockIssueSummary({ issues: allIssues })}`,
       })
     }
-    out(result, flags.json, lines.join('\n'))
-    return result
+    out(combined, flags.json, lines.join('\n'))
+    return combined
   }
 
   if (sub === 'quarantine') {
@@ -135,6 +447,15 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       triggeredBy: 'manual',
       write: Boolean(flags.write),
     })
+    const policyRefresh = refreshPoliciesAfterQuarantineChange({
+      scope,
+      cwd,
+      home,
+      skills: [name],
+      trigger: 'quarantine',
+      write: Boolean(flags.write),
+    })
+    const payload = { ...result, policyRefresh }
     const lines = [
       flags.write
         ? `quarantined ${name} (${scope})`
@@ -146,9 +467,10 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       ...(result.skippedUnmanaged.length > 0
         ? [`skippedUnmanaged: ${result.skippedUnmanaged.map((item) => item.dest).join(', ')}`]
         : []),
+      ...policyRefreshLines(policyRefresh, Boolean(flags.write)),
     ]
-    out(result, flags.json, lines.join('\n'))
-    return result
+    out(payload, flags.json, lines.join('\n'))
+    return payload
   }
 
   if (sub === 'unquarantine') {
@@ -163,6 +485,15 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       reason,
       write: Boolean(flags.write),
     })
+    const policyRefresh = refreshPoliciesAfterQuarantineChange({
+      scope,
+      cwd,
+      home,
+      skills: [name],
+      trigger: 'unquarantine',
+      write: Boolean(flags.write),
+    })
+    const payload = { ...result, policyRefresh }
     const lines = [
       flags.write
         ? `unquarantined ${name} (${scope})`
@@ -170,9 +501,10 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       `quarantine: ${result.quarantinePath}`,
       `revokedTokens: ${result.revokedTokensPath}`,
       ...(result.previous ? [`previousReason: ${result.previous.reason}`] : []),
+      ...policyRefreshLines(policyRefresh, Boolean(flags.write)),
     ]
-    out(result, flags.json, lines.join('\n'))
-    return result
+    out(payload, flags.json, lines.join('\n'))
+    return payload
   }
 
   if (sub === 'ingest') {
@@ -230,6 +562,9 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
           cwd,
           home,
           preset,
+          ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+            ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+            : {}),
           sourceProblems: resolvedTeam.problems,
           node: resolvedTeam,
           ...(resolvedTeam.usable ? { manifest: resolvedTeam.manifest, effectivePolicy: resolvedTeam.policy } : {}),
@@ -315,6 +650,17 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
         }
       }
     }
+    let policyRefresh: PolicyRefreshResult | null = null
+    if (autoQuarantineEnabled && violating.length > 0) {
+      policyRefresh = refreshPoliciesAfterQuarantineChange({
+        scope,
+        cwd,
+        home,
+        skills: violating.map((result) => result.skill),
+        trigger: 'ingest-auto-quarantine',
+        write: Boolean(flags.write),
+      })
+    }
     const runtimeConformance = Object.fromEntries(
       evaluation.skillResults.map((result) => [result.skill, result.runtimeConformance]),
     )
@@ -340,6 +686,7 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       plannedAutoQuarantine,
       nextCommands,
       autoQuarantined,
+      ...(policyRefresh ? { policyRefresh } : {}),
       ...(evidencePaths
         ? {
             latestPath: evidencePaths.latestPath,
@@ -375,6 +722,7 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
               : []),
           ]
         : [`nextCommands:\n${nextCommands.map((command) => `  ${command}`).join('\n') || '  (none)'}`]),
+      ...(policyRefresh ? policyRefreshLines(policyRefresh, Boolean(flags.write)) : []),
       ...(evidencePaths ? [`evidence: ${evidencePaths.latestPath}`, `snapshot: ${evidencePaths.evidencePath}`] : []),
     ]
     out(payload, flags.json, lines.join('\n'))

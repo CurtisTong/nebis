@@ -4,7 +4,7 @@
  */
 import { VERSION } from './cli-core.js'
 
-export const HELP_SHORT = `nebis ${VERSION}: a local, auditable supply-chain and adoption gate for Agent Skills and rules
+export const HELP_SHORT = `nebis ${VERSION}: a local, auditable offline security control plane for Agent Skills and rules
 
 Usage: nebis <command> [options]
 
@@ -30,7 +30,7 @@ Command groups:
 Run \`nebis --help --all\` to list all top-level commands and every flag.
 `
 
-export const HELP = `nebis ${VERSION}: a local, auditable supply-chain and adoption gate for Agent Skills and rules
+export const HELP = `nebis ${VERSION}: a local, auditable offline security control plane for Agent Skills and rules
 
 Usage: nebis <command> [options]
 
@@ -47,6 +47,7 @@ Usage: nebis <command> [options]
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
   setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode, claude-code or codex (project by default)
+  setup --tool <id> --preset <strict|balanced|permissive> [--write]  preview or apply the unified control-plane preset and Tier 1 host policy wiring
   setup --uninstall       preview removal of managed commands, --write applies it
   setup --tool <id> --write  initialize storage and apply the reviewed hooks
   conflicts               check active rules for incompatible requirements (read-only)
@@ -73,10 +74,13 @@ Usage: nebis <command> [options]
   export --write          symlink store skills into tool dirs + generate nebis-memory
   export --uninstall      remove the exported symlinks again
   export --pack <host>    package uploadable skills (currently workbuddy; --skill, --out, --write)
-  export --policy-target <claude-code|codex|openshell|mcp-gateway|ahp|all>
-                          preview or compile host/sandbox policy files (--write to apply)
+  export --policy-target <targets|all|all-extended>
+                          preview or compile host/sandbox policy files (--write to apply);
+                          core: claude-code, codex, openshell, mcp-gateway, ahp;
+                          extended: opencode, codex-rules, openshell-v1, mcp-cedar
   export --apply-host-policy
-                          wire Tier 1 compiled policy into claude-code/codex host config
+                          wire Tier 1 compiled policy into claude-code/codex/opencode host config
+                          and codex-rules (.codex/rules/nebis.rules)
                           (--write applies with .bak backup; --uninstall removes nebis entries)
   ui [--write]            summarize or save the offline AI asset library page (--html, --examples)
   import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
@@ -102,6 +106,9 @@ Usage: nebis <command> [options]
   demo                    try a complete example in a temporary store
   recurrence <id>         compare matching signals before and after a proposal was applied
   report                  the loop as one funnel, and the gate's refusals by kind (read-only)
+  report --skill-admissions --provenance [--private-key <pem>] [--key-id <id>]
+                          emit offline admission provenance; with a key, sign an in-toto v1 DSSE envelope
+  report --skill-admissions --sbom  emit offline CycloneDX 1.6 SBOM/AIBOM JSON
   trace <id|skill|session>  one causal chain: observation -> proposal -> merge -> reads
   explain <code|proposal>  what one refusal means, or why one proposal is not moving
   pull [text…]            read the team brain: excerpts for a query, or --list for recent pages
@@ -116,11 +123,15 @@ Usage: nebis <command> [options]
   skills                  list skills across scopes
   skills audit|overlap|optimize  inspect skill costs, shared triggers and review priorities
   skills pin [<name>] [--write]   pin one or all local skills into <store>/skills.lock.json
+  skills pin --file <mcp-snapshot.json> [--write]  pin MCP tools/list tool definitions (rug-pull defense)
   skills unpin <name> [--write]   remove a pinned skill entry
-  skills verify                   verify pinned skills (drift/corrupt/unpinned exits 3)
+  skills verify [--file <mcp-snapshot.json>]  verify pinned skills (and MCP tools) against drift/rug-pull (exits 3)
   skills quarantine <name> --reason <text> [--write]   quarantine a skill, remove host exports and revoke tokens
   skills unquarantine <name> --reason <text> [--write] lift a quarantine with an explicit reason
-  skills ingest --file <path> [--write]  ingest SARIF/advisory/runtime evidence, diff declared vs observed
+  skills ingest --file <path> [--write]  ingest SARIF/advisory/runtime events, OTLP JSON spans or host transcripts, diff declared vs observed
+  skills draft-caps [<name>] [--write]  synthesize least-privilege nebis-skill-cap/v1 drafts from frontmatter, scripts and runtime evidence
+  skills rollback <name> --reason <text> [--write]  preview or restore the latest verified LKG snapshot and update skills.lock.json
+  skills forensics <name> [--out <path>] [--write]  preview or export a sanitized offline incident bundle zip
   versions <skill>        list stored versions of a skill
   versions <skill> --restore <hash>  restore a stored version
   versions <skill> --show <hash>     print a stored version's body (read-only)
@@ -149,11 +160,15 @@ Options:
   --host <id>             with mcp: default source host for capture (default mcp; workbuddy recommended for WorkBuddy)
   --pack <host>           with export: write uploadable skill packs for a host (currently workbuddy)
   --policy-target <t>     with export: compile policies for claude-code, codex, openshell,
-                          mcp-gateway, ahp (comma-separated) or all; --write applies
+                          mcp-gateway, ahp or extended opencode, codex-rules, openshell-v1,
+                          mcp-cedar (comma-separated), all (5 core) or all-extended (9);
+                          --write applies
   --apply-host-policy    with export: wire Tier 1 compiled policy into host-native
-                          claude-code/codex config (--write applies; --uninstall removes)
-  --out <dir>             with export --pack: output directory (default <store>/exports/<host>);
-                          with ops ledger checkpoint create|sign: output file outside the store
+                          claude-code/codex config, codex-rules and opencode
+                          (--write applies; --uninstall removes nebis entries)
+  --out <path>            with export --pack: output directory (default <store>/exports/<host>);
+                          with ops ledger checkpoint create|sign: output file outside the store;
+                          with skills forensics: output zip path (default <store>/reports/forensics-<name>-<stamp>.zip)
   --source <id>           with record: native-hook, plugin or agent (default: agent);
                           with usage: plugin or agent, and only beside --session
   --all                   with export: every known skill target, not just detected ones
@@ -168,14 +183,18 @@ Options:
   --strict                with doctor: exit non-zero when Store↔Ledger reconciliation reports drift
   --in <path>             with ops ledger checkpoint sign: checkpoint JSON to sign
   --checkpoint <path>     with ops ledger checkpoint verify: checkpoint JSON to verify
-  --private-key <pem>     with ops ledger checkpoint sign: Ed25519 private key (read only; never written to the store)
+  --private-key <pem>     with ops ledger checkpoint sign or report --skill-admissions --provenance:
+                          Ed25519 private key (read only; never written to the store)
   --public-key <pem>      with ops ledger checkpoint verify: trusted Ed25519 public key
-  --key-id <id>           with ops ledger checkpoint: key identifier
+  --key-id <id>           with ops ledger checkpoint or report --provenance: key identifier
   --exact                 with ops restore: quarantine extra files not in the backup into .restore-quarantine/
   --skills                with doctor: include the per-skill trust report (JSON and text)
   --skill-admissions      with report: include the offline skill admission audit from ledger.jsonl
-  --provenance            with report --skill-admissions: emit offline nebis-admission-provenance/v1 JSON
-  --preset <strict|balanced|permissive>  with init: set SECURITY_PRESET in .nebis/config.json
+  --provenance            with report --skill-admissions: emit offline in-toto v1 nebis-admission-provenance/v1 JSON
+                          (add --private-key [--key-id] to attach an Ed25519 DSSE provenanceEnvelope)
+  --sbom                  with report --skill-admissions: emit offline CycloneDX 1.6 SBOM/AIBOM JSON
+  --preset <strict|balanced|permissive>  with init: set SECURITY_PRESET in .nebis/config.json;
+                          with setup: preview or apply the unified control-plane preset (--write)
   --explain               with remote team validate: explain the effective policy from preset and overrides
   --show <hash>           with gaps: show up to 3 local session references
                           with versions: print a stored version's body without applying it
@@ -211,9 +230,9 @@ Options:
   --check                 with reflect-submit: check support without reading or writing
   --done                  with reflect: close the open batch as consumed
   --cancel                with reflect: discard the open batch
-  --file <path>           read local input for propose, import, add, stale or skills ingest
+  --file <path>           read local input for propose, import, add, stale, skills ingest or skills pin/verify MCP snapshot
   --force                 override risk and the replay gate, or single-item publish drift/personal-scope (never hash fences or rule-tampering)
-  --reason <text>         with proposal reject/rollback, skills quarantine/unquarantine, audit --rollback or knowledge govern: recorded on the record
+  --reason <text>         with proposal reject/rollback, skills quarantine/unquarantine/rollback, audit --rollback or knowledge govern: recorded on the record
   --no-export             with add or proposal accept: skip refreshing exported nebis-memory/links
   --title <text>          with add: optional human-readable title for a skill
   --before <text>         with add --skill: original undesired output example (T2 before-after)

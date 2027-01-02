@@ -71,7 +71,7 @@ function assertNoRepeatedFlags(argv: string[]) {
     if (typeof arg !== 'string' || !arg.startsWith('--')) continue
     const name = arg.includes('=') ? arg.slice(0, arg.indexOf('=')) : arg
     if (name === '-h' || name === '-v') continue
-    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--abandon', '--strict', '--exact', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--explain', '--provenance', '--apply-host-policy', '--help', '--version', '-h', '-v'].includes(name)
+    const valued = !['--apply', '--write', '--uninstall', '--json', '--force', '--done', '--cancel', '--compact', '--check', '--preview', '--examples', '--draft', '--no-export', '--html', '--auto-recall', '--all', '--rollback', '--list', '--no-probe', '--verify', '--recover-tx', '--repair-ledger', '--abandon', '--strict', '--exact', '--skills', '--skill-admissions', '--any-scope', '--allow-unsafe-local', '--explain', '--provenance', '--sbom', '--apply-host-policy', '--help', '--version', '-h', '-v'].includes(name)
     if (!valued) continue
     const value = arg.includes('=') ? arg.slice(name.length + 1) : (argv[i + 1] ?? '')
     if (seen.has(name) && name !== '--changed' && name !== '--id') {
@@ -199,6 +199,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         'apply-host-policy': { type: 'boolean', default: false },
         explain: { type: 'boolean', default: false },
         provenance: { type: 'boolean', default: false },
+        sbom: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
         version: { type: 'boolean', short: 'v', default: false },
       },
@@ -382,7 +383,7 @@ async function dispatch(command: string, flags: CliFlags, args: string[], cwd: s
     case 'proposal':
       return cmdProposal(flags, args, cwd)
     case 'skills':
-      if (['pin', 'unpin', 'verify', 'quarantine', 'unquarantine', 'ingest'].includes(args[0])) return cmdSkillsGovernance(flags, args, cwd)
+      if (['pin', 'unpin', 'verify', 'quarantine', 'unquarantine', 'ingest', 'draft-caps', 'rollback', 'forensics'].includes(args[0])) return cmdSkillsGovernance(flags, args, cwd)
       if (args.length) return cmdSkillAudit(flags, args, cwd)
       if (flags.dir !== undefined) die('--dir requires skills audit, overlap or optimize', 2)
       return cmdSkills(flags, cwd)

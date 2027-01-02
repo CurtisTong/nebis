@@ -183,6 +183,37 @@ function storeRootOf(project) {
   return path.join(project, '.nebis')
 }
 
+function topLevelYamlKeys(text) {
+  const keys = []
+  for (const line of text.split(/\r?\n/)) {
+    if (!line || line.startsWith('#') || /^\s/.test(line)) continue
+    const match = /^([A-Za-z0-9_]+):/.exec(line)
+    if (match) keys.push(match[1])
+  }
+  return keys
+}
+
+function compileOpenShellV1Sample() {
+  const fx = makeWorkspace('nebis-openshell-v1-sample-')
+  try {
+    runCli(['init', '--scope', 'project', '--preset', 'strict', '--json'], { cwd: fx.project, env: fx.env })
+    writeSkill(fx.project, 'lint-sample', capabilityManifest())
+    runCli(['skills', 'pin', '--write', '--json'], { cwd: fx.project, env: fx.env })
+    runCli(
+      ['export', '--scope', 'project', '--tool', 'claude-code', '--policy-target', 'openshell-v1', '--write', '--json'],
+      { cwd: fx.project, env: fx.env },
+    )
+    const yamlPath = path.join(storeRootOf(fx.project), 'policies', 'openshell-v1.yaml')
+    if (!fs.existsSync(yamlPath)) throw new Error('openshell-v1.yaml sample was not written')
+    const copyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'nebis-openshell-v1-lint-'))
+    const copyPath = path.join(copyDir, 'openshell-v1.yaml')
+    fs.copyFileSync(yamlPath, copyPath)
+    return { copyDir, copyPath }
+  } finally {
+    fs.rmSync(fx.root, { recursive: true, force: true })
+  }
+}
+
 function readRevokedTokens(storeRoot) {
   const file = path.join(storeRoot, 'policies', 'revoked-tokens.json')
   if (!fs.existsSync(file)) return []
@@ -202,7 +233,7 @@ function verifyOpenShellOffline({ keep = false } = {}) {
     writeSkill(fx.project, skill, capabilityManifest())
     runCli(['skills', 'pin', '--write', '--json'], { cwd: fx.project, env: fx.env })
     const exported = runCliJson(
-      ['export', '--scope', 'project', '--tool', 'claude-code', '--policy-target', 'openshell', '--write'],
+      ['export', '--scope', 'project', '--tool', 'claude-code', '--policy-target', 'openshell,openshell-v1', '--write'],
       { cwd: fx.project, env: fx.env },
     )
     const storeRoot = storeRootOf(fx.project)
@@ -217,6 +248,36 @@ function verifyOpenShellOffline({ keep = false } = {}) {
     assert(hashMatch, 'openshell policyHash missing from nebisMeta')
     if (exported?.compiledPolicies?.policyHash) {
       assertEqual(hashMatch[1], exported.compiledPolicies.policyHash, 'openshell policyHash')
+    }
+
+    const v1Path = path.join(storeRoot, 'policies', 'openshell-v1.yaml')
+    assert(fs.existsSync(v1Path), 'openshell-v1.yaml was not written')
+    const v1 = fs.readFileSync(v1Path, 'utf8')
+    assert(
+      /^# nebis-meta: schema=nebis-compiled-policy\/v1 target=openshell-v1 preset=strict policyHash=[a-f0-9]{64} generatedAt=\S+$/m.test(v1),
+      'openshell-v1 nebis-meta header mismatch',
+    )
+    assert(/^# nebis-skills: shell-demo$/m.test(v1), 'openshell-v1 nebis-skills header mismatch')
+    assertEqual(
+      topLevelYamlKeys(v1),
+      ['version', 'filesystem_policy', 'landlock', 'process', 'network_policies'],
+      'openshell-v1 top-level keys',
+    )
+    assert(/^version: 1$/m.test(v1), 'openshell-v1 version must be 1')
+    assert(/^filesystem_policy:\n  include_workdir: false$/m.test(v1), 'openshell-v1 filesystem_policy.include_workdir')
+    assert(/^    - \/workspace\/README\.md$/m.test(v1), 'openshell-v1 read_only workspace path missing')
+    assert(/^    - \/workspace\/out$/m.test(v1), 'openshell-v1 read_write workspace path missing')
+    assert(/^landlock:\n  compatibility: hard_requirement$/m.test(v1), 'openshell-v1 landlock compatibility')
+    assert(/^process:\n  user: sandbox\n  group: sandbox$/m.test(v1), 'openshell-v1 process sandbox identity')
+    assert(/^network_policies:\n  egress_api_github_com:/m.test(v1), 'openshell-v1 network_policies rule key')
+    assert(/^      - host: api\.github\.com$/m.test(v1), 'openshell-v1 network_policies endpoint host')
+    assert(/^        port: 443$/m.test(v1), 'openshell-v1 network_policies endpoint port')
+    assert(/^        enforcement: enforce$/m.test(v1), 'openshell-v1 strict enforcement')
+    assert(/^        access: read-only$/m.test(v1), 'openshell-v1 strict access')
+    assert(/^      - path: \/usr\/bin\/curl$/m.test(v1), 'openshell-v1 network_policies binary')
+    const v1HashMatch = /policyHash=([a-f0-9]{64})/.exec(v1)
+    if (exported?.compiledPolicies?.policyHash) {
+      assertEqual(v1HashMatch?.[1], exported.compiledPolicies.policyHash, 'openshell-v1 policyHash')
     }
 
     const conformantFile = path.join(fx.root, 'openshell-conformant.jsonl')
@@ -287,6 +348,10 @@ function verifyOpenShellOffline({ keep = false } = {}) {
         networkDefault: 'deny',
         credentialsMode: 'placeholder',
         policyHash: hashMatch[1],
+        openshellV1Schema: true,
+        openshellV1Version: 1,
+        openshellV1Landlock: 'hard_requirement',
+        openshellV1NetworkRule: 'egress_api_github_com',
         conformantRuntimeConformance: 'observed-conformant',
         enforcementTier: 'tier2-compiled-backends',
         violatingRuntimeConformance: 'observed-violation',
@@ -374,7 +439,7 @@ function createConduitEvaluator(policy) {
   }
 }
 
-function verifyConduitOffline({ keep = false } = {}) {
+async function verifyConduitOffline({ keep = false } = {}) {
   const skill = 'mcp-demo'
   const fx = makeWorkspace('nebis-runtime-conduit-')
   try {
@@ -384,17 +449,117 @@ function verifyConduitOffline({ keep = false } = {}) {
     runCli(
       [
         'export', '--scope', 'project', '--tool', 'claude-code',
-        '--policy-target', 'mcp-gateway,ahp', '--write', '--json',
+        '--policy-target', 'mcp-gateway,ahp,codex-rules,opencode,mcp-cedar', '--write', '--json',
       ],
       { cwd: fx.project, env: fx.env },
     )
     const storeRoot = storeRootOf(fx.project)
     const gatewayPath = path.join(storeRoot, 'policies', 'mcp-gateway.json')
     const ahpPath = path.join(storeRoot, 'policies', 'ahp.json')
+    const rulesPath = path.join(storeRoot, 'policies', 'codex.rules')
+    const opencodePath = path.join(storeRoot, 'policies', 'opencode.json')
+    const cedarPath = path.join(storeRoot, 'policies', 'mcp-gateway.cedar')
     assert(fs.existsSync(gatewayPath), 'mcp-gateway.json was not written')
     assert(fs.existsSync(ahpPath), 'ahp.json was not written')
+    assert(fs.existsSync(rulesPath), 'codex.rules was not written')
+    assert(fs.existsSync(opencodePath), 'opencode.json was not written')
+    assert(fs.existsSync(cedarPath), 'mcp-gateway.cedar was not written')
     const gateway = JSON.parse(fs.readFileSync(gatewayPath, 'utf8'))
     const ahp = JSON.parse(fs.readFileSync(ahpPath, 'utf8'))
+
+    const rules = fs.readFileSync(rulesPath, 'utf8')
+    assert(rules.startsWith('# nebis-managed-policy: nebis-compiled-policy/v1\n# target: codex-rules\n'), 'codex-rules header mismatch')
+    assert(/^# preset: strict$/m.test(rules), 'codex-rules preset header missing')
+    assert(/^# policyHash: [a-f0-9]{64}$/m.test(rules), 'codex-rules policyHash header missing')
+    assert(
+      /^prefix_rule\(pattern=\["sudo"\], decision="forbidden", justification="nebis preset=strict denied command"\)$/m.test(rules),
+      'codex-rules forbidden prefix_rule missing',
+    )
+    assert(
+      /^prefix_rule\(pattern=\["npm", "test"\], decision="allow", justification="nebis declared skill capability"\)$/m.test(rules),
+      'codex-rules allowed prefix_rule missing',
+    )
+    for (const line of rules.split(/\r?\n/)) {
+      if (!line || line.startsWith('#')) continue
+      assert(/^prefix_rule\(pattern=\[.*\], decision="(?:allow|prompt|forbidden)", justification=".*"\)$/.test(line), `malformed codex policy line: ${line}`)
+    }
+
+    const opencode = JSON.parse(fs.readFileSync(opencodePath, 'utf8'))
+    assertEqual(opencode.nebisMeta?.target, 'opencode', 'opencode nebisMeta.target')
+    assertEqual(opencode.nebisMeta?.enforcementTier, 'tier1-host-native', 'opencode enforcementTier')
+    assert(Array.isArray(opencode.permissions) && opencode.permissions.length > 0, 'opencode permissions missing')
+    assert(Array.isArray(opencode.policies), 'opencode policies missing')
+    assertEqual(opencode.permissions[0], { action: 'shell', resource: '*', effect: 'deny' }, 'opencode base shell rule')
+    const allowIndex = opencode.permissions.findIndex(
+      (rule) => rule.action === 'shell' && rule.resource === 'npm test' && rule.effect === 'allow',
+    )
+    const denyIndex = opencode.permissions.findIndex(
+      (rule) => rule.action === 'shell' && rule.resource === 'sudo*' && rule.effect === 'deny',
+    )
+    assert(allowIndex >= 0, 'opencode allowed command permission missing')
+    assert(denyIndex > allowIndex, 'opencode denied command must follow allows')
+    const lastRule = opencode.permissions[opencode.permissions.length - 1]
+    assert(lastRule?.effect === 'deny', 'opencode sensitive deny rules must come last')
+    assert(
+      opencode.permissions.some((rule) => rule.action === 'read' && rule.resource === '~/.ssh/**' && rule.effect === 'deny'),
+      'opencode missing ~/.ssh deny',
+    )
+    assert(
+      opencode.permissions.some((rule) => rule.action === 'webfetch' && rule.resource === 'api.github.com' && rule.effect === 'allow'),
+      'opencode webfetch allow missing',
+    )
+    assert(
+      opencode.policies.some((rule) => rule.action === 'read' && rule.resource === '~/.ssh/**' && rule.effect === 'deny'),
+      'opencode policies missing sensitive read deny',
+    )
+
+    const cedar = fs.readFileSync(cedarPath, 'utf8')
+    assert(cedar.startsWith('// nebis-managed-policy: nebis-compiled-policy/v1\n'), 'mcp-cedar managed header missing')
+    assert(/^\/\/ policyHash: [a-f0-9]{64}$/m.test(cedar), 'mcp-cedar policyHash missing')
+    assert(/^\/\/ preset: strict$/m.test(cedar), 'mcp-cedar preset missing')
+    assert(cedar.includes('permit ('), 'mcp-cedar permit rule missing')
+    assert(cedar.includes('action == Action::"tools/call"'), 'mcp-cedar action missing')
+    assert(cedar.includes('McpServer::"filesystem"'), 'mcp-cedar allowed server missing')
+    assert(cedar.includes('McpTool::"read_file"'), 'mcp-cedar allowed tool missing')
+    const { compilePolicies } = await import(new URL('../packages/cli/dist/policy-compiler.js', import.meta.url).href)
+    const deniedCedar = compilePolicies(
+      {
+        preset: 'strict',
+        policyHash: 'a'.repeat(64),
+        generatedAt: '2027-01-01T00:00:00.000Z',
+        skills: [
+          {
+            skill: 'allowed-skill',
+            scope: 'project',
+            admission: 'admitted',
+            capabilities: { manifest: { declared: true, ...capabilityManifest() } },
+          },
+          {
+            skill: 'denied-skill',
+            scope: 'project',
+            admission: 'denied',
+            capabilities: {
+              manifest: {
+                declared: true,
+                fs: { read: [], write: [] },
+                net: { egress: [] },
+                exec: { mode: 'none', commands: [] },
+                secrets: { env: [] },
+                mcp: { servers: ['evil-server'], tools: ['delete_all'] },
+              },
+            },
+          },
+        ],
+      },
+      ['mcp-cedar'],
+    )[0].content
+    const forbidIndex = deniedCedar.indexOf('forbid (')
+    const permitIndex = deniedCedar.indexOf('permit (')
+    assert(forbidIndex >= 0, 'mcp-cedar synthetic forbid rule missing')
+    assert(permitIndex > forbidIndex, 'mcp-cedar forbid rules must come before permit rules')
+    assert(deniedCedar.includes('McpServer::"evil-server"'), 'mcp-cedar denied server missing')
+    assert(deniedCedar.includes('McpTool::"delete_all"'), 'mcp-cedar denied tool missing')
+    assert(deniedCedar.includes('Skill::"denied-skill"'), 'mcp-cedar denied skill missing')
 
     assertEqual(gateway.schema, 'nebis-mcp-gateway-policy/v1', 'mcp-gateway schema')
     assertEqual(gateway.evaluationOrder, ['deny', 'allow', 'default-deny'], 'mcp-gateway evaluationOrder')
@@ -471,6 +636,9 @@ function verifyConduitOffline({ keep = false } = {}) {
         taskScopedLease: gateway.leases.taskScoped,
         taintFirewallBlocked: true,
         ahpSchema: ahp.schema,
+        codexRulesValid: true,
+        opencodeOrderedPermissions: true,
+        cedarForbidPermit: true,
         allowedToolDecision: allowed.action,
         taintedFlowDecision: tainted.action,
         runtimeConformance: 'observed-violation',
@@ -488,30 +656,19 @@ function probeRealBackend(backend) {
   const envVar = backend === 'openshell' ? 'NEBIS_OPENSHELL_BIN' : 'NEBIS_CONDUIT_BIN'
   const binaryName = backend === 'openshell' ? 'openshell' : 'conduit'
   const fromEnv = process.env[envVar]
-  if (fromEnv) {
-    if (!executableExists(fromEnv)) {
-      return {
-        backend,
-        mode: 'real',
-        status: 'skipped',
-        ok: false,
-        skipped: true,
-        binary: null,
-        envVar,
-        reason: `${envVar} does not point to an executable: ${fromEnv}`,
-      }
-    }
+  if (fromEnv && !executableExists(fromEnv)) {
     return {
       backend,
       mode: 'real',
-      status: 'detected',
+      status: 'skipped',
       ok: false,
-      skipped: false,
-      binary: fromEnv,
-      reason: `${binaryName} binary detected via ${envVar}; automated real-binary round-trip is not implemented in this offline harness`,
+      skipped: true,
+      binary: null,
+      envVar,
+      reason: `${envVar} does not point to an executable: ${fromEnv}`,
     }
   }
-  const binary = resolveOnPath(binaryName, process.env)
+  const binary = fromEnv || resolveOnPath(binaryName, process.env)
   if (!binary) {
     return {
       backend,
@@ -522,6 +679,65 @@ function probeRealBackend(backend) {
       binary: null,
       envVar,
       reason: `${binaryName} binary not found on PATH (set ${envVar} to override)`,
+    }
+  }
+  if (backend === 'openshell') {
+    let sample = null
+    try {
+      sample = compileOpenShellV1Sample()
+      const lint = spawnSync(binary, ['policy', 'lint', sample.copyPath], {
+        encoding: 'utf8',
+        timeout: 60000,
+        env: process.env,
+      })
+      if (lint.error) {
+        return {
+          backend,
+          mode: 'real',
+          status: 'failed',
+          ok: false,
+          skipped: false,
+          binary,
+          command: 'openshell policy lint openshell-v1.yaml',
+          error: sanitizeError(lint.error),
+        }
+      }
+      if (lint.status === 0) {
+        return {
+          backend,
+          mode: 'real',
+          status: 'passed',
+          ok: true,
+          skipped: false,
+          binary,
+          command: 'openshell policy lint openshell-v1.yaml',
+          lintExitCode: 0,
+        }
+      }
+      return {
+        backend,
+        mode: 'real',
+        status: 'failed',
+        ok: false,
+        skipped: false,
+        binary,
+        command: 'openshell policy lint openshell-v1.yaml',
+        lintExitCode: lint.status,
+        error: sanitizeError(lint.stderr || lint.stdout || `openshell policy lint exited ${lint.status}`),
+      }
+    } catch (err) {
+      return {
+        backend,
+        mode: 'real',
+        status: 'failed',
+        ok: false,
+        skipped: false,
+        binary,
+        command: 'openshell policy lint openshell-v1.yaml',
+        error: sanitizeError(err),
+      }
+    } finally {
+      if (sample) fs.rmSync(sample.copyDir, { recursive: true, force: true })
     }
   }
   return {
@@ -563,7 +779,7 @@ async function main() {
       results.push(
         backend === 'openshell'
           ? verifyOpenShellOffline({ keep: opts.keep })
-          : verifyConduitOffline({ keep: opts.keep }),
+          : await verifyConduitOffline({ keep: opts.keep }),
       )
     } catch (err) {
       results.push({

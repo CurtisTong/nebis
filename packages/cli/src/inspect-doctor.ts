@@ -1306,6 +1306,9 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
                 sourceProblems: team.problems,
                 node: team,
                 ...(typeof config.SECURITY_PRESET === 'string' ? { preset: config.SECURITY_PRESET } : {}),
+                ...(typeof config.REVOCATION_MAX_AGE_HOURS === 'number'
+                  ? { revocationMaxAgeHours: config.REVOCATION_MAX_AGE_HOURS }
+                  : {}),
                 ...(team.usable
                   ? {
                       manifest: team.manifest,

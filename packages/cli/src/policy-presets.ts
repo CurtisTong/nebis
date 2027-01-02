@@ -90,8 +90,24 @@ export function stricterPreset(a: unknown, b: unknown): SecurityPreset | undefin
   return PRESET_RANK[left] >= PRESET_RANK[right] ? left : right
 }
 
+export interface EffectivePolicyValues extends Omit<PresetDefinition, 'description'> {
+  [key: string]: unknown
+  revocationMaxAgeHours?: number
+}
+
+export type EffectivePolicyField =
+  | 'requireSignature'
+  | 'requirePackageDigest'
+  | 'requireDigest'
+  | 'staticFindings'
+  | 'dependencyLock'
+  | 'capabilityDefault'
+  | 'runtimeViolationAction'
+  | 'skillVerification'
+  | 'revocationMaxAgeHours'
+
 export interface PolicyOverride {
-  field: keyof Omit<PresetDefinition, 'description'>
+  field: EffectivePolicyField
   value: unknown
   source: 'teamPolicy' | 'localConfig' | 'preset'
 }
@@ -100,7 +116,9 @@ export interface EffectivePolicyExplanation {
   preset: SecurityPreset
   baseline: PresetDefinition
   overrides: PolicyOverride[]
-  effective: Omit<PresetDefinition, 'description'>
+  effective: EffectivePolicyValues
+  /** Active offline revocation freshness limit (SPEC-39); omitted when disabled. */
+  revocationMaxAgeHours?: number
   sources: {
     preset: string
     teamPreset: SecurityPreset | null
@@ -132,10 +150,20 @@ function stricterFieldValue<
 }
 
 function applyOverride(
-  effective: Omit<PresetDefinition, 'description'>,
+  effective: EffectivePolicyValues,
   field: PolicyOverride['field'],
   value: unknown,
 ): void {
+  if (field === 'revocationMaxAgeHours') {
+    const next =
+      typeof value === 'number' && Number.isInteger(value) && value >= 0 && value <= 87600 ? value : undefined
+    if (next !== undefined && next > 0) {
+      const current = effective.revocationMaxAgeHours
+      effective.revocationMaxAgeHours =
+        typeof current === 'number' && current > 0 ? Math.min(current, next) : next
+    }
+    return
+  }
   if ((BOOLEAN_FIELDS as readonly string[]).includes(field)) {
     if (typeof value === 'boolean') {
       const key = field as (typeof BOOLEAN_FIELDS)[number]
@@ -143,8 +171,8 @@ function applyOverride(
     }
     return
   }
-  const key = field as Exclude<PolicyOverride['field'], (typeof BOOLEAN_FIELDS)[number]>
-  ;(effective as Record<string, unknown>)[key] = stricterFieldValue(key, effective[key], value)
+  const key = field as Exclude<PolicyOverride['field'], (typeof BOOLEAN_FIELDS)[number] | 'revocationMaxAgeHours'>
+  ;(effective as unknown as Record<string, unknown>)[key] = stricterFieldValue(key, effective[key], value)
 }
 
 function collectTeamPolicyOverrides(teamPolicy: unknown): PolicyOverride[] {
@@ -165,6 +193,7 @@ function collectTeamPolicyOverrides(teamPolicy: unknown): PolicyOverride[] {
   push('capabilityDefault', rawPolicy.capabilityDefault ?? skills.capabilityDefault)
   push('runtimeViolationAction', rawPolicy.runtimeViolationAction ?? skills.runtimeViolationAction)
   if (skills.verification !== undefined) push('skillVerification', skills.verification)
+  if (skills.revocationMaxAgeHours !== undefined) push('revocationMaxAgeHours', skills.revocationMaxAgeHours)
   return overrides
 }
 
@@ -183,6 +212,9 @@ function collectLocalConfigOverrides(localConfig: unknown): PolicyOverride[] {
   push('runtimeViolationAction', localConfig.runtimeViolationAction ?? localConfig.RUNTIME_VIOLATION_ACTION)
   if (localConfig.skillVerification !== undefined) push('skillVerification', localConfig.skillVerification)
   if (localConfig.SKILL_VERIFICATION !== undefined) push('skillVerification', localConfig.SKILL_VERIFICATION)
+  if (localConfig.REVOCATION_MAX_AGE_HOURS !== undefined) {
+    push('revocationMaxAgeHours', localConfig.REVOCATION_MAX_AGE_HOURS)
+  }
   return overrides
 }
 
@@ -231,7 +263,7 @@ export function explainEffectivePolicy({
     ...collectTeamPolicyOverrides(teamPolicy),
     ...collectLocalConfigOverrides(localConfig),
   ]
-  const effective: Omit<PresetDefinition, 'description'> = {
+  const effective: EffectivePolicyValues = {
     requireSignature: baseline.requireSignature,
     requirePackageDigest: baseline.requirePackageDigest,
     requireDigest: baseline.requireDigest,
@@ -249,6 +281,9 @@ export function explainEffectivePolicy({
     baseline,
     overrides,
     effective,
+    ...(effective.revocationMaxAgeHours !== undefined
+      ? { revocationMaxAgeHours: effective.revocationMaxAgeHours }
+      : {}),
     sources: {
       preset: presetSource,
       teamPreset,

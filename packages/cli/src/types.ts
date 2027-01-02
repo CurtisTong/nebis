@@ -97,6 +97,7 @@ export interface CliFlags {
   'apply-host-policy'?: boolean
   explain?: boolean
   provenance?: boolean
+  sbom?: boolean
   help?: boolean
   version?: boolean
   [key: string]: CliFlagValue
