@@ -2,6 +2,23 @@ import { sha256Bytes } from './util.js'
 
 export type LifecycleState = 'unreadable' | 'retired' | 'rolled_back' | 'superseded' | 'proposed' | 'scheduled' | 'expired' | 'active'
 export type ConfidenceWord = 'low' | 'medium' | 'high'
+/** SPEC-49: deterministic freshness tiers and their default lifetimes (days). */
+export type FreshnessClass = 'ephemeral' | 'standard' | 'evergreen'
+export type FreshnessState = 'fresh' | 'aging' | 'stale' | 'expired'
+
+export const FRESHNESS_TTL_DAYS: Readonly<Record<FreshnessClass, number | null>> = Object.freeze({
+  ephemeral: 30,
+  standard: 90,
+  evergreen: null,
+})
+
+export interface FreshnessOptions {
+  nowMs?: number
+  lastUsedMs?: number | null
+  expiryWindowDays?: number
+  staleDays?: number
+  pathMissing?: boolean
+}
 
 export interface LifecycleEntry {
   status?: unknown
@@ -98,6 +115,44 @@ export function lifecycleOf(entry: unknown, today: string | null = null): Lifecy
   // day it was written for would make the field mean something else.
   if (until && until < now) return 'expired'
   return 'active'
+}
+
+/**
+ * SPEC-49: deterministic freshness classification.
+ *
+ * `expired` follows the lifecycle date; `stale` covers the expiry warning
+ * window, declared project paths that disappeared, and long-unused entries;
+ * `aging` is the earlier warning band. No randomness, clock reads when `nowMs`
+ * is supplied, or I/O happen here.
+ */
+export function computeFreshness(entry: unknown, options: FreshnessOptions = {}): FreshnessState {
+  const nowMs = typeof options.nowMs === 'number' && Number.isFinite(options.nowMs) ? options.nowMs : Date.now()
+  const expiryWindowDays = typeof options.expiryWindowDays === 'number' && Number.isFinite(options.expiryWindowDays)
+    ? Math.max(0, options.expiryWindowDays)
+    : 7
+  const staleDays = typeof options.staleDays === 'number' && Number.isFinite(options.staleDays)
+    ? Math.max(0, options.staleDays)
+    : 30
+  const today = new Date(nowMs).toISOString().slice(0, 10)
+  if (lifecycleOf(entry, today) === 'expired') return 'expired'
+  const until = dayOf((entry as LifecycleEntry | null | undefined)?.validUntil)
+  let daysToExpiry = Infinity
+  if (until) {
+    const expiryMs = Date.parse(`${until}T00:00:00Z`)
+    const todayMs = Date.parse(`${today}T00:00:00Z`)
+    daysToExpiry = Math.round((expiryMs - todayMs) / 86400000)
+  }
+  let lastUsedMs = typeof options.lastUsedMs === 'number' && Number.isFinite(options.lastUsedMs)
+    ? options.lastUsedMs
+    : null
+  if (lastUsedMs === null) {
+    const createdAt = Date.parse((entry as { ts?: unknown } | null | undefined)?.ts as string)
+    lastUsedMs = Number.isFinite(createdAt) ? createdAt : nowMs
+  }
+  const idleDays = Math.max(0, (nowMs - lastUsedMs) / 86400000)
+  if (daysToExpiry <= expiryWindowDays || options.pathMissing === true || idleDays > staleDays) return 'stale'
+  if (idleDays > staleDays * 0.6 || daysToExpiry <= expiryWindowDays * 2) return 'aging'
+  return 'fresh'
 }
 
 /** Only these entries belong in what the agent reads. */

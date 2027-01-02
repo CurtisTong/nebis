@@ -13,6 +13,13 @@ import {
 } from './limits.js'
 import { findProjectRoot } from './scope.js'
 import { nowIso, oneLine, sha256, shortSessionId } from './util.js'
+import {
+  UNIFIED_EVENT_SCHEMA,
+  classifyEventTier,
+  createEventId,
+  normalizeUnifiedEvent,
+} from './event-protocol.js'
+import type { EventOutcome, UnifiedEvent } from './event-protocol.js'
 
 /**
  * Signal grades. Only S1/S2 may justify a proposal; S3 seeds the replay
@@ -474,6 +481,59 @@ export function normalize(raw: unknown, { tool = 'unknown', cwd = process.cwd(),
       out: nonNegativeInt(payload.tokens?.out),
     },
   }
+}
+
+function unifiedOutcomeOf(recordOutcome: string): EventOutcome {
+  switch (recordOutcome) {
+    case 'success':
+    case 'partial':
+      return 'observed'
+    case 'failed':
+    case 'aborted':
+      return 'error'
+    default:
+      return 'unknown'
+  }
+}
+
+/**
+ * SPEC-44: backward-compatible projection of a normalized queue record into
+ * the `nebis-event/v1` protocol. The `NormalizedRecord` itself is untouched.
+ */
+export function recordToUnifiedEvent(record: NormalizedRecord): UnifiedEvent {
+  const source = typeof record.source === 'string' && record.source.trim() !== '' ? record.source : 'unknown'
+  const host = typeof record.tool === 'string' && record.tool.trim() !== '' ? record.tool : 'unknown'
+  const sessionId = typeof record.session === 'string' && record.session.trim() !== '' ? record.session : null
+  const projectId = typeof record.project === 'string' && record.project.trim() !== '' ? record.project : null
+  const timestamp =
+    typeof record.ts === 'string' && record.ts.trim() !== ''
+      ? record.ts
+      : new Date(0).toISOString()
+  const eventId = createEventId(['record', record.id, source, host, sessionId ?? '', projectId ?? '', timestamp])
+  const evidence: Record<string, unknown> = {
+    id: record.id,
+    recordId: record.id,
+    observationId: record.id,
+    tool: record.tool,
+    session: record.session,
+    ...(record.project !== null && record.project !== undefined ? { project: record.project } : {}),
+    ...(record.event !== undefined ? { event: record.event } : {}),
+    ...(record.taskId !== undefined ? { taskId: record.taskId } : {}),
+    signals: Array.isArray(record.signals) ? record.signals : [],
+  }
+  return normalizeUnifiedEvent({
+    schema: UNIFIED_EVENT_SCHEMA,
+    eventId,
+    sessionId,
+    host,
+    projectId,
+    eventType: 'record.observation',
+    timestamp,
+    source,
+    eventTier: classifyEventTier(source, 'record'),
+    evidence,
+    outcome: unifiedOutcomeOf(typeof record.outcome === 'string' ? record.outcome : 'unknown'),
+  })
 }
 
 /** True when the record carries evidence strong enough to learn from. */

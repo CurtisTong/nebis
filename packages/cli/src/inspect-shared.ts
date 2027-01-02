@@ -5,7 +5,7 @@ import { spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import type { AdapterInspection, McpConfigSummary } from './adapters.js'
+import type { AdapterCapabilities, AdapterInspection, HostCapabilityMatrix, HostDegradationRule, McpConfigSummary } from './adapters.js'
 import { inspectAll, verificationBadge } from './adapters.js'
 import { applyGc } from './gc.js'
 import { chineseText } from './locale.js'
@@ -28,6 +28,7 @@ import { MAX_SKILL_BYTES, skillFileIssues, type SkillFileIssue, type SkillFilePr
 export { MAX_SKILL_BYTES, skillFileIssues }
 export type { SkillFileIssue, SkillFileProblem }
 import type { LoadedTeam, TeamProblem } from './team.js'
+import type { ObservabilitySnapshot } from './observability.js'
 
 /**
  * The "kernel is not on PATH" pair, printed by `doctor` and carried by `--json`.
@@ -298,10 +299,13 @@ export interface DiagnosticEntry extends Diagnosis {
   target: DiagnosticTarget
 }
 
-export type { AdapterInspection } from './adapters.js'
+export type { AdapterInspection, HostCapabilityMatrix, HostDegradationRule } from './adapters.js'
 export type AdapterMcpEntry = McpConfigSummary['entries'][number]
 
 export interface DoctorAdapterRow extends AdapterInspection {
+  capabilities: AdapterCapabilities
+  capabilityMatrix: HostCapabilityMatrix | null
+  degradation: HostDegradationRule[]
   recorded: number
   lastSeen: string | null
   verdict: string
@@ -536,6 +540,7 @@ export interface DoctorTextEnInput {
   skillTrust: SkillTrustView | null
   staleExports?: Record<string, unknown> | null
   diagnostics?: DiagnosticEntry[]
+  observability?: ObservabilitySnapshot | null
 }
 
 export interface DoctorTextZhInput {
@@ -548,4 +553,5 @@ export interface DoctorTextZhInput {
   batch: BatchRecord | null
   skillTrust: SkillTrustView | null
   diagnostics?: DiagnosticEntry[]
+  observability?: ObservabilitySnapshot | null
 }

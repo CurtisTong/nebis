@@ -16,6 +16,24 @@ export interface AdapterCapabilities {
   autoRecall?: boolean
 }
 
+export interface HostCapabilityMatrix {
+  supportedHooks: string[]
+  preExecutionBlock: 'native-hook' | 'host-policy' | 'external-sandbox' | 'none'
+  postExecutionCapture: 'native-hook' | 'plugin' | 'mcp-agent' | 'none'
+  contextInjection: 'auto-hook' | 'plugin-middleware' | 'exported-skill-only' | 'manual-recall'
+  realtimeRevocation: 'pre-tool-guard' | 'next-session-export' | 'manual-reupload'
+  taskIsolation: 'host-sandbox' | 'external-replay-docker' | 'none'
+  policyCompileTargets: string[]
+  supportsPreToolGuard: boolean
+}
+
+export interface HostDegradationRule {
+  capability: keyof HostCapabilityMatrix
+  limitation: string
+  fallbackBehavior: string
+  userAction: string | null
+}
+
 export interface AdapterEnableSwitch {
   path: string[]
   off?: boolean | string
@@ -108,6 +126,8 @@ export interface Adapter {
   translator?: string
   binary?: string
   capabilities?: AdapterCapabilities
+  capabilityMatrix?: HostCapabilityMatrix
+  degradation?: HostDegradationRule[]
   resume?: string
   projectFiles?: (root: string) => string[]
   homeFiles?: (root: string) => string[]
@@ -219,6 +239,24 @@ export const BUILTIN_ADAPTERS: Adapter[] = [
     translator: 'claude',
     binary: 'claude',
     capabilities: { taskIds: true, skillRead: true, promptSubmit: true, autoRecall: true },
+    capabilityMatrix: {
+      supportedHooks: ['SessionEnd', 'UserPromptSubmit', 'PostToolUse', 'PreToolUse'],
+      preExecutionBlock: 'native-hook',
+      postExecutionCapture: 'native-hook',
+      contextInjection: 'auto-hook',
+      realtimeRevocation: 'pre-tool-guard',
+      taskIsolation: 'host-sandbox',
+      policyCompileTargets: ['claude-code'],
+      supportsPreToolGuard: true,
+    },
+    degradation: [
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'PreToolUse guard interception requires Claude Code hooks to be enabled; disableAllHooks turns every nebis hook into a no-op.',
+        fallbackBehavior: 'Respect the user opt-out and report it in the setup plan instead of overriding settings; compiled permissions and sandbox settings still apply when wired.',
+        userAction: 'Re-enable hooks in Claude Code settings and keep the PreToolUse guard wired with `nebis setup --tool claude-code --write`.',
+      },
+    ],
     resume: 'Stop hook exit code 2 continues the conversation',
     projectFiles: (cwd: string) => [path.join(cwd, '.claude', 'settings.json')],
     homeFiles: (home: string) => [path.join(home, '.claude', 'settings.json')],
@@ -242,6 +280,36 @@ export const BUILTIN_ADAPTERS: Adapter[] = [
     mechanism: 'config',
     translator: 'generic',
     capabilities: { taskIds: true, promptSubmit: true, autoRecall: true },
+    capabilityMatrix: {
+      supportedHooks: ['SessionEnd', 'UserPromptSubmit'],
+      preExecutionBlock: 'host-policy',
+      postExecutionCapture: 'native-hook',
+      contextInjection: 'auto-hook',
+      realtimeRevocation: 'next-session-export',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: ['codex', 'codex-rules'],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'No live PreToolUse interception in Codex; pre-execution blocking relies on compiled host policy files instead of a hook.',
+        fallbackBehavior: 'Compile and wire the codex/codex-rules policy artifacts, and use external replay Docker isolation for command execution.',
+        userAction: 'Apply the compiled Codex policy with `nebis export --apply-host-policy --write`.',
+      },
+      {
+        capability: 'postExecutionCapture',
+        limitation: 'Codex runs UserPromptSubmit and SessionEnd hooks as silent no-ops until they are trusted in /hooks; trust is bound to the command hash.',
+        fallbackBehavior: 'Report the /hooks trust requirement in wiring plans and leave hooks inert until the user reviews them.',
+        userAction: 'Run /hooks in Codex to trust UserPromptSubmit and SessionEnd, and re-trust after a --command change.',
+      },
+      {
+        capability: 'realtimeRevocation',
+        limitation: 'Revocation takes effect on the next export or session; there is no in-session PreToolUse guard to retract loaded context immediately.',
+        fallbackBehavior: 'Require a fresh export and session reload, and recommend external replay Docker isolation for untrusted skills.',
+        userAction: 'Run `nebis export --write` and start a new Codex session.',
+      },
+    ],
     resume: 'Stop hook returning decision:"block" continues',
     projectFiles: (cwd: string) => [path.join(cwd, '.codex', 'config.toml'), path.join(cwd, '.codex', 'hooks.json')],
     homeFiles: (home: string) => [path.join(home, '.codex', 'config.toml'), path.join(home, '.codex', 'hooks.json')],
@@ -285,6 +353,36 @@ export const BUILTIN_ADAPTERS: Adapter[] = [
     mechanism: 'config',
     translator: 'generic',
     capabilities: {},
+    capabilityMatrix: {
+      supportedHooks: ['sessionEnd'],
+      preExecutionBlock: 'none',
+      postExecutionCapture: 'native-hook',
+      contextInjection: 'manual-recall',
+      realtimeRevocation: 'next-session-export',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: [],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'Preview config only: Cursor has no PreToolUse hook or compiled policy target, and hooks fail open by default.',
+        fallbackBehavior: 'Treat absent hook output as unobserved, rely on manual recall, and use external replay Docker isolation for untrusted tasks.',
+        userAction: 'Validate the generated .cursor/hooks.json schema against a real Cursor install before trusting it.',
+      },
+      {
+        capability: 'contextInjection',
+        limitation: 'No confirmed beforeSubmitPrompt model-context output, so automatic recall injection is unavailable.',
+        fallbackBehavior: 'Use manual `nebis recall`; do not assume prompt context was injected.',
+        userAction: 'Run `nebis recall` manually in the session.',
+      },
+      {
+        capability: 'postExecutionCapture',
+        limitation: 'sessionEnd wiring follows vendor documentation and has not been exercised on a real Cursor installation.',
+        fallbackBehavior: 'Keep the adapter at preview support and do not count the hook as observed until a real run exists.',
+        userAction: 'Run a real Cursor session and record sanitized E2E evidence before promoting support.',
+      },
+    ],
     resume: 'stop hook followup_message (loop_limit defaults to 5)',
     projectFiles: (cwd: string) => [path.join(cwd, '.cursor', 'hooks.json')],
     homeFiles: (home: string) => [path.join(home, '.cursor', 'hooks.json')],
@@ -307,6 +405,30 @@ export const BUILTIN_ADAPTERS: Adapter[] = [
     mechanism: 'config',
     translator: 'zcode',
     capabilities: { taskIds: true, skillRead: true, promptSubmit: true, promptIngest: true, autoRecall: true },
+    capabilityMatrix: {
+      supportedHooks: ['Stop', 'UserPromptSubmit', 'PostToolUse', 'PostToolUseFailure'],
+      preExecutionBlock: 'none',
+      postExecutionCapture: 'native-hook',
+      contextInjection: 'auto-hook',
+      realtimeRevocation: 'next-session-export',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: [],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'supportedHooks',
+        limitation: 'No SessionEnd hook and no PreToolUse hook; only per-turn Stop, UserPromptSubmit, PostToolUse and PostToolUseFailure hooks exist.',
+        fallbackBehavior: 'Reflect from per-turn Stop records, and rely on workspace hook trust review plus external replay Docker isolation.',
+        userAction: 'Review workspace hook trust in ZCode Settings and enable hooks; setup never grants trust.',
+      },
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'No PreToolUse interception and no compiled policy target, so nebis cannot block a tool call before it runs in ZCode.',
+        fallbackBehavior: 'Use external replay Docker isolation for untrusted execution and manual review of pending changes.',
+        userAction: null,
+      },
+    ],
     resume: 'Stop hook block, at most 3 consecutive times',
     projectFiles: (cwd: string) => [path.join(cwd, '.zcode', 'config.json')],
     homeFiles: (home: string) => [path.join(home, '.zcode', 'cli', 'config.json')],
@@ -351,6 +473,36 @@ export const BUILTIN_ADAPTERS: Adapter[] = [
     tier: 'T1',
     mechanism: 'mcp',
     capabilities: {},
+    capabilityMatrix: {
+      supportedHooks: [],
+      preExecutionBlock: 'none',
+      postExecutionCapture: 'mcp-agent',
+      contextInjection: 'manual-recall',
+      realtimeRevocation: 'manual-reupload',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: [],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'postExecutionCapture',
+        limitation: 'MCP-only desktop host with no automatic hooks; recall and capture must be called by the model through MCP tools.',
+        fallbackBehavior: 'Use the nebis-workbuddy skill or project instruction so the model calls capture(write: true).',
+        userAction: 'Run `nebis export --pack workbuddy --write` and upload/trust the pack in WorkBuddy.',
+      },
+      {
+        capability: 'contextInjection',
+        limitation: 'No pre-request context injection; the model must call recall explicitly.',
+        fallbackBehavior: 'Manual recall through the MCP tool guided by the skill or project instruction.',
+        userAction: 'Ask the model to call the nebis recall tool, or keep the mandatory instruction in the project instruction.',
+      },
+      {
+        capability: 'realtimeRevocation',
+        limitation: 'Revocation requires re-uploading the skill pack and reloading the host; there is no live PreToolUse guard.',
+        fallbackBehavior: 'Revocation takes effect on the next export/pack update, and the user must re-upload the updated pack.',
+        userAction: 'Re-run `nebis export --pack workbuddy --write` and upload the updated pack in WorkBuddy.',
+      },
+    ],
     resume: 'MCP tools only — recall/capture are model-called; no automatic hook capture',
     projectFiles: (cwd: string) => [path.join(cwd, '.workbuddy', 'mcp.json')],
     homeFiles: (home: string) => [path.join(home, '.workbuddy', 'mcp.json')],
@@ -421,6 +573,36 @@ export const KNOWN_EXTERNAL: Adapter[] = [
     mechanism: 'plugin',
     translator: 'generic',
     capabilities: { promptSubmit: true },
+    capabilityMatrix: {
+      supportedHooks: [],
+      preExecutionBlock: 'none',
+      postExecutionCapture: 'plugin',
+      contextInjection: 'plugin-middleware',
+      realtimeRevocation: 'next-session-export',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: [],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'postExecutionCapture',
+        limitation: 'No hooks.json surface; capture requires the @nebis/dsh plugin loaded by the host profile.',
+        fallbackBehavior: 'Install @nebis/dsh in the host profile and let the plugin record session/event turn/end observations.',
+        userAction: 'Install @nebis/dsh into the DSH profile and reload the host.',
+      },
+      {
+        capability: 'contextInjection',
+        limitation: 'Automatic recall injection is opt-in via autoRecall: true in @nebis/dsh config and is off by default.',
+        fallbackBehavior: 'Enable plugin middleware autoRecall or fall back to manual `nebis recall`.',
+        userAction: 'Set autoRecall: true in the @nebis/dsh plugin configuration.',
+      },
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'No PreToolUse hook or compiled policy target, so nebis cannot intercept a tool call before execution in DSH.',
+        fallbackBehavior: 'Use external replay Docker isolation for untrusted task execution and manual review.',
+        userAction: null,
+      },
+    ],
     // 受保护的宿主配置树。声明在这里而不是风控模块，宿主未安装时也照样生效。
     protectedPaths: ['/.dsh/profiles/', '.dsh/profiles/'],
     packageName: '@nebis/dsh',
@@ -441,6 +623,36 @@ export const KNOWN_EXTERNAL: Adapter[] = [
     mechanism: 'plugin',
     translator: 'generic',
     capabilities: { promptSubmit: true },
+    capabilityMatrix: {
+      supportedHooks: [],
+      preExecutionBlock: 'host-policy',
+      postExecutionCapture: 'plugin',
+      contextInjection: 'exported-skill-only',
+      realtimeRevocation: 'next-session-export',
+      taskIsolation: 'external-replay-docker',
+      policyCompileTargets: ['opencode'],
+      supportsPreToolGuard: false,
+    },
+    degradation: [
+      {
+        capability: 'contextInjection',
+        limitation: 'opencode 2.x has no automatic context injection; the plugin records turns but does not inject recall into prompts.',
+        fallbackBehavior: 'Degrade to exporting skills under `.opencode/skill/` and use manual `nebis recall`; only 1.x supports NEBIS_OPENCODE_AUTO_RECALL=1.',
+        userAction: 'Run `nebis export --write --tool opencode` and `nebis recall <query>` manually in 2.x sessions.',
+      },
+      {
+        capability: 'preExecutionBlock',
+        limitation: 'No native hook surface and no PreToolUse guard; pre-execution control relies on compiled opencode host policy files.',
+        fallbackBehavior: 'Compile and wire the opencode policy artifact, and use external replay Docker isolation for untrusted commands.',
+        userAction: 'Apply the compiled opencode policy with `nebis export --apply-host-policy --write`.',
+      },
+      {
+        capability: 'postExecutionCapture',
+        limitation: 'Capture requires the @nebis/opencode plugin loaded by the host; there is no native hook capture path.',
+        fallbackBehavior: 'Install the plugin file with `nebis adapters --apply --tool opencode --write` and record at turn boundaries.',
+        userAction: 'Wire the opencode plugin and restart the host.',
+      },
+    ],
     packageName: '@nebis/opencode',
     exportTargets: { project: ['.opencode', 'skill'], user: ['.config', 'opencode', 'skill'] },
     // `adapters --apply` installs this file, so `doctor` has to look at the
@@ -457,6 +669,18 @@ export const KNOWN_EXTERNAL: Adapter[] = [
     ],
   },
 ]
+
+/** Single source of truth: lookup the capability matrix declared for a catalog host. */
+export function hostCapabilityMatrixOf(adapterId: string): HostCapabilityMatrix | null {
+  const adapter = [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].find((entry) => entry.id === adapterId)
+  return adapter?.capabilityMatrix ?? null
+}
+
+/** Single source of truth: lookup the degradation rules declared for a catalog host. */
+export function hostDegradationOf(adapterId: string): HostDegradationRule[] {
+  const adapter = [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].find((entry) => entry.id === adapterId)
+  return adapter?.degradation ?? []
+}
 
 /**
  * What has actually been exercised, by adapter id.

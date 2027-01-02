@@ -4,6 +4,7 @@
 import { DEFAULT_LOCALE } from './locale.js'
 import { categoryLabel } from './refusal.js'
 import { oneLine } from './util.js'
+import { renderObservabilityLines } from './observability.js'
 import type { ReportPayload } from './report-helpers.js'
 
 const PENDING_LISTED = 10
@@ -16,6 +17,8 @@ export function formatReport(report: ReportPayload): string {
   const lines = [
     `nebis report (${report.store.scope} scope, last ${report.days}d)`,
     `store ${oneLine(report.store.path)}  ·  kernel ${report.kernel.version}  ·  ${report.generatedAt}`,
+    '',
+    ...renderObservabilityLines(report.observability, { zh: locale === 'zh' }),
     '',
     `capture      ${capture.records} turns  ·  ${capture.learnable} learnable (${rate(capture.learnableRate)})` +
       `${capture.malformed > 0 ? `  ·  ${capture.malformed} unreadable` : ''}` +

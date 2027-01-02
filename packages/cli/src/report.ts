@@ -56,6 +56,7 @@ import {
 import { exists, nowIso, oneLine, readJsonl, sha256 } from './util.js'
 import { writeReport } from './report-html.js'
 import { formatReport } from './report-format.js'
+import { buildObservabilitySnapshot } from './observability.js'
 import { SkillAuditError, buildSkillAdmissionsReport } from './skill-admission-audit.js'
 import type { SkillAdmissionsReport } from './skill-admission-audit.js'
 import { buildAdmissionProvenance, signAdmissionProvenanceDsse } from './skill-admission.js'
@@ -562,6 +563,7 @@ export function buildReport(
       memory,
     },
     history,
+    observability: buildObservabilitySnapshot({ scope, cwd, home, config, now }),
     warnings: [...new Set(warnings)],
   }
   if (includeSkillAdmissions) {

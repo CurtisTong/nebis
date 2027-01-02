@@ -16,10 +16,12 @@ import { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 import { buildLifecycleOverview } from './lifecycle-flow.js'
 import { detectEnforcementTier } from './policy-compiler.js'
 import { explainEffectivePolicy } from './policy-presets.js'
+import { buildObservabilitySnapshot, renderObservabilityLines } from './observability.js'
 import { readQuarantinedSkills } from './skill-quarantine.js'
 import { readSkillLock } from './skill-lock.js'
 import { manualPolicies } from './govern-policy.js'
 import { defaultWriteScope, discoverProjectRoot, resolveConfig, resolutionOrder } from './scope.js'
+import { BASIC_CONFIG_KEYS, CONFIG_TIERS } from './risk-config.js'
 import { loadTeam } from './team.js'
 import { ValidationError, assertSkillFrontmatter } from './validate.js'
 import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposals, listSkills, orphanSkillDirs, memoryHash, droppedTurns, readBatch, readCounter, readMemory, readQueue, readSkill, readQueueSince, skillDir, showVersion, readReplayRun, readUsage, retireMemory, rollbackMemoryProposal, summarizeBatch, writeSkill } from './store.js'
@@ -267,8 +269,10 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
       quarantinedSkills: quarantinedNames.size,
     }
   })()
+  const observability = buildObservabilitySnapshot({ scope: activeScope, cwd, config })
   const payload: StatusPayload = {
     version: VERSION,
+    observability,
     scopes,
     activeScope,
     team: {
@@ -297,12 +301,16 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
     config,
     configErrors: configErrors(cwd),
     configWarnings: configValueWarnings(cwd),
+    configTiers: { ...CONFIG_TIERS },
+    basicConfigKeys: [...BASIC_CONFIG_KEYS],
   }
   out(
     payload,
     flags.json,
     chineseText(flags) ? statusTextZh(payload, activeRow) : [
       `nebis ${VERSION}`,
+      '',
+      ...renderObservabilityLines(observability, { zh: false }),
       '',
       ...scopes.map((s) => {
         // History rows are not pruned — `rollbackMemoryProposal` restores
@@ -340,6 +348,7 @@ export function cmdStatus(flags: CliFlags, cwd: string): void {
         : []),
       '',
       `counter: ${counter.n} task(s) since last reflection (${activeScope} scope)`,
+      `config tiers: ${Object.values(payload.configTiers ?? {}).filter((tier) => tier === 'basic').length} basic, ${Object.values(payload.configTiers ?? {}).filter((tier) => tier === 'advanced').length} advanced (${(payload.basicConfigKeys ?? []).join(', ')})`,
       ...(activeRow && (activeRow.tokens.in > 0 || activeRow.tokens.out > 0)
         ? [
             `tokens: ${activeRow.tokens.in} in / ${activeRow.tokens.out} out` +

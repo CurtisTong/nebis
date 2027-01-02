@@ -11,7 +11,16 @@
 import fs from 'node:fs'
 import path from 'node:path'
 
+import {
+  EVENT_OUTCOMES,
+  UNIFIED_EVENT_SCHEMA,
+  classifyEventTier,
+  createEventId,
+  normalizeUnifiedEvent,
+} from './event-protocol.js'
+import type { EventOutcome, EventTier, UnifiedEvent } from './event-protocol.js'
 import { DEFAULT_SECURITY_PRESET, normalizeSecurityPreset } from './policy-presets.js'
+import { readGuardEvents } from './pre-tool-guard.js'
 import { evaluateSkillCapabilities } from './skill-capabilities.js'
 import { canonicalJson } from './skill-deps.js'
 import { sha256, writeJsonAtomic } from './util.js'
@@ -39,6 +48,15 @@ export interface RuntimeEvent {
   target?: string
   detail?: string
   ts?: string
+  /** SPEC-44 additive `nebis-event/v1` fields (backward compatible). */
+  eventId?: string
+  sessionId?: string | null
+  host?: string
+  projectId?: string | null
+  eventType?: string
+  eventTier?: EventTier
+  outcome?: EventOutcome
+  evidence?: Record<string, unknown>
 }
 
 export interface AdvisoryFinding {
@@ -110,6 +128,13 @@ export interface RuntimeEvidenceSummary {
   events: number
 }
 
+export interface UnifiedEvidenceChainSummary {
+  total: number
+  byTier: { raw: number; normalized: number; inferred: number }
+  byOutcome: Record<string, number>
+  guardDenies: number
+}
+
 export interface RuntimeEvidenceEvaluation {
   schema: typeof RUNTIME_EVIDENCE_SCHEMA
   preset: SecurityPreset
@@ -120,6 +145,8 @@ export interface RuntimeEvidenceEvaluation {
   advisoryNotes: RuntimeAdvisoryNote[]
   advisoryFindings: AdvisoryFinding[]
   events: RuntimeEvent[]
+  unifiedEvents: UnifiedEvent[]
+  evidenceChainSummary: UnifiedEvidenceChainSummary
   summary: RuntimeEvidenceSummary
 }
 
@@ -352,6 +379,111 @@ function normalizeSource(value: unknown, kind: RuntimeEventKind): RuntimeEventSo
   return 'host'
 }
 
+function isEventTierValue(value: unknown): value is EventTier {
+  return value === 'raw' || value === 'normalized' || value === 'inferred'
+}
+
+function isEventOutcomeValue(value: unknown): value is EventOutcome {
+  return typeof value === 'string' && (EVENT_OUTCOMES as readonly string[]).includes(value)
+}
+
+function defaultRuntimeOutcome(kind: string): EventOutcome {
+  if (kind === 'mcp_tool_denied' || kind === 'taint_blocked') return 'deny'
+  if (kind === 'mcp_tool_authorized') return 'allow'
+  if (
+    kind === 'fs_read' ||
+    kind === 'fs_write' ||
+    kind === 'net_egress' ||
+    kind === 'exec' ||
+    kind === 'secret_access' ||
+    kind === 'l2_escalate' ||
+    kind === 'l3_finding'
+  ) {
+    return 'observed'
+  }
+  return 'unknown'
+}
+
+/**
+ * SPEC-44: project a runtime evidence event into `nebis-event/v1`, preserving
+ * any already-supplied unified fields and filling safe defaults otherwise.
+ */
+export function runtimeEventToUnifiedEvent(
+  event: RuntimeEvent,
+  defaults: { host?: string; projectId?: string | null } = {},
+): UnifiedEvent {
+  const raw = (plainObject(event) ? event : {}) as RuntimeEvent
+  const source = stringValue(raw.source) ?? 'unknown'
+  const kind = stringValue(raw.kind) ?? 'unknown'
+  const host =
+    stringValue(raw.host) ??
+    stringValue(defaults?.host) ??
+    (source !== '' ? source : 'unknown')
+  const projectId =
+    raw.projectId !== undefined
+      ? stringValue(raw.projectId)
+      : defaults?.projectId !== undefined
+        ? stringValue(defaults.projectId)
+        : null
+  const eventType = stringValue(raw.eventType) ?? `runtime.${kind}`
+  const timestamp = stringValue(raw.ts) ?? new Date().toISOString()
+  const sessionId = raw.sessionId !== undefined ? stringValue(raw.sessionId) : null
+  const eventTier = isEventTierValue(raw.eventTier)
+    ? raw.eventTier
+    : classifyEventTier(source, kind)
+  const outcome = isEventOutcomeValue(raw.outcome) ? raw.outcome : defaultRuntimeOutcome(kind)
+  const eventId =
+    stringValue(raw.eventId) ??
+    createEventId([
+      'runtime-event',
+      source,
+      kind,
+      typeof raw.skill === 'string' ? raw.skill : '',
+      typeof raw.target === 'string' ? raw.target : '',
+      typeof raw.detail === 'string' ? raw.detail : '',
+      typeof raw.ts === 'string' ? raw.ts : '',
+      sessionId ?? '',
+    ])
+  const evidence: Record<string, unknown> = {
+    ...(plainObject(raw.evidence) ? raw.evidence : {}),
+    kind,
+    skill: typeof raw.skill === 'string' ? raw.skill : '',
+    ...(typeof raw.target === 'string' ? { target: raw.target } : {}),
+    ...(typeof raw.detail === 'string' ? { detail: raw.detail } : {}),
+    source,
+  }
+  return normalizeUnifiedEvent({
+    schema: UNIFIED_EVENT_SCHEMA,
+    eventId,
+    sessionId,
+    host,
+    projectId,
+    eventType,
+    timestamp,
+    source,
+    eventTier,
+    evidence,
+    outcome,
+  })
+}
+
+export function summarizeUnifiedEvents(events: readonly UnifiedEvent[]): UnifiedEvidenceChainSummary {
+  const byTier = { raw: 0, normalized: 0, inferred: 0 }
+  const byOutcome: Record<string, number> = Object.fromEntries(
+    EVENT_OUTCOMES.map((outcome) => [outcome, 0]),
+  )
+  let guardDenies = 0
+  for (const event of events) {
+    if (!event) continue
+    if (event.eventTier === 'raw') byTier.raw += 1
+    else if (event.eventTier === 'normalized') byTier.normalized += 1
+    else byTier.inferred += 1
+    byOutcome[event.outcome] = (byOutcome[event.outcome] ?? 0) + 1
+    if (event.outcome === 'deny') guardDenies += 1
+  }
+  return { total: events.length, byTier, byOutcome, guardDenies }
+}
+
 function targetFromEvent(raw: Record<string, unknown>, kind: RuntimeEventKind): string | undefined {
   const direct = [
     raw.target,
@@ -414,6 +546,28 @@ function normalizeEvent(raw: unknown): RuntimeEvent | null {
   if (!skill) {
     skill = extractSkill(target, raw.path, raw.file, raw.artifact, raw.uri)
   }
+  const eventId = stringValue(raw.eventId) ?? stringValue(raw.event_id) ?? undefined
+  const rawSession = raw.sessionId ?? raw.session_id
+  const sessionId =
+    rawSession === null
+      ? null
+      : stringValue(rawSession) !== null
+        ? stringValue(rawSession)
+        : undefined
+  const host = stringValue(raw.host) ?? undefined
+  const rawProject = raw.projectId ?? raw.project_id
+  const projectId =
+    rawProject === null
+      ? null
+      : stringValue(rawProject) !== null
+        ? stringValue(rawProject)
+        : undefined
+  const eventType = stringValue(raw.eventType) ?? stringValue(raw.event_type) ?? undefined
+  const eventTierRaw = raw.eventTier ?? raw.event_tier
+  const eventTier = isEventTierValue(eventTierRaw) ? eventTierRaw : undefined
+  const outcomeRaw = raw.outcome
+  const outcome = isEventOutcomeValue(outcomeRaw) ? outcomeRaw : undefined
+  const evidence = plainObject(raw.evidence) ? { ...raw.evidence } : undefined
   return {
     source: normalizeSource(raw.source ?? raw.origin ?? raw.producer, kind),
     skill: skill ?? '',
@@ -421,6 +575,14 @@ function normalizeEvent(raw: unknown): RuntimeEvent | null {
     ...(target !== undefined ? { target } : {}),
     ...(detail !== undefined ? { detail } : {}),
     ...(ts !== undefined ? { ts } : {}),
+    ...(eventId !== undefined ? { eventId } : {}),
+    ...(sessionId !== undefined ? { sessionId } : {}),
+    ...(host !== undefined ? { host } : {}),
+    ...(projectId !== undefined ? { projectId } : {}),
+    ...(eventType !== undefined ? { eventType } : {}),
+    ...(eventTier !== undefined ? { eventTier } : {}),
+    ...(outcome !== undefined ? { outcome } : {}),
+    ...(evidence !== undefined ? { evidence } : {}),
   }
 }
 
@@ -1452,6 +1614,8 @@ export function evaluateRuntimeEvidence({
   const conformant = skillResults.filter((result) => result.runtimeConformance === 'observed-conformant').length
   const violationCount = skillResults.filter((result) => result.runtimeConformance === 'observed-violation').length
   const unobserved = skillResults.length - observed
+  const unifiedEvents = normalizedEvents.map((event) => runtimeEventToUnifiedEvent(event))
+  const evidenceChainSummary = summarizeUnifiedEvents(unifiedEvents)
   return {
     schema: RUNTIME_EVIDENCE_SCHEMA,
     preset,
@@ -1462,6 +1626,8 @@ export function evaluateRuntimeEvidence({
     advisoryNotes,
     advisoryFindings: normalizedAdvisoryFindings,
     events: normalizedEvents,
+    unifiedEvents,
+    evidenceChainSummary,
     summary: {
       skills: skillResults.length,
       observed,
@@ -1531,4 +1697,73 @@ export function readIngestedRuntimeEvidence(storeRoot: string): IngestedRuntimeE
   } catch {
     return null
   }
+}
+
+function latestRuntimeEvidenceRecord(storeRoot: string): Record<string, unknown> | null {
+  const dir = runtimeEvidenceDir(storeRoot)
+  const candidates: string[] = []
+  const latest = path.join(dir, 'latest.json')
+  try {
+    if (fs.existsSync(latest)) candidates.push(latest)
+  } catch {
+    /* ignore */
+  }
+  try {
+    const stamped = fs
+      .readdirSync(dir)
+      .filter((name) => /^evidence-.*\.json$/.test(name))
+      .sort()
+      .reverse()
+    for (const name of stamped) candidates.push(path.join(dir, name))
+  } catch {
+    /* missing directory is an empty chain */
+  }
+  for (const file of candidates) {
+    try {
+      const parsed: unknown = JSON.parse(fs.readFileSync(file, 'utf8'))
+      if (plainObject(parsed)) return parsed
+    } catch {
+      /* try the next snapshot */
+    }
+  }
+  return null
+}
+
+/**
+ * SPEC-44: aggregate the most recent `evidence/*.json` runtime events and
+ * `guard-events.jsonl` into one chronological `UnifiedEvent` stream.
+ */
+export function readRuntimeEvidenceChain(storeRoot: string): UnifiedEvent[] {
+  if (typeof storeRoot !== 'string' || storeRoot.trim() === '') return []
+  const events: UnifiedEvent[] = []
+  try {
+    const record = latestRuntimeEvidenceRecord(storeRoot)
+    if (record) {
+      const rawEvents: unknown[] = Array.isArray(record.events)
+        ? record.events
+        : plainObject(record.evaluation) && Array.isArray(record.evaluation.events)
+          ? record.evaluation.events
+          : []
+      for (const rawEvent of rawEvents) {
+        const normalized = normalizeEvent(rawEvent)
+        if (normalized) events.push(runtimeEventToUnifiedEvent(normalized))
+      }
+    }
+  } catch {
+    /* malformed evidence snapshot contributes no events */
+  }
+  try {
+    events.push(...readGuardEvents(storeRoot))
+  } catch {
+    /* guard events are best-effort evidence */
+  }
+  return events
+    .map((event, index) => ({ event, index }))
+    .sort((a, b) => {
+      const ta = Date.parse(a.event.timestamp)
+      const tb = Date.parse(b.event.timestamp)
+      if (Number.isFinite(ta) && Number.isFinite(tb) && ta !== tb) return ta - tb
+      return a.index - b.index
+    })
+    .map((entry) => entry.event)
 }

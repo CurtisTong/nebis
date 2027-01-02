@@ -13,6 +13,7 @@ import type { QueueSummary } from './views.js'
 import type { SkillAdmissionsReport } from './skill-admission-audit.js'
 import type { AdmissionDecisionRecord } from './skill-admission.js'
 import type { MemoryRecord, StoredProposal, UsageRecord } from './store.js'
+import type { ObservabilitySnapshot } from './observability.js'
 
 export interface CategoryRow {
   category: string
@@ -136,6 +137,7 @@ export interface ReportPayload {
     memory: Record<string, number>
   }
   history: HistoryReport
+  observability: ObservabilitySnapshot
   warnings: string[]
   skillAdmissions?: SkillAdmissionsReport
   provenance?: {

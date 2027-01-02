@@ -1242,3 +1242,171 @@ export function mergeStrictTeamPolicy(parentPolicy: unknown, childPolicy: unknow
   }
   return merged
 }
+
+/** One child field overridden by a stricter parent during monotonic inheritance. */
+export interface PolicyTighteningConflict {
+  field: string
+  parentValue: unknown
+  childValue: unknown
+  effectiveValue: unknown
+  reason: 'monotonic-tighten'
+}
+
+const PRESET_STRICTNESS: Record<SecurityPreset, number> = { strict: 3, balanced: 2, permissive: 1 }
+
+/**
+ * Enumerate the fields where a parent policy monotonically tightened (overrode)
+ * a child value during strict inheritance. Used by `remote team validate
+ * --explain` to explain conflict rulings without altering merge semantics.
+ */
+export function policyTighteningConflicts(parentPolicy: unknown, childPolicy: unknown): PolicyTighteningConflict[] {
+  const parent = canonicalTeamPolicy(parentPolicy)
+  const child = canonicalTeamPolicy(childPolicy)
+  const merged = mergeStrictTeamPolicy(parent, child)
+  const out: PolicyTighteningConflict[] = []
+  const add = (
+    field: string,
+    parentValue: unknown,
+    childValue: unknown,
+    effectiveValue: unknown,
+    tightened: boolean,
+  ) => {
+    if (!tightened) return
+    if (JSON.stringify(parentValue) === JSON.stringify(childValue)) return
+    out.push({
+      field,
+      parentValue: parentValue ?? null,
+      childValue: childValue ?? null,
+      effectiveValue: effectiveValue ?? null,
+      reason: 'monotonic-tighten',
+    })
+  }
+  const parentPreset = parent.preset
+  const childPreset = child.preset
+  add(
+    'preset',
+    parentPreset,
+    childPreset,
+    merged.preset,
+    Boolean(parentPreset && (!childPreset || PRESET_STRICTNESS[parentPreset] > PRESET_STRICTNESS[childPreset])),
+  )
+  add(
+    'autoMergeMemoryAdd',
+    parent.autoMergeMemoryAdd,
+    child.autoMergeMemoryAdd,
+    merged.autoMergeMemoryAdd,
+    parent.autoMergeMemoryAdd === false && child.autoMergeMemoryAdd === true,
+  )
+  add(
+    'publish.enabled',
+    parent.publish.enabled,
+    child.publish.enabled,
+    merged.publish.enabled,
+    parent.publish.enabled === false && child.publish.enabled === true,
+  )
+  add(
+    'publish.allowSkills',
+    parent.publish.allowSkills,
+    child.publish.allowSkills,
+    merged.publish.allowSkills,
+    parent.publish.allowSkills === false && child.publish.allowSkills === true,
+  )
+  add(
+    'replay.requireImageDigest',
+    parent.replay.requireImageDigest,
+    child.replay.requireImageDigest,
+    merged.replay.requireImageDigest,
+    parent.replay.requireImageDigest === true && child.replay.requireImageDigest === false,
+  )
+  add(
+    'replay.requireIsolation',
+    parent.replay.requireIsolation,
+    child.replay.requireIsolation,
+    merged.replay.requireIsolation,
+    parent.replay.requireIsolation === true && child.replay.requireIsolation === false,
+  )
+  for (const field of ['requireDigest', 'requirePackageDigest', 'requireMandatoryDigest', 'requireSignature'] as const) {
+    const parentValue = parent.skills?.[field] === true
+    const childValue = child.skills?.[field] === true
+    const effectiveValue = merged.skills?.[field] === true
+    add(
+      `skills.${field}`,
+      parentValue,
+      childValue,
+      effectiveValue,
+      parentValue && !childValue,
+    )
+  }
+  const parentStatic = parent.skills?.staticFindings ?? 'warn'
+  const childStatic = child.skills?.staticFindings ?? 'warn'
+  add(
+    'skills.staticFindings',
+    parentStatic,
+    childStatic,
+    merged.skills?.staticFindings ?? 'warn',
+    parent.skills?.staticFindings === 'block' && child.skills?.staticFindings !== 'block',
+  )
+  const parentVerification = parent.skills?.verification
+  const childVerification = child.skills?.verification
+  add(
+    'skills.verification',
+    parentVerification,
+    childVerification,
+    merged.skills?.verification,
+    parentVerification === 'replay' && childVerification !== 'replay',
+  )
+  const parentAge = parent.skills?.revocationMaxAgeHours
+  const childAge = child.skills?.revocationMaxAgeHours
+  const effectiveAge = merged.skills?.revocationMaxAgeHours
+  add(
+    'skills.revocationMaxAgeHours',
+    parentAge,
+    childAge,
+    effectiveAge,
+    typeof parentAge === 'number' && parentAge > 0 &&
+      effectiveAge === parentAge &&
+      (childAge === undefined || childAge === 0 || parentAge < childAge),
+  )
+  const parentAllowed = parent.skills?.allowedSkills
+  const childAllowed = child.skills?.allowedSkills
+  const effectiveAllowed = merged.skills?.allowedSkills
+  add(
+    'skills.allowedSkills',
+    parentAllowed,
+    childAllowed,
+    effectiveAllowed,
+    parentAllowed !== undefined &&
+      (childAllowed === undefined || JSON.stringify(effectiveAllowed ?? []) !== JSON.stringify(childAllowed)),
+  )
+  const parentDenied = parent.skills?.deniedSkills
+  const childDenied = child.skills?.deniedSkills
+  add(
+    'skills.deniedSkills',
+    parentDenied,
+    childDenied,
+    merged.skills?.deniedSkills,
+    Array.isArray(parentDenied) && parentDenied.some((name) => !(childDenied ?? []).includes(name)),
+  )
+  const parentDeniedKeys = parent.skills?.deniedPublicKeys
+  const childDeniedKeys = child.skills?.deniedPublicKeys
+  add(
+    'skills.deniedPublicKeys',
+    parentDeniedKeys,
+    childDeniedKeys,
+    merged.skills?.deniedPublicKeys,
+    Array.isArray(parentDeniedKeys) && parentDeniedKeys.some((key) => !(childDeniedKeys ?? []).includes(key)),
+  )
+  const parentTrusted = parent.skills?.trustedPublicKeys
+  const childTrusted = child.skills?.trustedPublicKeys
+  const effectiveTrusted = merged.skills?.trustedPublicKeys
+  add(
+    'skills.trustedPublicKeys',
+    parentTrusted,
+    childTrusted,
+    effectiveTrusted,
+    Array.isArray(parentTrusted) &&
+      (childTrusted === undefined ||
+        childTrusted.some((key) => !(effectiveTrusted ?? []).includes(key))),
+  )
+  return out
+}

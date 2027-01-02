@@ -12,6 +12,12 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
+import {
+  UNIFIED_EVENT_SCHEMA,
+  createEventId,
+  normalizeUnifiedEvent,
+} from './event-protocol.js'
+import type { EventOutcome, UnifiedEvent } from './event-protocol.js'
 import { DEFAULT_SECURITY_PRESET, normalizeSecurityPreset } from './policy-presets.js'
 import type { SecurityPreset } from './policy-presets.js'
 import { readQuarantinedSkills, readRevokedTokens } from './skill-quarantine.js'
@@ -663,7 +669,13 @@ export function evaluatePreToolUse(
 export function recordGuardEvent(
   storeRoot: string,
   evaluation: PreToolGuardEvaluation,
-  options: { session?: unknown; home?: string; cwd?: string } = {},
+  options: {
+    session?: unknown
+    home?: string
+    cwd?: string
+    host?: unknown
+    projectId?: unknown
+  } = {},
 ): void {
   try {
     if (!evaluation || (evaluation.decision !== 'deny' && evaluation.decision !== 'ask')) return
@@ -675,28 +687,175 @@ export function recordGuardEvent(
     const sessionRaw =
       typeof opts.session === 'string' && opts.session.trim() !== '' ? opts.session.trim() : null
     const session = sessionRaw === null ? null : truncateText(redactText(sessionRaw, redactOpts), 128)
-    const row = {
-      schema: PRE_TOOL_GUARD_SCHEMA,
-      ts: new Date().toISOString(),
+    const hostRaw =
+      typeof opts.host === 'string' && opts.host.trim() !== '' ? opts.host.trim() : 'unknown'
+    const host = truncateText(redactText(hostRaw, redactOpts), 64)
+    const projectRaw =
+      typeof opts.projectId === 'string' && opts.projectId.trim() !== ''
+        ? opts.projectId.trim()
+        : null
+    const projectId =
+      projectRaw === null ? null : truncateText(redactText(projectRaw, redactOpts), 128)
+    const ts = new Date().toISOString()
+    const reason =
+      evaluation.reason === null
+        ? null
+        : truncateText(redactText(evaluation.reason, redactOpts), 240)
+    const target =
+      evaluation.target === null || evaluation.target === undefined
+        ? null
+        : truncateText(redactText(evaluation.target, redactOpts), 160)
+    const toolName = evaluation.toolName || null
+    const outcome: EventOutcome =
+      evaluation.decision === 'deny' ? 'deny' : evaluation.decision === 'ask' ? 'ask' : 'allow'
+    const eventId = createEventId([
+      'pre-tool-guard',
+      ts,
+      evaluation.decision,
+      evaluation.code ?? '',
+      toolName ?? '',
+      evaluation.skill ?? '',
+      target ?? '',
+      session ?? '',
+    ])
+    const evidence: Record<string, unknown> = {
       decision: evaluation.decision,
       code: evaluation.code,
-      reason:
-        evaluation.reason === null
-          ? null
-          : truncateText(redactText(evaluation.reason, redactOpts), 240),
+      reason,
       preset: evaluation.preset,
-      toolName: evaluation.toolName || null,
-      tool: evaluation.toolName || null,
+      toolName,
+      tool: toolName,
       skill: evaluation.skill,
-      target:
-        evaluation.target === null || evaluation.target === undefined
-          ? null
-          : truncateText(redactText(evaluation.target, redactOpts), 160),
+      target,
+      session,
+    }
+    const row = {
+      // nebis-event/v1 core projection
+      schema: UNIFIED_EVENT_SCHEMA,
+      eventId,
+      sessionId: session,
+      host,
+      projectId,
+      eventType: 'guard.pre_tool_use',
+      timestamp: ts,
+      source: 'pre-tool-guard',
+      eventTier: 'normalized',
+      evidence,
+      outcome,
+      // Legacy guard-event fields kept for backward-compatible readers.
+      ts,
+      decision: evaluation.decision,
+      code: evaluation.code,
+      reason,
+      preset: evaluation.preset,
+      toolName,
+      tool: toolName,
+      skill: evaluation.skill,
+      target,
       session,
     }
     fs.mkdirSync(dir, { recursive: true })
     fs.appendFileSync(file, `${JSON.stringify(row)}\n`, { encoding: 'utf8', mode: 0o600 })
   } catch {
     /* evidence logging must never break the host turn */
+  }
+}
+
+/**
+ * Read `<storeRoot>/evidence/guard-events.jsonl` as normalized `UnifiedEvent`
+ * rows. Legacy guard rows without the `nebis-event/v1` fields are projected;
+ * malformed lines and unreadable files are ignored.
+ */
+export function readGuardEvents(storeRoot: string): UnifiedEvent[] {
+  try {
+    if (typeof storeRoot !== 'string' || storeRoot.trim() === '') return []
+    const file = path.join(storeRoot, 'evidence', 'guard-events.jsonl')
+    if (!fs.existsSync(file)) return []
+    const text = fs.readFileSync(file, 'utf8')
+    const events: UnifiedEvent[] = []
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (trimmed === '') continue
+      try {
+        const parsed: unknown = JSON.parse(trimmed)
+        if (!plainObject(parsed)) continue
+        const decision = typeof parsed.decision === 'string' ? parsed.decision : null
+        const legacyOutcome =
+          decision === 'deny'
+            ? 'deny'
+            : decision === 'ask'
+              ? 'ask'
+              : decision === 'allow'
+                ? 'allow'
+                : 'unknown'
+        const legacyEvidence: Record<string, unknown> = {
+          decision: parsed.decision ?? null,
+          code: parsed.code ?? null,
+          reason: parsed.reason ?? null,
+          preset: parsed.preset ?? null,
+          toolName: parsed.toolName ?? parsed.tool ?? null,
+          tool: parsed.tool ?? null,
+          skill: parsed.skill ?? null,
+          target: parsed.target ?? null,
+          session: parsed.session ?? null,
+        }
+        const evidence = plainObject(parsed.evidence) ? parsed.evidence : legacyEvidence
+        const timestamp =
+          typeof parsed.timestamp === 'string' && parsed.timestamp.trim() !== ''
+            ? parsed.timestamp
+            : typeof parsed.ts === 'string' && parsed.ts.trim() !== ''
+              ? parsed.ts
+              : new Date(0).toISOString()
+        const legacyEventId = createEventId([
+          'pre-tool-guard-legacy',
+          timestamp,
+          decision ?? '',
+          typeof parsed.code === 'string' ? parsed.code : '',
+          typeof parsed.toolName === 'string' ? parsed.toolName : typeof parsed.tool === 'string' ? parsed.tool : '',
+          typeof parsed.skill === 'string' ? parsed.skill : '',
+          typeof parsed.target === 'string' ? parsed.target : '',
+          typeof parsed.session === 'string' ? parsed.session : '',
+        ])
+        const event = normalizeUnifiedEvent({
+          schema: UNIFIED_EVENT_SCHEMA,
+          eventId:
+            typeof parsed.eventId === 'string' && parsed.eventId.trim() !== ''
+              ? parsed.eventId
+              : legacyEventId,
+          sessionId:
+            typeof parsed.sessionId === 'string'
+              ? parsed.sessionId
+              : typeof parsed.session === 'string'
+                ? parsed.session
+                : null,
+          host: typeof parsed.host === 'string' && parsed.host.trim() !== '' ? parsed.host : 'unknown',
+          projectId: typeof parsed.projectId === 'string' ? parsed.projectId : null,
+          eventType:
+            typeof parsed.eventType === 'string' && parsed.eventType.trim() !== ''
+              ? parsed.eventType
+              : 'guard.pre_tool_use',
+          timestamp,
+          source:
+            typeof parsed.source === 'string' && parsed.source.trim() !== ''
+              ? parsed.source
+              : 'pre-tool-guard',
+          eventTier:
+            parsed.eventTier === undefined || parsed.eventTier === null
+              ? 'normalized'
+              : (parsed.eventTier as UnifiedEvent['eventTier']),
+          evidence,
+          outcome:
+            parsed.outcome === undefined || parsed.outcome === null
+              ? legacyOutcome
+              : (parsed.outcome as UnifiedEvent['outcome']),
+        })
+        events.push(event)
+      } catch {
+        /* skip torn/foreign lines: readGuardEvents is best-effort */
+      }
+    }
+    return events
+  } catch {
+    return []
   }
 }

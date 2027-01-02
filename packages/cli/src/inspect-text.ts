@@ -18,6 +18,8 @@ import { MACHINE_LOCAL_ENTRIES, acquireStoreLock, batchAge, layout, listProposal
 import { conflictMarker, exists, oneLine, today, readJsonl, resolveOnPath } from './util.js'
 import { KERNEL_ROOT, VERSION, loadConfig, out, resolvedScope } from './cli-core.js'
 import { renderSkillTrustLines } from './skill-trust.js'
+import { renderObservabilityLines } from './observability.js'
+import type { ObservabilitySnapshot } from './observability.js'
 import { doctorAdvice, renderDiagnosisLines } from './doctor-diagnosis.js'
 import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScopes, rollbackMergedProposal, skillDescriptionSources, skillDescriptionUsage } from './views.js'
 import type { BatchRecord, BatchSummary, DiagnosticEntry, DoctorAdapterRow, DoctorBudget, DoctorDefects, DoctorTextZhInput, ProblemSummary, SkillTrustView } from './inspect-shared.js'
@@ -136,6 +138,9 @@ export interface StatusPayload {
   config: ResolvedConfig
   configErrors: StatusConfigError[]
   configWarnings: StatusConfigWarning[]
+  configTiers?: Record<string, 'basic' | 'advanced'>
+  basicConfigKeys?: string[]
+  observability?: ObservabilitySnapshot
 }
 
 export const scopeLabels: Record<string, string> = { project: '项目', user: '用户', builtin: '内置', team: '团队' }
@@ -150,6 +155,7 @@ export function statusTextZh(data: StatusPayload, activeRow: StatusScopeRow | nu
   const { tokens, drops } = (activeRow ?? {}) as Partial<StatusScopeRow>
   return [
     `nebis ${VERSION} · 运行状态`,
+    ...renderObservabilityLines(data.observability, { zh: true }),
     ...scopes.map((s) => {
       const { active, expired, scheduled } = s.memoryLifecycle
       const history = s.memoryRows - active - expired - scheduled
@@ -171,13 +177,14 @@ export function statusTextZh(data: StatusPayload, activeRow: StatusScopeRow | nu
 
 export { doctorAdvice }
 
-export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics = [] }: DoctorTextZhInput): string {
+export function doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust, diagnostics = [], observability = null }: DoctorTextZhInput): string {
   const states: Record<string, string> = { live: '已收到记录', configured: '已配置', 'configured-never-triggered': '已配置，保留期内无记录', 'configured-mcp-awaiting-use': '已配置，等待首次写入', 'mcp-config-invalid': '配置无效', 'present-but-unconfigured': '未配置', 'plugin-not-installed': '插件未安装', 'plugin-installed-unconfigured': '插件已安装，未配置', absent: '未检测到' }
   return [
     `nebis ${VERSION} · 本地诊断`,
     `适配器  ${rows.length - defects.pluginNotInstalled.length}/${rows.length} 可用`,
     `问题  ${problemSummary.total} 项`,
     `PATH  ${kernelOnPath ?? '未找到 nebis'}`,
+    ...renderObservabilityLines(observability, { zh: true }),
     team.configured && `团队知识  ${team.usable ? `${team.manifest!.name}，${team.skills.length} 个技能` : '不可用'}  ${team.root}`,
     ...rows.map((r) => `${r.label}  ${r.supportLevel ?? 'unverified'}  ${r.tier ?? '—'}  ${r.packageVersion ?? '-'}  验证 ${r.verified}/4  ${states[r.verdict] ?? r.verdict}${r.lastSeen ? `  最后记录 ${r.lastSeen}` : ''}`),
     `技能  可见 ${budget.skills} 个，描述占用 ${budget.descPct.toFixed(2)}% / ${budget.descBudgetPct}%${budget.descOver ? ' 超出预算' : ''}`,

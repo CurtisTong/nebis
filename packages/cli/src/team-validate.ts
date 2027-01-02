@@ -31,6 +31,13 @@ import {
 } from './team.js'
 import { verifyTeamNodeSignatureResult } from './team-signature.js'
 import { explainEffectivePolicy, type EffectivePolicyExplanation } from './policy-presets.js'
+import {
+  mergeStrictTeamPolicy,
+  policyTighteningConflicts,
+  type CanonicalTeamPolicy,
+  type PolicyTighteningConflict,
+  type TeamSkillExemption,
+} from './team-policy.js'
 import type { CliFlags } from './types.js'
 import { oneLine } from './util.js'
 
@@ -58,6 +65,50 @@ export interface ValidateTeamRepoInput {
   cwd?: string
 }
 
+export interface PolicyInheritanceLayer {
+  id: string
+  teamId: string
+  manifestId: string
+  name: string
+  source: string
+  role: 'child' | 'parent'
+  inherited: boolean
+  policyHash: string
+}
+
+export interface PolicyExemptionIntersection {
+  skill: string
+  code: string
+  approvedBy: string
+  approvedAt: string
+  expiresAt: string
+  ticket?: string
+  sources: string[]
+}
+
+export interface PolicyRevocationPropagation {
+  name: string
+  skill: string
+  status: 'revoked' | 'tombstone'
+  source: string | null
+  sourceTeamId: string | null
+  from: string | null
+  to: string
+  inherited: boolean
+  version: string | null
+  sha256: string | null
+  packageDigest: string | null
+  revokedAt: string | null
+  versioned: boolean
+}
+
+export interface PolicyInheritance {
+  chain: PolicyInheritanceLayer[]
+  tighteningConflicts: PolicyTighteningConflict[]
+  exemptionIntersection: PolicyExemptionIntersection[]
+  revocationPropagation: PolicyRevocationPropagation[]
+}
+
 export interface ValidateTeamPayload {
   ok: boolean
   dir: string
@@ -70,6 +121,7 @@ export interface ValidateTeamPayload {
   warnings: TeamValidationProblem[]
   skillTrust: unknown
   policyExplanation?: EffectivePolicyExplanation
+  policyInheritance?: PolicyInheritance
 }
 
 export interface ValidateTeamResult {
@@ -361,6 +413,128 @@ function validatePage({
     }
   }
   return errors
+}
+
+interface InternalPolicyLayer {
+  id: string
+  name: string
+  policy: CanonicalTeamPolicy
+  revocations: ReturnType<typeof manifestRevocations>
+}
+
+function resolveTeamPath(value: string, base: string): string {
+  return path.resolve(base, value.startsWith('~/') ? path.join(os.homedir(), value.slice(2)) : value)
+}
+
+function collectPolicyLayers(
+  rootDir: string,
+  manifest: TeamManifestData,
+  depth: number = 0,
+  visited: Set<string> = new Set(),
+): { layers: InternalPolicyLayer[]; effective: CanonicalTeamPolicy; tightening: PolicyTighteningConflict[] } {
+  let canonical = rootDir
+  try {
+    canonical = fs.realpathSync(rootDir)
+  } catch {
+    /* missing roots are reported by the main validator */
+  }
+  const nextVisited = new Set(visited)
+  if (!nextVisited.has(canonical)) nextVisited.add(canonical)
+  const own: InternalPolicyLayer = {
+    id: manifest.id,
+    name: manifest.name,
+    policy: manifest.policy,
+    revocations: manifestRevocations(manifest),
+  }
+  const parentLayers: InternalPolicyLayer[] = []
+  const tightening: PolicyTighteningConflict[] = []
+  let effective = manifest.policy
+  for (const rel of manifest.extends ?? []) {
+    if (depth >= 4) break
+    const parentDir = resolveTeamPath(rel, rootDir)
+    let parentReal = parentDir
+    try {
+      parentReal = fs.realpathSync(parentDir)
+    } catch {
+      continue
+    }
+    if (nextVisited.has(parentReal)) continue
+    const { manifest: parentManifest } = readManifest(parentDir)
+    if (!parentManifest) continue
+    const parent = collectPolicyLayers(parentDir, parentManifest, depth + 1, nextVisited)
+    tightening.push(...parent.tightening)
+    tightening.push(...policyTighteningConflicts(parent.effective, effective))
+    effective = mergeStrictTeamPolicy(parent.effective, effective)
+    parentLayers.push(...parent.layers)
+  }
+  return { layers: [own, ...parentLayers], effective, tightening }
+}
+
+function buildPolicyInheritance(
+  rootDir: string,
+  manifest: TeamManifestData,
+): PolicyInheritance {
+  const collected = collectPolicyLayers(rootDir, manifest)
+  const chain: PolicyInheritanceLayer[] = collected.layers.map((layer, index) => ({
+    id: layer.id,
+    teamId: layer.id,
+    manifestId: layer.id,
+    name: layer.name,
+    source: layer.id,
+    role: index === 0 ? 'child' : 'parent',
+    inherited: index > 0,
+    policyHash: teamPolicyHash(layer.policy),
+  }))
+  const exemptions: TeamSkillExemption[] = collected.effective.skills?.exemptions ?? []
+  const exemptionIntersection: PolicyExemptionIntersection[] = exemptions.map((exemption) => {
+    const serialized = JSON.stringify(exemption)
+    const sources = collected.layers
+      .filter((layer) =>
+        (layer.policy.skills?.exemptions ?? []).some((entry) => JSON.stringify(entry) === serialized))
+      .map((layer) => layer.id)
+    return {
+      skill: exemption.skill,
+      code: exemption.code,
+      approvedBy: exemption.approvedBy,
+      approvedAt: exemption.approvedAt,
+      expiresAt: exemption.expiresAt,
+      ...(exemption.ticket ? { ticket: exemption.ticket } : {}),
+      sources,
+    }
+  })
+  const propagated = new Map<string, PolicyRevocationPropagation>()
+  for (const layer of collected.layers.slice(1)) {
+    for (const entry of layer.revocations) {
+      const source = entry.sourceTeamId ?? layer.id
+      const status = entry.status === 'tombstone' ? 'tombstone' : 'revoked'
+      const revokedAt = entry.revokedAt ?? entry.since ?? null
+      const key = [entry.name, entry.version ?? '', entry.sha256 ?? '', entry.packageDigest ?? '', status, source].join('|')
+      if (propagated.has(key)) continue
+      propagated.set(key, {
+        name: entry.name,
+        skill: entry.name,
+        status,
+        source,
+        sourceTeamId: source,
+        from: source,
+        to: manifest.id,
+        inherited: true,
+        version: entry.version ?? null,
+        sha256: entry.sha256 ?? null,
+        packageDigest: entry.packageDigest ?? null,
+        revokedAt,
+        versioned: Boolean(entry.version || entry.sha256 || entry.packageDigest),
+      })
+    }
+  }
+  const revocationPropagation = [...propagated.values()]
+    .sort((a, b) => a.name.localeCompare(b.name) || String(a.source).localeCompare(String(b.source)))
+  return {
+    chain,
+    tighteningConflicts: collected.tightening,
+    exemptionIntersection,
+    revocationPropagation,
+  }
 }
 
 export function validateTeamRepo({
@@ -662,6 +836,7 @@ export function validateTeamRepo({
   }
   if (explain) {
     payload.policyExplanation = explainEffectivePolicy({ teamPolicy: effectivePolicy })
+    payload.policyInheritance = buildPolicyInheritance(root, manifest)
   }
   return {
     ok: errors.length === 0,
@@ -766,6 +941,28 @@ export function cmdRemoteTeam(flags: CliFlags, args: string[], cwd: string, env:
               `  ${'revocationMaxAgeHours'.padEnd(24)} ${'—'.padEnd(20)} ${overrideFor('revocationMaxAgeHours').padEnd(28)} ${String(explanation.revocationMaxAgeHours)}`,
             ]
           : []),
+      )
+    }
+    const inheritance = payload.policyInheritance
+    if (inheritance) {
+      const value = (input: unknown) => input === null || input === undefined
+        ? 'null'
+        : typeof input === 'string' ? input : JSON.stringify(input)
+      lines.push(
+        '',
+        'policy inheritance (policyInheritance):',
+        `  chain: ${inheritance.chain.map((layer) => `${layer.id}(${layer.role})`).join(' -> ') || '—'}`,
+        '  tighteningConflicts:',
+        ...(inheritance.tighteningConflicts.length === 0
+          ? ['    none']
+          : inheritance.tighteningConflicts.map((item) =>
+              `    ${item.field}: parent=${value(item.parentValue)} child=${value(item.childValue)} effective=${value(item.effectiveValue)} (${item.reason})`)),
+        `  exemptionIntersection: ${inheritance.exemptionIntersection.length === 0
+          ? 'none'
+          : inheritance.exemptionIntersection.map((item) => `${item.skill}/${item.code}[${item.sources.join(',')}]`).join(', ')}`,
+        `  revocationPropagation: ${inheritance.revocationPropagation.length === 0
+          ? 'none'
+          : inheritance.revocationPropagation.map((item) => `${item.name}(${item.status}${item.versioned ? ',versioned' : ',name-level'} from ${item.source ?? 'unknown'})`).join(', ')}`,
       )
     }
     const text = lines.join('\n')

@@ -11,18 +11,26 @@ import os from 'node:os'
 import path from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, hostCapabilityMatrixOf } from './adapters-catalog.js'
 import { layout } from './store.js'
 import { writeJsonAtomic, writeTextAtomic } from './util.js'
 import type { CompiledPolicyArtifact } from './policy-compiler.js'
 
 export const HOST_POLICY_STATE_FORMAT = 'nebis-host-policy-state/v1'
 export const HOST_POLICY_STATE_SCHEMA = 1
-export const TIER1_HOST_TARGETS = ['claude-code', 'codex', 'codex-rules', 'opencode'] as const
-export type Tier1HostTarget = (typeof TIER1_HOST_TARGETS)[number]
+export type Tier1HostTarget = 'claude-code' | 'codex' | 'codex-rules' | 'opencode'
+// SPEC-45: derive the Tier 1 target list from the catalog capability matrices
+// instead of maintaining a second hard-coded host list here.
+export const TIER1_HOST_TARGETS: readonly Tier1HostTarget[] = [
+  ...new Set(
+    [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL]
+      .flatMap((adapter) => hostCapabilityMatrixOf(adapter.id)?.policyCompileTargets ?? []),
+  ),
+] as Tier1HostTarget[]
 
 /** Return whether a Tier 1 host target supports controlled PreToolUse guard hook wiring. */
 export function supportsPreToolGuardWiring(target: Tier1HostTarget): boolean {
-  return target === 'claude-code'
+  return hostCapabilityMatrixOf(target)?.supportsPreToolGuard === true
 }
 
 export interface ManagedHostPolicyState {

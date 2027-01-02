@@ -7,7 +7,7 @@
  */
 
 import os from 'node:os'
-import { allAdapters, hostCapabilityLevelOf, inspectAll, verificationBadge } from './adapters.js'
+import { allAdapters, hostCapabilityLevelOf, hostCapabilityMatrixOf, hostDegradationOf, inspectAll, verificationBadge } from './adapters.js'
 import { applyPlan, formatPlan, planUnwiring, planWiring } from './wire.js'
 import { discoverProjectRoot } from './scope.js'
 import { EXIT_CODES, KERNEL_ROOT, assertProjectDirectory, die, finish, out } from './cli-core.js'
@@ -141,6 +141,9 @@ export function cmdAdapters(flags: CliFlags, cwd: string) {
       supportLabel: detail?.supportLabel ?? null,
       tier: a.tier,
       capabilityLevel: detail?.capabilityLevel ?? hostCapabilityLevelOf(a.tier),
+      capabilities: a.capabilities ?? {},
+      capabilityMatrix: detail?.capabilityMatrix ?? hostCapabilityMatrixOf(a.id),
+      degradation: detail?.degradation ?? hostDegradationOf(a.id),
       mechanism: a.mechanism,
       source: a.source,
       package: a.packageName,
@@ -165,6 +168,23 @@ export function cmdAdapters(flags: CliFlags, cwd: string) {
         (r) =>
           `${r.id.padEnd(20)} ${String(r.supportLevel).padEnd(11)} ${String(r.capabilityLevel ?? '—').padEnd(5)} ${r.mechanism!.padEnd(10)} ${r.source!.padEnd(9)} ${(r.version ?? '-').padEnd(10)} ${verificationBadge(r.verification)} ${r.resume ?? ''}  ${r.autoRecall?.supported ? `recall ${r.autoRecall.event} (${r.autoRecall.optIn})` : r.autoRecall?.gap ?? ''}`,
       ),
+      '',
+      'capability matrix (SPEC-45):',
+      ...rows.map((r) => {
+        const matrix = r.capabilityMatrix
+        const hooks = matrix?.supportedHooks?.length ? matrix.supportedHooks.join(',') : 'none'
+        return `  ${r.id.padEnd(18)} hooks=${hooks}  pre=${matrix?.preExecutionBlock ?? 'n/a'}  post=${matrix?.postExecutionCapture ?? 'n/a'}  context=${matrix?.contextInjection ?? 'n/a'}  revoke=${matrix?.realtimeRevocation ?? 'n/a'}  isolation=${matrix?.taskIsolation ?? 'n/a'}  targets=${matrix?.policyCompileTargets?.length ? matrix.policyCompileTargets.join(',') : 'none'}  pretoolGuard=${matrix?.supportsPreToolGuard ? 'yes' : 'no'}`
+      }),
+      ...rows.flatMap((r) => [
+        ...(r.degradation?.length
+          ? [
+              `  degradation ${r.id}:`,
+              ...r.degradation.map((rule) =>
+                `    - ${rule.capability}: ${rule.limitation} -> ${rule.fallbackBehavior}${rule.userAction ? ` [action: ${rule.userAction}]` : ''}`,
+              ),
+            ]
+          : []),
+      ]),
       '',
       'support=committed|verified-auxiliary|preview|unverified  cap=H0(full-hooks)|H0*(turn-hooks)|H1(plugin/mcp)  (preview/unverified rows show no committed level)',
       's=schema  r=runtime  e=events  2e=end to end — checks actually performed on this machine',

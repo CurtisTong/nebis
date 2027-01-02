@@ -1,3 +1,12 @@
+import type { UnifiedEvent } from './event-protocol.js'
+
+export interface TraceEvidenceChainSummary {
+  total: number
+  byTier: { raw: number; normalized: number; inferred: number }
+  byOutcome: Record<string, number>
+  guardDenies: number
+}
+
 export interface ScopedSkill {
   scope: string
   hash: string
@@ -147,7 +156,7 @@ export interface TraceSessionView {
   proposals: TraceSessionProposal[]
 }
 
-export type TraceKind = 'proposal' | 'skill' | 'session'
+export type TraceKind = 'proposal' | 'skill' | 'session' | 'event'
 
 export interface TraceBase {
   format: string
@@ -158,6 +167,8 @@ export interface TraceBase {
   kind: TraceKind
   storeScope: string
   locale: string
+  unifiedEvents?: UnifiedEvent[]
+  evidenceChainSummary?: TraceEvidenceChainSummary
 }
 
 export interface TraceProposalFoundBody {
@@ -207,12 +218,21 @@ export interface TraceSessionBody {
   warnings: string[]
 }
 
+export interface TraceEventBody {
+  found: boolean
+  storeScope: string
+  event: UnifiedEvent | null
+  gaps: string[]
+  warnings: string[]
+}
+
 export type TraceProposalFound = TraceBase & TraceProposalFoundBody & { kind: 'proposal' }
 export type TraceProposalMissing = TraceBase & TraceProposalMissingBody & { kind: 'proposal' }
 export type TraceSkillFound = TraceBase & TraceSkillFoundBody & { kind: 'skill' }
 export type TraceSkillMissing = TraceBase & TraceSkillMissingBody & { kind: 'skill' }
 export type TraceSessionResult = TraceBase & TraceSessionBody & { kind: 'session' }
-export type TraceDocument = TraceProposalFound | TraceProposalMissing | TraceSkillFound | TraceSkillMissing | TraceSessionResult
+export type TraceEventResult = TraceBase & TraceEventBody & { kind: 'event' }
+export type TraceDocument = TraceProposalFound | TraceProposalMissing | TraceSkillFound | TraceSkillMissing | TraceSessionResult | TraceEventResult
 
 
 /** `null` and `undefined` print as an absence, not as the word "null". */
@@ -284,6 +304,30 @@ export function formatTrace(trace: TraceDocument): string {
     if (trace.warnings.length > 0) {
       for (const warning of trace.warnings) lines.push(`  warning    ${warning}`)
     }
+    return lines.join('\n')
+  }
+
+  if (trace.kind === 'event') {
+    lines.push(`event ${trace.ref}  ${store}`, '')
+    if (!trace.found || !trace.event) {
+      for (const gap of trace.gaps) lines.push(`  ${gap}`)
+      return lines.join('\n')
+    }
+    const e = trace.event
+    lines.push(
+      `  type       ${e.eventType}`,
+      `  source     ${e.source}  tier=${e.eventTier}  outcome=${e.outcome}`,
+      `  timestamp  ${e.timestamp}`,
+      `  session    ${shown(e.sessionId)}`,
+      `  host       ${e.host}`,
+      `  project    ${shown(e.projectId)}`,
+      `  eventId    ${e.eventId}`,
+    )
+    if (trace.unifiedEvents && trace.unifiedEvents.length > 0) {
+      lines.push(`  chain      ${trace.evidenceChainSummary?.total ?? trace.unifiedEvents.length} event(s)`)
+    }
+    for (const gap of trace.gaps) lines.push(`  gap        ${gap}`)
+    if (trace.warnings.length > 0) for (const warning of trace.warnings) lines.push(`  warning    ${warning}`)
     return lines.join('\n')
   }
 

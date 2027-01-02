@@ -43,20 +43,22 @@ import path from 'node:path'
  * verified" is never mistaken for "verified and fine".
  */
 
-import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf, recallCapabilities } from './adapters-catalog.js'
-export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf } from './adapters-catalog.js'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf, hostCapabilityMatrixOf, hostDegradationOf, recallCapabilities } from './adapters-catalog.js'
+export { BUILTIN_ADAPTERS, KNOWN_EXTERNAL, PILOT_HOSTS, SUPPORT_LEVELS, VERIFICATION, hostCapabilityLevelOf, hostCapabilityMatrixOf, hostDegradationOf } from './adapters-catalog.js'
 import type {
   Adapter,
   AdapterCapabilities,
   AdapterMcpConfig,
   AdapterPack,
   HostCapabilityLevel,
+  HostCapabilityMatrix,
+  HostDegradationRule,
   RecallCapability,
   SupportLevelName,
   VerificationEvidenceEntry,
   VerificationLevels,
 } from './adapters-catalog.js'
-export type { Adapter, AdapterCapabilities, AdapterMcpConfig, AdapterPack, HostCapabilityLevel, VerificationLevels } from './adapters-catalog.js'
+export type { Adapter, AdapterCapabilities, AdapterMcpConfig, AdapterPack, HostCapabilityLevel, HostCapabilityMatrix, HostDegradationRule, VerificationLevels } from './adapters-catalog.js'
 
 const HOOK_MARKER = 'nebis'
 const MANIFEST = 'nebis-adapter.json'
@@ -105,6 +107,8 @@ interface AdapterManifest {
   mechanism?: string
   translator?: string
   capabilities?: AdapterCapabilities
+  capabilityMatrix?: Adapter['capabilityMatrix']
+  degradation?: Adapter['degradation']
   resume?: string
   projectFiles?: unknown
   homeFiles?: unknown
@@ -158,6 +162,9 @@ export interface AdapterInspection {
   supportLabelZh: string
   tier?: string
   capabilityLevel?: HostCapabilityLevel | null
+  capabilities: AdapterCapabilities
+  capabilityMatrix: HostCapabilityMatrix | null
+  degradation: HostDegradationRule[]
   mechanism: string
   autoRecall: { supported: boolean; event: string | null; optIn: string | null; gap: string | null }
   source: string
@@ -338,6 +345,10 @@ export function allAdapters({ cwd = process.cwd(), kernelRoot = null }: { cwd?: 
         exportTargets: installed.exportTargets ?? stub.exportTargets,
         // 同上：旧清单没有 `translator` 时沿用随包声明，未声明则落到 generic。
         translator: installed.translator ?? stub.translator,
+        // SPEC-45: capability matrix and degradation rules follow the kernel
+        // catalog when an older installed manifest predates them.
+        capabilityMatrix: installed.capabilityMatrix ?? stub.capabilityMatrix,
+        degradation: installed.degradation ?? stub.degradation,
       }
     }
     return { ...stub, source: 'external-missing', packageVersion: null, installed: false }
@@ -597,6 +608,9 @@ export function inspect(adapter: Adapter, { cwd = process.cwd(), home = os.homed
   const supportEvidence = Array.isArray(measured?.evidence)
     ? measured.evidence.map((entry) => ({ ...entry }))
     : []
+  const capabilities: AdapterCapabilities = adapter.capabilities ?? {}
+  const capabilityMatrix = adapter.capabilityMatrix ?? hostCapabilityMatrixOf(adapter.id)
+  const degradation = adapter.degradation ?? hostDegradationOf(adapter.id)
   return {
     id: adapter.id,
     label: adapter.label,
@@ -605,6 +619,9 @@ export function inspect(adapter: Adapter, { cwd = process.cwd(), home = os.homed
     supportLabelZh: support.labelZh,
     tier: adapter.tier as string | undefined,
     capabilityLevel: hostCapabilityLevelOf(adapter.tier),
+    capabilities,
+    capabilityMatrix,
+    degradation,
     mechanism: adapter.mechanism as string,
     autoRecall: { supported: Boolean(recall.event), event: recall.event ?? null, optIn: recall.optIn ?? null, gap: recall.gap ?? null },
     source: adapter.source as string,

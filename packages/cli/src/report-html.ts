@@ -28,6 +28,7 @@ import os from 'node:os'
 import path from 'node:path'
 
 import { DEFAULT_LOCALE } from './locale.js'
+import { OBSERVABILITY_DIMENSIONS, observabilityDimensionLabel } from './observability.js'
 import { categoryLabel } from './refusal.js'
 import { layout } from './store.js'
 import { exists } from './util.js'
@@ -135,6 +136,13 @@ const LABELS = {
     auditLast: 'last',
     auditApprovals: 'approvals',
     auditNone: 'none',
+    observability: 'runtime health',
+    observabilityOverall: 'overall {status}',
+    observabilityDimension: 'dimension',
+    observabilityStatus: 'status',
+    observabilityCode: 'code',
+    observabilityDetail: 'detail',
+    observabilityNext: 'next step',
   },
   zh: {
     title: 'nebis 报告',
@@ -210,6 +218,13 @@ const LABELS = {
     auditLast: '最近',
     auditApprovals: '审批',
     auditNone: '无',
+    observability: '运行时健康',
+    observabilityOverall: '总体 {status}',
+    observabilityDimension: '维度',
+    observabilityStatus: '状态',
+    observabilityCode: '代码',
+    observabilityDetail: '说明',
+    observabilityNext: '下一步',
   },
 }
 
@@ -424,6 +439,23 @@ export function renderReportHtml(report: ReportPayload): string {
           .map((line) => `<li>${esc(line)}</li>`)
           .join('')}</ul></div>`
 
+  const observability = report.observability
+  const observabilityBlock = observability
+    ? `<h2>${esc(labels.observability)} · ${esc(fill(labels.observabilityOverall, { status: observability.overallHealth }))}</h2>
+  <p class="note"><code>${esc(observability.schema)}</code> · ${esc(observability.scope)} · ${esc(observability.generatedAt)}</p>
+  <table>
+    <thead><tr><th>${esc(labels.observabilityDimension)}</th><th>${esc(labels.observabilityStatus)}</th><th>${esc(labels.observabilityCode)}</th><th>${esc(labels.observabilityDetail)}</th><th>${esc(labels.observabilityNext)}</th></tr></thead>
+    <tbody>
+    ${OBSERVABILITY_DIMENSIONS.map((key) => {
+      const entry = observability.dimensions[key]
+      return `<tr><td><code>${esc(key)}</code> · ${esc(observabilityDimensionLabel(key, { zh: locale === 'zh' }))}</td>` +
+        `<td>${esc(entry.status)}</td><td><code>${esc(entry.code)}</code></td>` +
+        `<td>${esc(entry.summary)}</td><td>${entry.nextCommand ? `<code>${esc(entry.nextCommand)}</code>` : '—'}</td></tr>`
+    }).join('\n    ')}
+    </tbody>
+  </table>`
+    : ''
+
   const warnings =
     report.warnings.length === 0
       ? ''
@@ -564,6 +596,8 @@ ${esc(fill(labels.kernel, { version: report.kernel.version, at: report.generated
 <div class="stages">
     ${stageCards}
 </div>
+
+${observabilityBlock}
 
 ${openLine}
 

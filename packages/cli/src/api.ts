@@ -9,11 +9,24 @@ export { main } from './cli.js'
 export { allAdapters, inspectAll } from './adapters.js'
 export { planWiring, planUnwiring, applyPlan } from './wire.js'
 export { classify, passesGate } from './risk.js'
-export { normalize, isLearnable, decideTrigger } from './record.js'
+export { normalize, isLearnable, decideTrigger, recordToUnifiedEvent } from './record.js'
+export {
+  UNIFIED_EVENT_SCHEMA,
+  EVENT_TIERS,
+  EVENT_OUTCOMES,
+  createEventId,
+  normalizeUnifiedEvent,
+  validateUnifiedEvent,
+  classifyEventTier,
+} from './event-protocol.js'
+export type { UnifiedEvent, EventTier, EventOutcome } from './event-protocol.js'
+export { readGuardEvents } from './pre-tool-guard.js'
 export { applyTeamPolicy, loadTeam, mergeStrictTeamPolicy, resolveTeamMode } from './team.js'
 export { createHybridRecallProvider, resolveRecallProvider } from './recall-hybrid.js'
 export { computeContractHashes, verifyReplayContract } from './replay.js'
 export { buildHealth, effectivenessPenalties } from './health.js'
+export { OBSERVABILITY_SCHEMA, OBSERVABILITY_DIMENSIONS, buildObservabilitySnapshot } from './observability.js'
+export type { HealthLevel, DimensionStatus, ObservabilitySnapshot, ObservabilityDimension } from './observability.js'
 export { hydrateReplay, verificationStatusOf } from './proposal-validate.js'
 export {
   SECURITY_PRESETS,
@@ -46,7 +59,13 @@ export {
   planHostPolicyUnwiring,
   applyHostPolicyUnwiring,
 } from './host-policy-wire.js'
-export { parseEvidenceInput, evaluateRuntimeEvidence } from './runtime-evidence.js'
+export {
+  parseEvidenceInput,
+  evaluateRuntimeEvidence,
+  runtimeEventToUnifiedEvent,
+  readRuntimeEvidenceChain,
+  summarizeUnifiedEvents,
+} from './runtime-evidence.js'
 export { quarantineSkill, unquarantineSkill, readQuarantinedSkills } from './skill-quarantine.js'
 export {
   LEDGER_CHECKPOINT_FORMAT,

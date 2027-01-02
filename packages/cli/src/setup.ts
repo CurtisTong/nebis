@@ -2,8 +2,9 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { BUILTIN_ADAPTERS } from './adapters.js'
-import type { Adapter } from './adapters-catalog.js'
+import { BUILTIN_ADAPTERS, KNOWN_EXTERNAL } from './adapters.js'
+import { hostCapabilityMatrixOf, hostDegradationOf } from './adapters-catalog.js'
+import type { Adapter, HostCapabilityMatrix } from './adapters-catalog.js'
 import { readBoundaries } from './task-log.js'
 import { assertProjectDirectory, die, KERNEL_ROOT, out, VERSION } from './cli-core.js'
 import { chineseText } from './locale.js'
@@ -21,7 +22,7 @@ import { checkConfigValues } from './risk-config.js'
 import { diagnoseLocalSkills } from './skill-trust.js'
 import { readSkillLock } from './skill-lock.js'
 import { canonicalJson } from './skill-deps.js'
-import { applyPlan, directCommand, planWiring, removalText, requiresTrust, setupEvents as events } from './wire.js'
+import { PLUGIN_INSTALL, PLUGIN_MARKER, applyPlan, directCommand, planUnwiring, planWiring, removalText, requiresTrust, setupEvents as events } from './wire.js'
 import type { AppliedPlan, WirePlan } from './wire.js'
 import type { HookEvents, HookGroup, HookHandler, HostConfig } from './wire-hosts.js'
 import type { CliFlags } from './types.js'
@@ -100,6 +101,21 @@ interface SetupControlPlane {
   error?: string
 }
 
+interface PreflightChecklistItem {
+  step: string
+  command: string
+  expected: string
+}
+
+interface SetupPreflight {
+  kernelOnPath: boolean
+  npxRisk: boolean
+  remediationCommand: string | null
+  capabilitySummary: HostCapabilityMatrix | null
+  degradationNotes: string[]
+  postSetupChecklist: PreflightChecklistItem[]
+}
+
 interface SetupReportInput {
   version: string
   tool: string
@@ -110,6 +126,7 @@ interface SetupReportInput {
   activity: SetupActivity
   suggestions: string[]
   controlPlane: SetupControlPlane
+  preflight: SetupPreflight
 }
 
 type SetupOptions = {
@@ -141,6 +158,22 @@ interface ActivityRow {
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
 const valueAt = (object: unknown, keys: string[]): unknown => keys.reduce<unknown>((node, key) => (node as Record<string, unknown> | null | undefined)?.[key], object)
 const hooksOf = (config: unknown, adapter: Adapter): Record<string, unknown> | undefined => valueAt(config, adapter.wire?.hooksPath ?? ['hooks']) as Record<string, unknown> | undefined
+
+// Setup is driven by adapter metadata: hook hosts declare `wire.events`, and
+// plugin hosts are the ones with a bundled plugin installer in wire-hosts.
+const SETUP_ADAPTERS: Adapter[] = [...BUILTIN_ADAPTERS, ...KNOWN_EXTERNAL].filter(
+  (adapter) => Object.hasOwn(events, adapter.id) || (adapter.mechanism === 'plugin' && Object.hasOwn(PLUGIN_INSTALL, adapter.id)),
+)
+
+function isPluginAdapter(adapter: Adapter): boolean {
+  return !Object.hasOwn(events, adapter.id) && Boolean(PLUGIN_INSTALL[adapter.id])
+}
+
+function wiringFile(adapter: Adapter, opts: SetupOptions): string {
+  const root = opts.scope === 'project' ? opts.cwd : opts.home
+  if (isPluginAdapter(adapter)) return PLUGIN_INSTALL[adapter.id][opts.scope as 'project' | 'user'](root)
+  return (adapter.wire as Record<string, (root: string) => string>)[opts.scope](root)
+}
 
 function planRemoval(config: HostConfig, before: string | null, wiring: SetupWiring, adapter: Adapter, scope: string, refuse: Refuse) {
   const tool = adapter.id
@@ -181,7 +214,7 @@ function planRemoval(config: HostConfig, before: string | null, wiring: SetupWir
 
 function inspectWiring(adapter: Adapter, opts: SetupOptions): SetupInspection {
   const tool = adapter.id
-  const file = (adapter.wire as Record<string, (root: string) => string>)[opts.scope](opts.scope === 'project' ? opts.cwd : opts.home)
+  const file = wiringFile(adapter, opts)
   const wiring: SetupWiring = { file, action: 'error', status: 'invalid', missingEvents: [], staleEvents: [],
     uninstall: opts.uninstall, removed: 0, removedEvents: [], needsTrust: !opts.uninstall && requiresTrust(adapter, opts.scope),
     applied: false, backup: null, verified: false, reason: null }
@@ -206,6 +239,37 @@ function inspectWiring(adapter: Adapter, opts: SetupOptions): SetupInspection {
   pathsChecked = true
   const stat = fs.lstatSync(file, { throwIfNoEntry: false })
   const before = stat ? fs.readFileSync(file, 'utf8') : null
+  if (isPluginAdapter(adapter)) {
+    if (opts.uninstall) {
+      const plan = planUnwiring(adapter, { cwd: opts.cwd, home: opts.home, scope: opts.scope })
+      if (plan.action === 'error') return refuse(plan.reason as string)
+      const remove = plan.action === 'remove'
+      return {
+        pathsChecked,
+        plan,
+        wiring: {
+          ...wiring,
+          action: plan.action,
+          status: remove ? 'installed' : 'uninstalled',
+          removed: remove ? 1 : 0,
+          removedEvents: [],
+          verified: !remove,
+          reason: before === null ? null : plan.reason ?? null,
+        },
+      }
+    }
+    // Plugin sources bake the resolved kernel command when `nebis` is on PATH;
+    // when it is not, setup still installs the managed plugin and preflight
+    // surfaces the npx remediation command.
+    const plan = planWiring(adapter, { ...opts, autoRecall: false, verifyPath: false })
+    if (plan.action === 'error' || plan.action === 'unsupported') return refuse(plan.reason as string)
+    if (plan.before !== before) return refuse('Cannot plan hooks. Check the configuration and retry.')
+    wiring.action = plan.action
+    wiring.command = plan.command
+    wiring.verified = plan.action === 'unchanged' && (before === (plan.after ?? null) || before !== null && before.includes(PLUGIN_MARKER))
+    wiring.status = wiring.verified ? 'installed' : before === null ? 'missing' : 'outdated'
+    return { plan, wiring, pathsChecked }
+  }
   let config: unknown
   try {
     config = JSON.parse(before ?? '{}')
@@ -250,7 +314,8 @@ function inspectWiring(adapter: Adapter, opts: SetupOptions): SetupInspection {
 }
 
 function activity(scope: string, tool: string, opts: SetupOptions, readable: boolean): SetupActivity {
-  const byEvent: Record<string, { count: number; lastSeenAt: string | null }> = Object.fromEntries(events[tool].map((name) => [name, { count: 0, lastSeenAt: null }]))
+  const eventNames = events[tool] ?? []
+  const byEvent: Record<string, { count: number; lastSeenAt: string | null }> = Object.fromEntries(eventNames.map((name) => [name, { count: 0, lastSeenAt: null }]))
   const result: SetupActivity = { lastSeenAt: null, incomplete: !readable, events: byEvent }
   if (!readable) return result
   const now = Date.now()
@@ -296,7 +361,7 @@ function activity(scope: string, tool: string, opts: SetupOptions, readable: boo
 }
 
 function detectTools(project: string, home: string, scope: string, uninstall: boolean): ToolDetection[] {
-  return BUILTIN_ADAPTERS.filter(({ id }) => Object.hasOwn(events, id)).map(({ id, binary, projectFiles, homeFiles }) => {
+  return SETUP_ADAPTERS.map(({ id, binary, projectFiles, homeFiles }) => {
     const detectedBy: string[] = []
     if (projectFiles!(project).some(fs.existsSync)) detectedBy.push('project')
     if (homeFiles!(home).some(fs.existsSync)) detectedBy.push('user')
@@ -584,9 +649,30 @@ function applyControlPlanePolicies(
   }
 }
 
-function report({ version, tool, scope, write, store, wiring, activity, suggestions, controlPlane }: SetupReportInput, zh: boolean, adapter: Adapter): string {
+function report({ version, tool, scope, write, store, wiring, activity, suggestions, controlPlane, preflight }: SetupReportInput, zh: boolean, adapter: Adapter): string {
   const { environment, upgrade, compatibility, uninstall } = wiring
   const skillReads = adapter.capabilities?.skillRead === true
+  const matrix = preflight.capabilitySummary
+  const capabilityLine = matrix
+    ? `hooks=${matrix.supportedHooks.length ? matrix.supportedHooks.join(',') : 'none'} pre=${matrix.preExecutionBlock} post=${matrix.postExecutionCapture} context=${matrix.contextInjection} revoke=${matrix.realtimeRevocation} isolation=${matrix.taskIsolation} targets=${matrix.policyCompileTargets.join(',') || 'none'} pretoolGuard=${matrix.supportsPreToolGuard ? 'yes' : 'no'}`
+    : 'not available'
+  const preflightLines = zh
+    ? [
+        `预检  nebis 在 PATH=${preflight.kernelOnPath ? '是' : '否'} · npx 风险=${preflight.npxRisk ? '是' : '否'}`,
+        preflight.remediationCommand && `预检修复命令  ${preflight.remediationCommand}`,
+        `能力摘要  ${capabilityLine}`,
+        ...preflight.degradationNotes.map((note) => `降级提示  ${note}`),
+        `后续验收  ${preflight.postSetupChecklist.map((item) => item.step).join(' -> ')}`,
+        ...preflight.postSetupChecklist.map((item) => `  ${item.step}: ${item.command} (${item.expected})`),
+      ]
+    : [
+        `Preflight  nebis on PATH=${preflight.kernelOnPath ? 'yes' : 'no'} · npx risk=${preflight.npxRisk ? 'yes' : 'no'}`,
+        preflight.remediationCommand && `Preflight remediation  ${preflight.remediationCommand}`,
+        `Capability summary  ${capabilityLine}`,
+        ...preflight.degradationNotes.map((note) => `Degradation  ${note}`),
+        `Next acceptance steps  ${preflight.postSetupChecklist.map((item) => item.step).join(' -> ')}`,
+        ...preflight.postSetupChecklist.map((item) => `  ${item.step}: ${item.command} (${item.expected})`),
+      ]
   const states: Record<string, string> = { installed: '已安装', uninstalled: '无受管命令', missing: '未安装', outdated: '需要更新', disabled: '已禁用', invalid: '无效', create: '新建', update: '更新', unchanged: '无需修改', error: '拒绝', current: '版本一致', 'local-newer': '本地版本较新', 'local-older': '本地版本较旧', unknown: '无法确认本地版本' }
   const sources: Record<string, string> = { project: '项目配置', user: '用户配置', PATH: 'PATH' }
   const recommendations = environment!.recommendations.map(({ detectedBy, command }) => {
@@ -620,6 +706,7 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
       controlPlane.error && `控制面提示  ${controlPlane.error}`,
       controlPlane.nextCommands.length > 0 && `控制面下一步  ${controlPlane.nextCommands.join(' ; ')}`,
     ] : []),
+    ...preflightLines,
     `此存储最近一次原生钩子记录  ${activity.lastSeenAt ?? '尚未观测到'}`,
     '各事件历史记录次数与最近时间（配置写入不计入）', ...history,
     activity.incomplete && '部分活动记录无法读取。', ...suggestions,
@@ -648,18 +735,63 @@ function report({ version, tool, scope, write, store, wiring, activity, suggesti
       controlPlane.error && `Control plane note  ${controlPlane.error}`,
       controlPlane.nextCommands.length > 0 && `Next control-plane steps  ${controlPlane.nextCommands.join(' ; ')}`,
     ] : []),
+    ...preflightLines,
     `Last native hook in this store  ${activity.lastSeenAt ?? 'not observed'}`,
     'Historical event counts and last observation (configuration writes excluded)', ...history,
     activity.incomplete && 'Some activity records could not be read.', ...suggestions,
   ]).filter(Boolean).map((line) => oneLine(line)).join('\n')
 }
 
+function buildPreflight(tool: string, scope: string, adapter: Adapter | undefined): SetupPreflight {
+  const kernelOnPath = resolveOnPath('nebis') !== null
+  const npxRisk = !kernelOnPath || Boolean(process.env.npm_execpath)
+  const remediationCommand = npxRisk
+    ? `nebis adapters --apply --tool ${tool} --command "npx -y @nebis/cli hook --tool ${tool}" --write`
+    : null
+  const capabilitySummary = adapter?.capabilityMatrix ?? hostCapabilityMatrixOf(tool) ?? null
+  const degradation = adapter?.degradation ?? hostDegradationOf(tool)
+  const degradationNotes = degradation.map((rule) => {
+    const parts = [`${rule.capability}: ${rule.limitation}`, `Fallback: ${rule.fallbackBehavior}`]
+    if (rule.userAction) parts.push(`Action: ${rule.userAction}`)
+    return parts.join(' ')
+  })
+  const scopeFlag = `--scope ${scope}`
+  const postSetupChecklist: PreflightChecklistItem[] = [
+    {
+      step: 'init',
+      command: `nebis setup --tool ${tool} ${scopeFlag} --write`,
+      expected: 'store.initialized is true and wiring.verified is true (exit code 0)',
+    },
+    {
+      step: 'doctor',
+      command: `nebis doctor ${scopeFlag} --json`,
+      expected: 'kernel.onPath is set and defects are empty (exit code 0)',
+    },
+    {
+      step: 'work',
+      command: `nebis recall "<query>" ${scopeFlag} --json`,
+      expected: 'recall returns local hits or nebis add "<rule>" --draft creates a pending proposal (exit code 0)',
+    },
+    {
+      step: 'review',
+      command: `nebis today ${scopeFlag} --json`,
+      expected: 'pending proposals and review actions are listed; proposal accept/export succeed (exit code 0)',
+    },
+    {
+      step: 'improve',
+      command: `nebis reflect --compact ${scopeFlag} --json`,
+      expected: 'reflection status and nebis health --json feedback are returned (exit code 0)',
+    },
+  ]
+  return { kernelOnPath, npxRisk, remediationCommand, capabilitySummary, degradationNotes, postSetupChecklist }
+}
+
 export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
   const { scope = 'project', write = false, uninstall = false } = flags
   const zh = chineseText(flags)
   const extra = Object.keys(flags).find((key) => flags[key] !== false && flags[key] !== undefined && !['tool', 'scope', 'write', 'uninstall', 'json', 'locale', 'preset'].includes(key))
-  if (args.length || extra || (flags.tool !== undefined && !Object.hasOwn(events, flags.tool)) || !['project', 'user'].includes(scope)) {
-    die(`usage: nebis setup [--tool ${Object.keys(events).join('|')}] [--scope project|user] [--preset ${SECURITY_PRESETS.join('|')}] [--uninstall] [--write] [--json]`, 2)
+  if (args.length || extra || (flags.tool !== undefined && !SETUP_ADAPTERS.some((item) => item.id === flags.tool)) || !['project', 'user'].includes(scope)) {
+    die(`usage: nebis setup [--tool ${SETUP_ADAPTERS.map((item) => item.id).join('|')}] [--scope project|user] [--preset ${SECURITY_PRESETS.join('|')}] [--uninstall] [--write] [--json]`, 2)
   }
   let requestedPreset: SecurityPreset | undefined
   if (flags.preset !== undefined) {
@@ -683,7 +815,8 @@ export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
   const tool = (flags.tool ?? detectedTools[0]) as string
   const recommendations = candidates.filter((item) => item.tool === tool || item.detectedBy.length)
   const opts: SetupOptions = { cwd: scope === 'project' ? project : cwd, home, scope, uninstall, autoRecall: true, kernelRoot: KERNEL_ROOT }
-  const adapter = BUILTIN_ADAPTERS.find((item) => item.id === tool) as Adapter
+  const adapter = SETUP_ADAPTERS.find((item) => item.id === tool) as Adapter
+  const preflight = buildPreflight(tool, scope, adapter)
   const paths = layout(scope, opts)
   const initialConfig = readValidConfigKeys(paths.config)
   const currentPreset = normalizeSecurityPreset(initialConfig.SECURITY_PRESET) ?? DEFAULT_SECURITY_PRESET
@@ -823,6 +956,6 @@ export function cmdSetup(flags: CliFlags, args: string[], cwd: string) {
     suggest(`Optional: preview nebis export ${target} for native skill discovery. Automatic recall works without export.`, `可选运行 nebis export ${target} 预览技能导出。自动召回无需导出。`)
     suggest('Run nebis doctor to diagnose hooks and nebis status to review recorded activity.', '运行 nebis doctor 诊断钩子，运行 nebis status 查看记录状态。')
   }
-  const result = { version: VERSION, tool, scope, write, store, wiring, activity: seen, suggestions, controlPlane }
+  const result = { version: VERSION, tool, scope, write, store, wiring, activity: seen, suggestions, controlPlane, preflight }
   out(result, flags.json, flags.json ? undefined : report(result, zh, adapter))
 }

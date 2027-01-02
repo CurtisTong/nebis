@@ -24,6 +24,7 @@ import { configErrors, configValueWarnings, mergedLiveState, pendingInOtherScope
 import { KERNEL_PATH_WARNING, KERNEL_PATH_ADVICE, MAX_SKILL_BYTES, skillFileIssues, duplicateMemoryIds, PROBLEM_GROUPS, summarizeProblems, mergeConflictFiles, ignoreDrift, ignoredInGit } from './inspect-shared.js'
 import type { AdapterInspection, BlockedPendingDefect, ClosedBatchDefect, ConfigErrorDefect, ConfigValueDefect, DanglingTeamLink, DiagnosticEntry, DoctorAdapterRow, DoctorBudget, DoctorDefects, DuplicateMemoryId, ExpiredClaimDefect, IgnoreDriftDefect, IncompleteLedgerDefect, KernelPathDefect, LedgerIntegrityDefect, MandatoryOverrideDefect, McpConfigDefect, MergeConflict, MissingReplayDefect, OtherScopePendingDefect, PendingTransactionDefect, ScheduledClaimDefect, SkillDescriptionBudget, SkillFileIssue, SkillTrustView, LoadedTeam, TeamProblem, UnreadableFileDefect, UnrollbackableDefect, VanishedMergeDefect } from './inspect-shared.js'
 import { RECOVERY_GUIDE, adapterDiagnosis, attachDefectDiagnoses, collectDiagnostics } from './doctor-diagnosis.js'
+import { buildObservabilitySnapshot } from './observability.js'
 import { doctorTextEn, renderStaleExportsLines } from './inspect-doctor-text.js'
 import { doctorTextZh } from './inspect-text.js'
 import { detectEnforcementTier } from './policy-compiler.js'
@@ -530,6 +531,9 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
     }
     return {
       ...r,
+      capabilities: r.capabilities,
+      capabilityMatrix: r.capabilityMatrix,
+      degradation: r.degradation,
       recorded,
       lastSeen,
       verdict,
@@ -1358,9 +1362,10 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         }
       })()
   const skillTrustForOutput = flags.skills ? skillTrust : null
+  const observability = buildObservabilitySnapshot({ scope: activeScope, cwd, config })
   const asText = zh
     ? [
-        doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust: skillTrustForOutput, diagnostics: diagnosticsZh! }),
+        doctorTextZh({ kernelOnPath, rows, budget, defects, problemSummary, team, batch, skillTrust: skillTrustForOutput, diagnostics: diagnosticsZh!, observability }),
         ...renderStaleExportsLines(staleExports as unknown as Record<string, unknown>, { zh: true }),
       ].filter(Boolean).join('\n')
     : doctorTextEn({
@@ -1384,6 +1389,7 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
         skillTrust: skillTrustForOutput,
         staleExports,
         diagnostics,
+        observability,
       })
 
   out(
@@ -1407,6 +1413,7 @@ export function cmdDoctor(flags: CliFlags, cwd: string): void {
       ledgerReconciliation,
       staleExports,
       diagnostics,
+      observability,
       problems: problemSummary,
       // The external level as its own field, not only as a defect when it is
       // broken: a script asking "is team knowledge available here" should not

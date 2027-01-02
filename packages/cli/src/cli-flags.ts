@@ -5,7 +5,7 @@ import type { CliFlags } from './types.js'
 export function commandFlagError(command: string, flags: CliFlags, args: string[]): string | undefined {
   const owners: Record<string, string | string[]> = {
     delivery: 'usage', check: 'reflect-submit',
-    title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add',
+    title: 'add', before: 'add', after: 'add', when: 'add', 'not-when': 'add', tags: 'add', aliases: 'add', ttl: 'add',
     runs: 'replay', 'allow-unsafe-local': 'replay', emit: 'schedule', job: 'schedule', restore: 'versions', projects: 'promote', mode: 'demo',
     'any-scope': 'usage', 'no-probe': 'provider', verify: 'publish', 'trusted-policy-hash': 'team', changed: 'team',
     compact: 'reflect', done: 'reflect', cancel: 'reflect', 'expect-batch': 'reflect', 'expect-attempt': 'reflect',

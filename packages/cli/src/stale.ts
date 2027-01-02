@@ -10,9 +10,9 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import { die, out, resolvedScope } from './cli-core.js'
+import { die, loadConfig, out, resolvedScope } from './cli-core.js'
 import { versionedId } from './exposure-key.js'
-import { isFixture, lifecycleOf } from './lifecycle.js'
+import { computeFreshness, isFixture, lifecycleOf } from './lifecycle.js'
 import { resolveLocale } from './locale.js'
 import { assertDays } from './days.js'
 import { discoverProjectRoot } from './scope.js'
@@ -33,10 +33,12 @@ interface LocalFile {
   mtime: number
 }
 
-interface StaleItem {
+export interface StaleItem {
   knowledgeId: string
   reasons: string[]
   lastUsed: string | null
+  freshnessState: 'fresh' | 'aging' | 'stale' | 'expired'
+  recommendedAction: 'renew' | 'archive' | 'review'
 }
 
 const object = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -57,6 +59,55 @@ function localFile(root: string, name: string): LocalFile | null | undefined {
     }
     if (!stat.isDirectory()) invalid()
   }
+}
+
+// SPEC-49: applicability.paths may contain globs, absolute paths or traversal.
+// Only literal relative paths are checked here; everything else is left to
+// recall's glob matcher and never resolved against the filesystem.
+function literalApplicabilityPaths(entry: unknown): string[] {
+  if (!object(entry) || !object(entry.applicability)) return []
+  const raw = entry.applicability.paths
+  if (!Array.isArray(raw)) return []
+  const paths: string[] = []
+  for (const value of raw) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (!trimmed || /[*?[\]{}]/u.test(trimmed) || trimmed.includes('\0')) continue
+    const normalized = trimmed.replaceAll('\\', '/')
+    if (normalized.startsWith('/') || /^[A-Za-z]:\//.test(normalized)) continue
+    const parts = normalized.split('/').filter((part) => part !== '' && part !== '.')
+    if (!parts.length || parts.some((part) => part === '..')) continue
+    paths.push(parts.join('/'))
+  }
+  return paths
+}
+
+// lstat each segment so a symlink cannot escape the project root. A missing,
+// linked or non-directory intermediate segment counts as absent.
+function localPathExists(root: string, relative: string): boolean {
+  let current = root
+  const parts = relative.split('/')
+  try {
+    for (let index = 0; index < parts.length; index += 1) {
+      current = path.join(current, parts[index])
+      const stat = fs.lstatSync(current, { throwIfNoEntry: false })
+      if (!stat || stat.isSymbolicLink()) return false
+      if (index < parts.length - 1) {
+        if (!stat.isDirectory()) return false
+      } else if (!stat.isFile() && !stat.isDirectory()) {
+        return false
+      }
+    }
+    return true
+  } catch {
+    return false
+  }
+}
+
+function applicabilityPathMissing(entry: unknown, root: string): boolean {
+  const paths = literalApplicabilityPaths(entry)
+  if (paths.length === 0) return false
+  return !paths.some((relative) => localPathExists(root, relative))
 }
 
 function baselines(cwd: string, file: string | undefined): Map<string, string[]> {
@@ -115,28 +166,60 @@ export function buildStale(scope: string, cwd: string, { days = 30, now = Date.n
   }
   if (!complete) warnings.add('Incomplete usage history. Inactivity check skipped.')
   const memoryReads = memoryReadTimes(scope, cwd, usageRows, { now })
+  let expiryWindowDays = 7
+  try {
+    const configured = Number(loadConfig(cwd).KNOWLEDGE_EXPIRY_WINDOW_DAYS)
+    if (Number.isSafeInteger(configured) && configured >= 1 && configured <= 365) expiryWindowDays = configured
+  } catch { /* use the documented default window */ }
+  const projectRoot = discoverProjectRoot(cwd)
   const items: StaleItem[] = []
   let checked = 0
-  function check(knowledgeId: string, created: number, expired: boolean, inferredLast: number | null = null, unknownRead: number = -Infinity): void {
+  function check(
+    knowledgeId: string,
+    created: number,
+    expired: boolean,
+    inferredLast: number | null = null,
+    unknownRead: number = -Infinity,
+    { pathMissing = false, entry = null }: { pathMissing?: boolean; entry?: unknown } = {},
+  ): void {
     if (!versionedId.test(knowledgeId)) return
     checked++
     const reasons = bases.get(knowledgeId) ?? []
     bases.delete(knowledgeId)
     if (expired) reasons.push('expired')
+    if (pathMissing) reasons.push('applicability-path-missing')
     const direct = reads.get(knowledgeId)
     const last = direct === undefined ? inferredLast : inferredLast === null ? direct : Math.max(direct, inferredLast)
     // An unmapped/legacy nebis-memory read in the window may have carried this
     // entry; without a member mapping, absence of a known read is not evidence.
     const mappingUnknown = unknownRead >= Math.max(start, created)
     if (complete && !mappingUnknown && (last ?? created) < start) reasons.push('inactive')
-    if (reasons.length) items.push({ knowledgeId, reasons, lastUsed: last === undefined || last === null ? null : new Date(last).toISOString() })
+    if (!reasons.length) return
+    const freshnessState = computeFreshness(entry ?? { status: 'merged' }, {
+      nowMs: now,
+      lastUsedMs: last ?? (Number.isFinite(created) ? created : null),
+      expiryWindowDays,
+      staleDays: days,
+      pathMissing,
+    })
+    const recommendedAction = reasons.includes('expired') || reasons.includes('applicability-path-missing')
+      ? 'archive'
+      : reasons.includes('inactive') ? 'review' : 'renew'
+    items.push({
+      knowledgeId,
+      reasons,
+      lastUsed: last === undefined || last === null ? null : new Date(last).toISOString(),
+      freshnessState,
+      recommendedAction,
+    })
   }
   const entries = readMemory(scope, { cwd, onError: () => warnings.add('Unreadable memory data.') })
   for (const entry of entries) {
     const state = lifecycleOf(entry, window.end.slice(0, 10))
     if (typeof entry?.id !== 'string' || isFixture(entry) || !['active', 'expired'].includes(state) || (entry.scope && entry.scope !== scope)) continue
     check(`memory:${entry.id}@${memoryHash(entry)}`, Date.parse(entry.ts), state === 'expired',
-      memoryReads.byId.get(entry.id) ?? null, memoryReads.unknownAt)
+      memoryReads.byId.get(entry.id) ?? null, memoryReads.unknownAt,
+      { pathMissing: applicabilityPathMissing(entry, projectRoot), entry })
   }
   const { root, skills } = layout(scope, { cwd })
   if (fs.lstatSync(skills, { throwIfNoEntry: false })?.isDirectory()) {
@@ -164,7 +247,7 @@ export function cmdStale(flags: CliFlags, args: string[], cwd: string): void {
   try { report = buildStale(scope, cwd, { days, file: flags.file }) }
   catch { die(zh ? '无法安全读取复核数据，请核对项目路径和基准格式。' : 'Cannot read stale data. Check project paths and baseline format.', 2) }
   const labels: Record<string, string> = { expired: '已过有效期', inactive: '近期无使用记录', 'file-changed': '文件已变更', 'file-missing': '文件缺失',
-    'dependency-changed': '依赖声明已变更', 'dependency-missing': '依赖声明缺失' }
+    'dependency-changed': '依赖声明已变更', 'dependency-missing': '依赖声明缺失', 'applicability-path-missing': '适用路径不存在' }
   const lines = [zh ? `过期复核（${scope}，近 ${days} 天）${report.total}/${report.checked}` : `Stale review (${scope}, last ${days}d) · ${report.total}/${report.checked}`]
   for (const item of report.items) lines.push(`${item.knowledgeId}  ${item.reasons.map((r) => zh ? labels[r] : r).join(', ')}  ${item.lastUsed ?? '—'}`)
   const warnings: Record<string, string> = {

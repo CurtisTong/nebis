@@ -51,6 +51,14 @@ export interface LifecycleNextAction {
   [key: string]: unknown
 }
 
+export interface CoreWorkflowStage {
+  stage: 'init' | 'doctor' | 'work' | 'review' | 'improve'
+  step: 'init' | 'doctor' | 'work' | 'review' | 'improve'
+  command: string
+  description: string
+  [key: string]: unknown
+}
+
 export interface LifecycleOverviewInput {
   scope?: string
   batch?: unknown
@@ -75,6 +83,7 @@ export interface LifecycleOverviewResult {
     recall: Record<string, unknown>
   }
   nextActions: LifecycleNextAction[]
+  coreWorkflow: CoreWorkflowStage[]
   [key: string]: unknown
 }
 
@@ -96,6 +105,39 @@ export function buildLifecycleOverview({
 }: LifecycleOverviewInput = {}): LifecycleOverviewResult {
   const openBatch = batch as { id?: string | null; records?: unknown[]; attempts?: number } | null | undefined
   const scoped = `--scope ${scope}`
+  const scopeSuffix = scope ? ` ${scoped}` : ''
+  const coreWorkflow: CoreWorkflowStage[] = [
+    {
+      stage: 'init',
+      step: 'init',
+      command: `nebis setup --write${scopeSuffix}`,
+      description: 'Initialize the store, connect a host and apply the preset.',
+    },
+    {
+      stage: 'doctor',
+      step: 'doctor',
+      command: `nebis doctor --json${scopeSuffix}`,
+      description: 'Check the store, hooks, permissions and diagnostics.',
+    },
+    {
+      stage: 'work',
+      step: 'work',
+      command: `nebis recall "<query>"${scopeSuffix}`,
+      description: 'Recall local guidance or capture a rule with nebis add "<rule>" --draft.',
+    },
+    {
+      stage: 'review',
+      step: 'review',
+      command: `nebis today --json${scopeSuffix}`,
+      description: 'Review proposals, then decide with proposal and export.',
+    },
+    {
+      stage: 'improve',
+      step: 'improve',
+      command: `nebis reflect --compact --json${scopeSuffix}`,
+      description: 'Reflect on captured sessions and check health feedback.',
+    },
+  ]
   const levels = pendingVerification?.byLevel ?? {}
   const nextActions: LifecycleNextAction[] = []
   if (openBatch) {
@@ -171,5 +213,6 @@ export function buildLifecycleOverview({
       },
     },
     nextActions,
+    coreWorkflow,
   }
 }

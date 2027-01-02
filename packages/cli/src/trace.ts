@@ -35,15 +35,17 @@ import { PROPOSAL_ID } from './validate.js'
 import { observedSessions, proposalElsewhere } from './views.js'
 import { observedSessionSet } from './observed.js'
 import { evidenceStatusOf, resolveEvidence } from './evidence-chain.js'
+import { readRuntimeEvidenceChain, summarizeUnifiedEvents } from './runtime-evidence.js'
 import { teamForConfig } from './team.js'
 import type { ResolvedConfig } from './scope.js'
 import type { UsageRecord } from './store-memory.js'
 import type { CliFlags } from './types.js'
+import type { UnifiedEvent } from './event-protocol.js'
 
 import { formatTrace } from './trace-format.js'
 export { formatTrace } from './trace-format.js'
-import type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceDocument } from './trace-format.js'
-export type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceDocument } from './trace-format.js'
+import type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceEventBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceEventResult, TraceDocument } from './trace-format.js'
+export type { ScopedSkill, TraceEvidenceEntry, TraceMemoryMerge, TraceSkillMerge, TraceMerge, TraceReads, TraceHistoryEntry, TraceProposalRecord, TraceRefusal, TraceVersion, TraceSkillProposal, TraceSkillView, TraceSessionSignal, TraceSessionRecord, TraceBatch, TraceSessionProposal, TraceSessionView, TraceKind, TraceBase, TraceProposalFoundBody, TraceProposalMissingBody, TraceSkillFoundBody, TraceSkillMissingBody, TraceSessionBody, TraceEventBody, TraceProposalFound, TraceProposalMissing, TraceSkillFound, TraceSkillMissing, TraceSessionResult, TraceEventResult, TraceDocument } from './trace-format.js'
 
 export const TRACE_FORMAT = 'nebis.trace'
 export const TRACE_FORMAT_VERSION = 1
@@ -746,6 +748,82 @@ function traceSession(id: string, scope: string, cwd: string, { config }: { conf
   }
 }
 
+function evidenceChainForScopes(scope: string, cwd: string, home: string): UnifiedEvent[] {
+  const stores = [scope, ...['project', 'user'].filter((other) => other !== scope)]
+  const events: UnifiedEvent[] = []
+  for (const current of stores) {
+    try {
+      events.push(...readRuntimeEvidenceChain(layout(current, { cwd, home }).root))
+    } catch {
+      /* a missing or unreadable store contributes no events */
+    }
+  }
+  return events
+}
+
+function traceEvent(
+  id: string,
+  scope: string,
+  cwd: string,
+  home: string,
+): TraceEventBody {
+  const stores = [scope, ...['project', 'user'].filter((other) => other !== scope)]
+  for (const current of stores) {
+    let events: UnifiedEvent[] = []
+    try {
+      events = readRuntimeEvidenceChain(layout(current, { cwd, home }).root)
+    } catch {
+      events = []
+    }
+    const match = events.find((event) => event.eventId === id)
+    if (match) {
+      return {
+        found: true,
+        storeScope: current,
+        event: match,
+        gaps: [],
+        warnings: [],
+      }
+    }
+  }
+  return {
+    found: false,
+    storeScope: scope,
+    event: null,
+    gaps: [`no unified event with id ${id} in this store's guard-events or runtime evidence`],
+    warnings: [],
+  }
+}
+
+function eventSkillOf(event: UnifiedEvent): string | null {
+  const skill = event.evidence?.skill
+  return typeof skill === 'string' && skill.trim() !== '' ? skill : null
+}
+
+function matchingTraceEvents(doc: TraceDocument, chain: readonly UnifiedEvent[]): UnifiedEvent[] {
+  if (doc.kind === 'event') return doc.event ? [doc.event] : []
+  const sessions = new Set<string>()
+  const skills = new Set<string>()
+  if (doc.kind === 'session') {
+    sessions.add(doc.ref)
+    if (doc.session?.id) sessions.add(doc.session.id)
+  } else if (doc.kind === 'skill') {
+    skills.add(doc.ref)
+  } else if (doc.kind === 'proposal' && doc.found) {
+    if (doc.proposal?.scope === 'skill' && typeof doc.proposal.target === 'string') {
+      skills.add(doc.proposal.target)
+    }
+    for (const entry of doc.evidence ?? []) {
+      if (typeof entry?.session === 'string' && entry.session !== '') sessions.add(entry.session)
+    }
+  }
+  return chain.filter((event) => {
+    if (typeof event.sessionId === 'string' && sessions.has(event.sessionId)) return true
+    const skill = eventSkillOf(event)
+    return skill !== null && skills.has(skill)
+  })
+}
+
 /**
  * Build the chain for one ref. The caller has already resolved the scope.
  *
@@ -765,7 +843,8 @@ export function buildTrace(
   // "proposal" for it routed a session id like `p-20261210-1` away from the
   // session it actually names.
   const looksLikeProposal = PROPOSAL_ID.test(ref)
-  const wanted: TraceKind = kind ?? (looksLikeProposal ? 'proposal' : skillInScopes(ref, scope, cwd, config).length > 0 ? 'skill' : 'session')
+  const looksLikeEvent = /^ev-[a-z0-9-]+$/i.test(ref)
+  const wanted: TraceKind = kind ?? (looksLikeProposal ? 'proposal' : looksLikeEvent ? 'event' : skillInScopes(ref, scope, cwd, config).length > 0 ? 'skill' : 'session')
   const base = {
     format: TRACE_FORMAT,
     formatVersion: TRACE_FORMAT_VERSION,
@@ -778,19 +857,63 @@ export function buildTrace(
     // renders them knows which one it is holding.
     locale,
   }
+  let cachedChain: UnifiedEvent[] | null = null
+  const chain = (): UnifiedEvent[] => {
+    if (cachedChain === null) cachedChain = evidenceChainForScopes(scope, cwd, home)
+    return cachedChain
+  }
+  const finalize = <T extends TraceDocument>(doc: T): T => {
+    const matched = matchingTraceEvents(doc, chain())
+    return {
+      ...doc,
+      unifiedEvents: matched,
+      evidenceChainSummary: summarizeUnifiedEvents(matched),
+    }
+  }
+  const sessionTrace = (): TraceSessionResult => {
+    const session = traceSession(ref, scope, cwd, { config })
+    if (session.found) return { ...base, kind: 'session', ...session } as TraceSessionResult
+    // A session may exist only in runtime/guard evidence (for example a
+    // PreToolUse denial before any queue record was written).
+    const evidenceEvents = chain().filter((event) => event.sessionId === ref)
+    if (evidenceEvents.length > 0) {
+      return {
+        ...base,
+        kind: 'session',
+        found: true,
+        storeScope: scope,
+        observedIn: [],
+        session: {
+          id: ref,
+          records: [],
+          learnable: false,
+          batches: [],
+          proposals: [],
+        },
+        gaps: [],
+        warnings: session.warnings,
+      } as TraceSessionResult
+    }
+    return { ...base, kind: 'session', ...session } as TraceSessionResult
+  }
   if (wanted === 'proposal') {
     const proposal = traceProposal(ref, scope, cwd, { config, now, locale })
     // An id-shaped ref that is a proposal nowhere may still be a session id. The
     // inference is a guess; this is the confirmation, and the fallback keeps a
     // guess from turning into "no such thing".
     if (!proposal.found && proposal.elsewhere === null && kind === null) {
-      const session = traceSession(ref, scope, cwd, { config })
-      if (session.found) return { ...base, kind: 'session', ...session } as TraceSessionResult
+      const session = sessionTrace()
+      if (session.found) return finalize(session)
     }
-    return { ...base, ...proposal } as TraceProposalFound | TraceProposalMissing
+    return finalize({ ...base, ...proposal } as TraceProposalFound | TraceProposalMissing)
   }
-  if (wanted === 'skill') return { ...base, ...traceSkill(ref, scope, cwd, { config }) } as TraceSkillFound | TraceSkillMissing
-  return { ...base, ...traceSession(ref, scope, cwd, { config }) } as TraceSessionResult
+  if (wanted === 'skill') {
+    return finalize({ ...base, ...traceSkill(ref, scope, cwd, { config }) } as TraceSkillFound | TraceSkillMissing)
+  }
+  if (wanted === 'event') {
+    return finalize({ ...base, ...traceEvent(ref, scope, cwd, home) } as TraceEventResult)
+  }
+  return finalize(sessionTrace())
 }
 
 export function cmdTrace(flags: CliFlags, args: string[], cwd: string): void {
@@ -798,8 +921,8 @@ export function cmdTrace(flags: CliFlags, args: string[], cwd: string): void {
   if (typeof ref !== 'string' || ref === '') {
     die('trace needs a proposal id, a skill name or a session id', 2)
   }
-  if (flags.kind !== undefined && !['proposal', 'skill', 'session'].includes(flags.kind)) {
-    die('--kind must be proposal, skill or session', 2)
+  if (flags.kind !== undefined && !['proposal', 'skill', 'session', 'event'].includes(flags.kind)) {
+    die('--kind must be proposal, skill, session or event', 2)
   }
   const { scope, root, config, home } = resolveContext({ flags, cwd })
   if (!fs.existsSync(root)) die(`no ${scope} store at ${root} — run nebis init first`, 2)

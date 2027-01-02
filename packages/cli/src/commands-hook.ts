@@ -415,6 +415,8 @@ async function hookInner(flags: CliFlags, cwd: string, skip: HookSkip, scopeChoi
       recordGuardEvent(layout(scope, { cwd }).root, evaluation, {
         session: raw.session_id ?? raw.sessionId,
         home: os.homedir(),
+        host: tool,
+        projectId: projectDigest(cwd),
       })
     }
     if (flags.json) {

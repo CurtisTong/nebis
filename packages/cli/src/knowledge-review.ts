@@ -2,6 +2,7 @@ import { KERNEL_ROOT, die, loadConfig, out, resolvedScope } from './cli-core.js'
 import { allAdapters, observationSource } from './adapters.js'
 import { INDEX_SKILL, MEMORY_SKILL } from './export.js'
 import { exposureWindow, versionedId } from './exposure-key.js'
+import { buildConflicts } from './conflicts.js'
 import { governanceReview } from './governance.js'
 import { manualPolicies } from './govern-policy.js'
 import { buildGaps } from './gaps.js'
@@ -38,6 +39,7 @@ import type { TaskGroup, TaskRecord, TasksReport } from './tasks.js'
 import type { QueueRow } from './recurrence.js'
 import type { PolicyEntry } from './govern-policy.js'
 import type {
+  GovernanceEvidence,
   GovernanceItem,
   ReviewCurrentEntry,
   ReviewKnowledgeState,
@@ -973,6 +975,95 @@ function buildRetireSuggestions(
   return suggestions
 }
 
+function mergeCrossScopeConflicts(
+  scope: string,
+  cwd: string,
+  current: Map<string, ReviewCurrentEntry>,
+  governance: ReturnType<typeof governanceReview>,
+  warnings: Set<string>,
+) {
+  const report = buildConflicts(scope, cwd)
+  for (const warning of report.warnings) warnings.add(warning)
+  const idByKey = new Map<string, string>()
+  for (const id of current.keys()) {
+    if (!versionedId.test(id)) continue
+    const [base] = id.split('@')
+    const [kind, name] = base.split(':')
+    if (kind && name) idByKey.set(`${kind}:${name}`, id)
+  }
+  const signature = (ids: string[]) => [...ids].sort().join('|')
+  const existing = new Map<string, GovernanceItem[]>()
+  for (const item of governance.items) {
+    if (item.kind !== 'conflict') continue
+    const key = signature(item.ids)
+    if (!existing.has(key)) existing.set(key, [])
+    existing.get(key)!.push(item)
+  }
+  for (const item of governance.items) {
+    if (item.kind !== 'conflict') continue
+    item.scopeSpan = item.scopeSpan ?? 'same-scope'
+    item.resolution = item.resolution ?? {
+      winner: null,
+      overridable: true,
+      rationale: 'Conflicting knowledge within the same scope requires manual review.',
+      suggestedCommands: [],
+    }
+  }
+  for (const conflict of report.items) {
+    const localIds: string[] = []
+    for (const source of conflict.sources) {
+      const id = idByKey.get(`${source.kind}:${source.id}`)
+      if (id && !localIds.includes(id)) localIds.push(id)
+    }
+    if (localIds.length === 0) continue
+    const scopeSpan = conflict.scopes.length > 1 ? 'cross-scope' : 'same-scope'
+    const existingItem = existing.get(signature(localIds))?.shift()
+    if (existingItem) {
+      existingItem.scopeSpan = scopeSpan
+      existingItem.conflictKind = conflict.conflictKind
+      existingItem.scopes = conflict.scopes
+      existingItem.resolution = conflict.resolution
+      continue
+    }
+    const commandEntries = conflict.resolution.suggestedCommands.flatMap((command) => {
+      const parsed = /--scope (\S+) --action (\S+) --id (\S+)/.exec(command)
+      if (!parsed) return []
+      const [, , action, id] = parsed
+      if (!localIds.includes(id)) return []
+      return [{ id, action, command }]
+    })
+    const action = commandEntries.length > 0 &&
+      commandEntries.every((entry) => entry.action === commandEntries[0].action)
+      ? commandEntries[0].action
+      : 'inspect'
+    const evidence: GovernanceEvidence = {
+      reason: conflict.reason,
+      conflictKind: conflict.conflictKind,
+      scopes: conflict.scopes,
+      scopeSpan,
+      resolution: conflict.resolution,
+      ...(commandEntries.length === 0 ? { review: `nebis conflicts --scope ${scope} --json` } : {}),
+    }
+    const nextCommand = commandEntries.length === 1 && localIds.length === 1
+      ? commandEntries[0].command
+      : undefined
+    governance.items.push({
+      kind: 'conflict',
+      ids: localIds,
+      action,
+      evidence,
+      conflictKind: conflict.conflictKind,
+      scopes: conflict.scopes,
+      scopeSpan,
+      resolution: conflict.resolution,
+      ...(nextCommand ? { nextCommand } : {}),
+      ...(commandEntries.length > 1 || (commandEntries.length === 1 && !nextCommand)
+        ? { commands: commandEntries }
+        : {}),
+    })
+  }
+}
+
 function priorityItems(
   scope: string,
   days: number,
@@ -1118,6 +1209,7 @@ export function buildKnowledgeReview(scope: string, cwd: string, { days = 30, no
     i.candidates.some((m) => m.diagnosis === 'post-read-failure' && m.knowledgeId === skillId(s.skill, s.version))))
   const measuredVersions = versionMetrics(scope, cwd, now, current, observed, measured, groups, effects, stale, drafts, warnings)
   const governance = governanceReview(scope, cwd, { current, versions: measuredVersions, tasks: measured.tasks, groups, warnings, now, days })
+  mergeCrossScopeConflicts(scope, cwd, current, governance, warnings)
   let health: ReturnType<typeof buildHealth> | null = null
   try { health = buildHealth(scope, cwd, { days, now }) }
   catch { warnings.add('Unable to verify skill health.') }
@@ -1125,11 +1217,52 @@ export function buildKnowledgeReview(scope: string, cwd: string, { days = 30, no
   const versions = buildDecay({ scope, cwd, now, days, versions: measuredVersions, current, issues, governance, health, config, warnings })
   const decayCommands = new Map(versions.map((version) => [version.knowledgeId, version.decay?.nextCommand ?? null]))
   const knowledgeStates = new Map(versions.map((version) => [version.knowledgeId, version.knowledgeState?.state ?? null]))
+  const staleById = new Map(stale.items.map((item) => [item.knowledgeId, item]))
+  const staleReasonsByVersion = new Map(versions.map((version) => [version.knowledgeId, version.staleReasons ?? []]))
   for (const item of governance.items) {
     item.knowledgeStates = Object.fromEntries(item.ids.map((id) => [id, knowledgeStates.get(id) ?? null]))
+    const focus = item.ids.length === 1 ? item.ids[0] : null
+    const staleItem = focus ? staleById.get(focus) : undefined
     if (item.kind === 'expired' && item.ids.length === 1) {
       const command = decayCommands.get(item.ids[0])
       if (command) item.nextCommand = command
+      if (staleItem) {
+        item.freshnessState = staleItem.freshnessState
+        item.recommendedAction = staleItem.recommendedAction
+      }
+    } else if (item.kind === 'stale' && focus) {
+      const reasons = staleItem?.reasons ?? staleReasonsByVersion.get(focus) ?? []
+      if (focus.startsWith('memory:')) {
+        let action = 'revise'
+        let reason = 'stale'
+        let extra = ' --text="<revised-body>"'
+        if (reasons.includes('applicability-path-missing')) {
+          action = 'archive'
+          reason = 'applicability-path-missing'
+          extra = ''
+        } else if (reasons.includes('inactive')) {
+          action = 'pause'
+          reason = 'inactive'
+          extra = ` --reason-codes 'unused-stale'`
+        }
+        const primaryReason = reasons.includes('applicability-path-missing')
+          ? 'applicability-path-missing'
+          : reasons.includes('inactive') ? 'inactive' : reasons[0] ?? 'stale'
+        item.action = action
+        item.nextCommand = `nebis knowledge govern --scope ${scope} --action ${action} --id ${focus} --reason "${reason}"${extra} --json`
+        item.recommendedAction = action
+        item.freshnessState = staleItem?.freshnessState ?? null
+        item.evidence = {
+          ...(item.evidence ?? {}),
+          reason: primaryReason,
+          staleReasons: reasons,
+          freshnessState: staleItem?.freshnessState ?? null,
+          recommendedAction: staleItem?.recommendedAction ?? action,
+        }
+      } else if (staleItem) {
+        item.freshnessState = staleItem.freshnessState
+        item.recommendedAction = staleItem.recommendedAction
+      }
     } else if (item.kind === 'conflict' && item.action === 'revise') {
       const memoryIds = item.ids.filter((id) => id.startsWith('memory:'))
       const commands = memoryIds.map((id) => ({ id, action: 'revise', command: decayCommands.get(id) }))
@@ -1170,7 +1303,7 @@ export async function cmdKnowledgeReview(flags: CliFlags, args: string[], cwd: s
   const first = result.governance.first
   if (first) lines.push(`${zh ? '优先复核' : 'Review first'} · ${first.kind} · ${first.action} · ${first.ids.join(' + ')}`)
   for (const item of result.priority) lines.push(`- ${label(item.action)}  ${item.command}`)
-  const maintenance = result.governance.items.filter((item) => ['duplicate', 'conflict', 'expired'].includes(item.kind))
+  const maintenance = result.governance.items.filter((item) => ['duplicate', 'conflict', 'expired', 'stale'].includes(item.kind))
   if (maintenance.length) {
     lines.push(zh ? `维护建议（${maintenance.length} 条，先预览再确认）` : `Maintenance suggestions (${maintenance.length}; preview before confirming)`)
     for (const item of maintenance) {

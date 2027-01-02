@@ -9,7 +9,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 
-import { readIngestedRuntimeEvidence } from './runtime-evidence.js'
+import { readIngestedRuntimeEvidence, readRuntimeEvidenceChain } from './runtime-evidence.js'
 import { buildAdmissionProvenance } from './skill-admission.js'
 import { readSkillLock } from './skill-lock.js'
 import { computeSkillPackage } from './skill-package.js'
@@ -327,6 +327,35 @@ export function buildForensicBundle(
     )
   }
 
+  // SPEC-44: uncounted evidence chain + redacted guard events (when present).
+  let guardEventCount = 0
+  const guardFile = path.join(storeRoot, 'evidence', 'guard-events.jsonl')
+  if (exists(guardFile)) {
+    try {
+      const guardRows: string[] = []
+      const guardText = fs.readFileSync(guardFile, 'utf8')
+      for (const line of guardText.split(/\r?\n/)) {
+        const trimmed = line.trim()
+        if (trimmed === '') continue
+        try {
+          const parsed: unknown = JSON.parse(trimmed)
+          if (!plainObject(parsed)) continue
+          guardRows.push(JSON.stringify(redactValue(parsed, ctx)))
+          guardEventCount += 1
+        } catch {
+          /* torn/foreign guard lines are not part of the sanitized bundle */
+        }
+      }
+      entries.set(
+        'guard-events.jsonl',
+        `${guardRows.join('\n')}${guardRows.length > 0 ? '\n' : ''}`,
+      )
+    } catch {
+      /* an unreadable guard log is omitted rather than failing the bundle */
+    }
+  }
+  const unifiedEventCount = readRuntimeEvidenceChain(storeRoot).length
+
   // admission provenance filtered to this skill's admission events
   const admissionEvents = rawLedgerEvents
     .filter((event) => event.event === 'skill:admission' && Array.isArray(event.decisions))
@@ -379,6 +408,8 @@ export function buildForensicBundle(
         generatedAt,
         scope,
         skill: name,
+        unifiedEventCount,
+        guardEventCount,
         files,
       },
       null,

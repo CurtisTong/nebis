@@ -6,6 +6,7 @@ import { VERSION } from './cli-core.js'
 import { KERNEL_PATH_ADVICE } from './inspect-shared.js'
 import type { DoctorTextEnInput } from './inspect-shared.js'
 import { renderDiagnosisLines } from './doctor-diagnosis.js'
+import { renderObservabilityLines } from './observability.js'
 import { renderSkillTrustLines } from './skill-trust.js'
 import { batchAge } from './store.js'
 import { oneLine } from './util.js'
@@ -152,6 +153,7 @@ export function doctorTextEn({
   skillTrust,
   staleExports = null,
   diagnostics = [],
+  observability = null,
 }: DoctorTextEnInput): string {
   const {
     mergeConflicts,
@@ -203,6 +205,8 @@ export function doctorTextEn({
         ? 'none'
         : `${problemSummary.total} — ${problemSummary.groups.map((group) => `${group.label} ${group.count}`).join(', ')}`
     }`,
+    '',
+    ...renderObservabilityLines(observability, { zh: false }),
     '',
     'adapter            support     tier  source    pkg version  s r e 2e  status',
     ...rows.map(

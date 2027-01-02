@@ -18,6 +18,8 @@
     "packages/nebis/bin/*.mjs",
     "packages/registry/bin/*.mjs",
     "packages/provider-gbrain/bin/*.mjs",
-    "packages/dsh/tools/*.mjs"
+    "packages/dsh/tools/*.mjs",
+    "scripts/verify-scenarios.mjs",
+    "scripts/run-task-effect-eval.mjs"
   ]
 }

@@ -153,6 +153,7 @@ export async function main(argv: string[] = process.argv.slice(2)) {
         tags: { type: 'string' },
         aliases: { type: 'string' },
         'valid-until': { type: 'string' },
+        ttl: { type: 'string' },
         action: { type: 'string' },
         id: { type: 'string', multiple: true },
         text: { type: 'string' },

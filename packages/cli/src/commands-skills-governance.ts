@@ -683,6 +683,8 @@ export function cmdSkillsGovernance(flags: CliFlags, args: string[], cwd: string
       skillResults: evaluation.skillResults,
       runtimeConformance,
       summary: evaluation.summary,
+      unifiedEvents: evaluation.unifiedEvents,
+      evidenceChainSummary: evaluation.evidenceChainSummary,
       plannedAutoQuarantine,
       nextCommands,
       autoQuarantined,

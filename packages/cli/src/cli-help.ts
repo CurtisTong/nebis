@@ -8,18 +8,20 @@ export const HELP_SHORT = `nebis ${VERSION}: a local, auditable offline security
 
 Usage: nebis <command> [options]
 
+Daily workflow: init/setup -> doctor -> work (recall/add) -> review (today/proposal/export) -> improve (reflect/health)
+
 Core commands:
+  setup [--tool <id>]     initialize and connect a host (claude-code, codex, opencode, zcode)
   add <text…>             record a rule or skill (--skill) and apply it right away
-  today                   show pending proposals, repeated corrections and review items
-  recall <text…>          search local rules and skill descriptions
-  status                  show active scopes, counts and pending batches
-  ui [--write]            open/save the offline AI asset library page (--examples)
   import [--file <path>]  import JSON/text notes or chat snippets (--draft, --write)
-  reflect                 open or inspect the pending reflection batch
+  recall <text…>          search local rules and skill descriptions
+  today                   show pending proposals, repeated corrections and review items
   proposal list|show|accept  review and adopt pending proposals
   export [--write]        export active rules and skills into host directories
-  setup [--tool <id>]     connect a host (claude-code, codex, zcode, etc.)
+  reflect                 open or inspect the pending reflection batch
+  status                  show active scopes, counts and pending batches
   mcp [--scope|--host|--list|--examples] run the stdio MCP server (recall, capture, list_assets)
+  ui [--write]            open/save the offline AI asset library page (--examples)
   demo [--mode loop|team|control-plane] try the learning loop, signed team gate or 30s control-plane demo in a temp dir
 
 Command groups:
@@ -46,7 +48,7 @@ Usage: nebis <command> [options]
   add <text…>             record a rule or skill (--skill), accept and export it (--draft, --no-export)
   hook --tool <id>        translate a native tool hook payload from stdin, queue it
   record                  read a normalized record on stdin, queue it, decide trigger
-  setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for zcode, claude-code or codex (project by default)
+  setup [--tool <id>]     auto-detect a unique host or preview install or upgrade for claude-code, codex, opencode or zcode (project by default)
   setup --tool <id> --preset <strict|balanced|permissive> [--write]  preview or apply the unified control-plane preset and Tier 1 host policy wiring
   setup --uninstall       preview removal of managed commands, --write applies it
   setup --tool <id> --write  initialize storage and apply the reviewed hooks
@@ -242,6 +244,7 @@ Options:
   --tags <a,b>            with add (memory): comma-separated short lowercase tags
   --aliases <a,b>         with add (memory): comma-separated keywords, synonyms, or bilingual aliases
   --valid-until <date>    with add (memory) or knowledge govern --action revise: expiry date YYYY-MM-DD
+  --ttl <days>            with add (memory): auto-compute validUntil as today + N days (1..3650; conflicts with --valid-until)
   --action <action>       with knowledge govern: merge, revise, archive, restore, pause, demote or resume
   --id <knowledgeId>      with knowledge govern: target knowledge version (repeatable)
   --text <body>           with knowledge govern --action revise: revised memory or skill body

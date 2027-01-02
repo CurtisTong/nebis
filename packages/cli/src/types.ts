@@ -58,6 +58,7 @@ export interface CliFlags {
   tags?: string
   aliases?: string
   'valid-until'?: string
+  ttl?: string
   action?: string
   id?: string[]
   text?: string

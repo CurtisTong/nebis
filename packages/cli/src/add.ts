@@ -75,10 +75,25 @@ function parseJson(res: { stdout?: string | null }): AddCliJson | null {
 
 export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readStdin: ReadStdin) {
   if (flags.apply || flags.uninstall || flags.rollback || flags.html || flags.all || flags.done || flags.cancel) {
-    die('add accepts <claim…> [--kind <slug>] [--when <text>] [--not-when <text>] [--tags a,b] [--valid-until YYYY-MM-DD] [--skill <name> [--file <path>] [--before <text> --after <text>]] [--title <text>] [--draft] [--no-export] [--scope project|user] [--json]', 2)
+    die('add accepts <claim…> [--kind <slug>] [--when <text>] [--not-when <text>] [--tags a,b] [--valid-until YYYY-MM-DD] [--ttl <days>] [--skill <name> [--file <path>] [--before <text> --after <text>]] [--title <text>] [--draft] [--no-export] [--scope project|user] [--json]', 2)
   }
 
   const zh = resolveLocale(flags.locale) === 'zh'
+  const hasTtl = flags.ttl !== undefined
+  const hasValidUntil = flags['valid-until'] !== undefined
+  if (hasTtl && hasValidUntil) {
+    die('--ttl and --valid-until are mutually exclusive; pass only one', 2)
+  }
+  let ttlValidUntil: string | undefined
+  if (hasTtl) {
+    const raw = typeof flags.ttl === 'string' ? flags.ttl.trim() : ''
+    if (!/^\d+$/.test(raw)) die('--ttl must be a positive integer from 1 to 3650 days', 2)
+    const ttl = Number(raw)
+    if (!Number.isSafeInteger(ttl) || ttl < 1 || ttl > 3650) {
+      die('--ttl must be a positive integer from 1 to 3650 days', 2)
+    }
+    ttlValidUntil = new Date(Date.now() + ttl * 86400000).toISOString().slice(0, 10)
+  }
   const scope = resolvedScope(flags, cwd)
   const isSkill = typeof flags.skill === 'string' && flags.skill.trim() !== ''
   const targetSkill = isSkill ? flags.skill!.trim() : null
@@ -124,10 +139,11 @@ export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readS
     ['tags', flags.tags],
     ['aliases', flags.aliases],
     ['validUntil', flags['valid-until']],
+    ['ttl', flags.ttl],
   ]
   const memoryMeta = memoryMetaEntries.filter(([, val]) => val !== undefined)
   if (isSkill && memoryMeta.length > 0) {
-    die('--when, --not-when, --tags, --aliases, and --valid-until apply to memory rules, not --skill playbooks', 2)
+    die('--when, --not-when, --tags, --aliases, --valid-until, and --ttl apply to memory rules, not --skill playbooks', 2)
   }
   if (!isSkill) {
     if (typeof flags.when === 'string' && flags.when.trim()) entry.when = oneLine(flags.when).trim()
@@ -139,6 +155,7 @@ export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readS
       entry.aliases = flags.aliases.split(/[,，]/).map((a) => oneLine(a).trim()).filter(Boolean)
     }
     if (typeof flags['valid-until'] === 'string' && flags['valid-until'].trim()) entry.validUntil = flags['valid-until'].trim()
+    if (ttlValidUntil) entry.validUntil = ttlValidUntil
   }
   if (isSkill) {
     entry.target = targetSkill
@@ -169,6 +186,7 @@ export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readS
       kind: isSkill ? 'skill' : 'memory',
       target: item?.target ?? (isSkill ? targetSkill : 'memory.jsonl'),
       claim: item?.claim ?? entry.claim,
+      validUntil: entry.validUntil ?? null,
       draft: true,
       applied: false,
       exported: false,
@@ -255,6 +273,7 @@ export async function cmdAdd(flags: CliFlags, args: string[], cwd: string, readS
     kind: isSkill ? 'skill' : 'memory',
     target: item?.target ?? (isSkill ? targetSkill : 'memory.jsonl'),
     claim: item?.claim ?? entry.claim,
+    validUntil: entry.validUntil ?? null,
     risk: accepted?.risk ?? null,
     forced: needsForce,
     applied: true,

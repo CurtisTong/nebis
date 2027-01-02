@@ -127,6 +127,28 @@ export const DEFAULTS = {
   REVOCATION_MAX_AGE_HOURS: 0,
 }
 
+/**
+ * Read-only configuration tier metadata (SPEC-46). `DEFAULTS` and
+ * `builtin/defaults.json` stay the single source of values; this only labels
+ * which keys belong to the guided first-run surface and which are advanced.
+ */
+export const BASIC_CONFIG_KEYS = [
+  'SECURITY_PRESET',
+  'RECALL_STACK_TAGS',
+  'N_TASKS',
+  'SKILL_VERIFICATION',
+  'KNOWLEDGE_EXPIRY_WINDOW_DAYS',
+] as const
+
+export type ConfigTier = 'basic' | 'advanced'
+
+export const CONFIG_TIERS: Record<string, ConfigTier> = Object.fromEntries(
+  Object.keys(DEFAULTS).map((key) => [
+    key,
+    (BASIC_CONFIG_KEYS as readonly string[]).includes(key) ? 'basic' : 'advanced',
+  ]),
+) as Record<string, ConfigTier>
+
 export const recallTaskTypes = ['auto', ...Object.keys(DEFAULTS.RECALL_TASK_BUDGETS)]
 
 // 配置只决定启用哪些来源，同名技能始终按固定优先级遮蔽。

@@ -15,7 +15,7 @@ import { PROBLEM_GROUPS } from './inspect-shared.js'
 import type { Diagnosis, DiagnosticEntry, AdapterMcpEntry } from './inspect-shared.js'
 import { oneLine } from './util.js'
 
-const SETUP_TOOLS = new Set(['claude-code', 'codex', 'zcode'])
+const SETUP_TOOLS = new Set(['claude-code', 'codex', 'opencode', 'zcode'])
 
 export interface AdapterDiagnosisRow {
   id: string
