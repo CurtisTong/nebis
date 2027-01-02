@@ -30,6 +30,11 @@ const REPLAY_PROMOTION = 'docs/guides/replay-and-promotion.zh-CN.md'
 const RECALL_QUALITY = 'docs/testing/recall-quality.zh-CN.md'
 const CROSS_AGENT_REUSE = 'docs/testing/cross-agent-reuse-validation.zh-CN.md'
 const TEAM_MULTI_GOVERNANCE = 'docs/team-multi-team-governance.zh-CN.md'
+const SCENARIO_VALIDATION = 'docs/product/scenario-validation.md'
+const RUNTIME_CONFORMANCE = 'docs/testing/runtime-conformance.md'
+const TEAM_ONBOARDING = 'docs/guides/team-onboarding.md'
+const TROUBLESHOOTING = 'docs/operations/troubleshooting.md'
+const NEW_DOCS = [SCENARIO_VALIDATION, RUNTIME_CONFORMANCE, TEAM_ONBOARDING, TROUBLESHOOTING]
 
 const P0_DOCS = [
   'docs/guides/first-value.zh-CN.md',
@@ -58,6 +63,7 @@ const README_REQUIRED_DOCS = [
   KNOWN_LIMITATIONS,
   SCENARIO_DOC,
   REPLAY_PROMOTION,
+  ...NEW_DOCS,
   'docs/README.md',
 ]
 
@@ -75,6 +81,10 @@ const DOCS_INDEX_REQUIRED = [
   'guides/replay-and-promotion.zh-CN.md',
   'team-multi-team-governance.zh-CN.md',
   'plan-2026-12-26-product-capability-remediation.zh-CN.md',
+  'product/scenario-validation.md',
+  'testing/runtime-conformance.md',
+  'guides/team-onboarding.md',
+  'operations/troubleshooting.md',
 ]
 
 const EXTERNAL_DOCS = [
@@ -91,6 +101,7 @@ const EXTERNAL_DOCS = [
   RECALL_QUALITY,
   CROSS_AGENT_REUSE,
   TEAM_MULTI_GOVERNANCE,
+  ...NEW_DOCS,
   'packages/cli/README.md',
   'packages/cli/README.zh-CN.md',
   'packages/nebis/README.md',
@@ -490,6 +501,7 @@ test('P0-09: local markdown links in the synchronized P0 documentation resolve',
     PLAN,
     SCENARIO_DOC,
     REPLAY_PROMOTION,
+    ...NEW_DOCS,
   ]
   const broken = []
   for (const file of files) {
@@ -500,6 +512,49 @@ test('P0-09: local markdown links in the synchronized P0 documentation resolve',
     }
   }
   assert.deepEqual(broken, [], `broken local doc links:\n${broken.join('\n')}`)
+})
+
+test('SPEC-52: six-layer docs index lists all four new docs and SPEC-44..SPEC-52', () => {
+  const docsIndex = readText('docs/README.md')
+  for (const heading of [
+    '## 01 产品介绍',
+    '## 02 快速开始',
+    '## 03 使用手册',
+    '## 04 安全机制',
+    '## 05 团队部署',
+    '## 06 验证与运维',
+  ]) {
+    assert.ok(docsIndex.includes(heading), `docs/README.md is missing layer heading ${heading}`)
+  }
+  assert.ok(docsIndex.includes('维护者与审计参考'), 'docs/README.md keeps the maintainer/audit reference section')
+
+  const readmeEn = readText('README.md')
+  const readmeZh = readText('README.zh-CN.md')
+  for (const doc of NEW_DOCS) {
+    assert.ok(exists(doc), `new documentation exists: ${doc}`)
+    const linked = doc.replace(/^docs\//, './')
+    assert.ok(docsIndex.includes(linked), `docs/README.md links ${doc}`)
+    assert.ok(docsIndex.includes(path.basename(doc)), `docs/README.md names ${path.basename(doc)}`)
+    assert.ok(readmeEn.includes(doc), `README.md links ${doc}`)
+    assert.ok(readmeZh.includes(doc), `README.zh-CN.md links ${doc}`)
+  }
+  for (let number = 44; number <= 52; number += 1) {
+    assert.match(docsIndex, new RegExp(`spec-${number}-`), `docs/README.md lists SPEC-${number}`)
+  }
+
+  // doctor RECOVERY_GUIDE stays on docs/guides/recovery.zh-CN.md and
+  // troubleshooting cross-links it without replacing doctor guide paths.
+  assert.ok(readText('packages/cli/src/doctor-diagnosis.ts').includes("'docs/guides/recovery.zh-CN.md'"))
+  assert.ok(readText('docs/guides/recovery.zh-CN.md').includes('operations/troubleshooting.md'))
+  assert.ok(readText(TROUBLESHOOTING).includes('recovery.zh-CN.md'))
+
+  const agents = readText('AGENTS.md')
+  for (const needle of [
+    'rfc-guards.mjs', 'docs-sync.mjs', 'event-protocol.ts', 'adapters-catalog.ts',
+    'observability.ts', 'verify:scenarios', 'eval:task-effect',
+  ]) {
+    assert.ok(agents.includes(needle), `AGENTS.md records development constraint/test guidance: ${needle}`)
+  }
 })
 
 test('SPEC-28: product docs close the audit-remediation semantics without overclaiming', () => {

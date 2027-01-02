@@ -947,7 +947,7 @@ check('the nested shapes a renderer depends on are pinned', () => {
   )
   expectKeys(
     trace,
-    'bucket,evidence,format,formatVersion,found,gaps,generatedAt,history,kernel,kind,locale,merge,proposal,reads,ref,refusal,refusalAgeDays,storeScope,warnings',
+    'bucket,evidence,evidenceChainSummary,format,formatVersion,found,gaps,generatedAt,history,kernel,kind,locale,merge,proposal,reads,ref,refusal,refusalAgeDays,storeScope,unifiedEvents,warnings',
     'trace',
   )
   expectKeys(

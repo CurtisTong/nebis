@@ -86,6 +86,27 @@ const trustReportProbes = (prefix) => [
   [`${prefix}.skills[].advisoryFindings`, 'array'],
 ]
 
+const HANDLINESS = 'enum:healthy|degraded|unobserved|blocked'
+const OBSERVABILITY_DIMENSION_PROBES = (prefix) =>
+  ['agentConnection', 'hookTrigger', 'eventCapture', 'knowledgeInjection', 'policyEnforcement', 'ledgerIntegrity'].flatMap((key) => [
+    [`${prefix}.dimensions.${key}.status`, HANDLINESS],
+    [`${prefix}.dimensions.${key}.code`, 'string'],
+    [`${prefix}.dimensions.${key}.summary`, 'string'],
+    [`${prefix}.dimensions.${key}.metrics`, 'object'],
+    [`${prefix}.dimensions.${key}.nextCommand`, 'string|null'],
+  ])
+const observabilityProbes = [
+  ['observability.schema', 'enum:nebis-health/v1'],
+  ['observability.scope', 'string'],
+  ['observability.generatedAt', 'string'],
+  ['observability.overallHealth', HANDLINESS],
+  ['observability.nextActions', 'array'],
+  ['observability.nextActions[].dimension', 'string'],
+  ['observability.nextActions[].code', 'string'],
+  ['observability.nextActions[].command', 'string'],
+  ...OBSERVABILITY_DIMENSION_PROBES('observability'),
+]
+
 const skillAdmissionsProbes = [
   ['schema', 'number'],
   ['source.scope', 'string'],
@@ -115,9 +136,11 @@ export const JSON_CONTRACT = {
   'skills overlap': skillAudit,
   'skills optimize': skillAudit,
   today: {
-    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'reflection', 'actions', 'warnings'],
-    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'priority', 'reflection', 'actions', 'warnings'],
-    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['retireSuggestions', 'number'], ['priority', 'array'],
+    required: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'freshness', 'priority', 'reflection', 'actions', 'warnings'],
+    allowed: ['scope', 'window', 'proposals', 'proposalIds', 'corrections', 'retireSuggestions', 'freshness', 'priority', 'reflection', 'actions', 'warnings'],
+    probes: [['proposals', 'number'], ['proposalIds', 'string[]'], ['corrections', 'number'], ['retireSuggestions', 'number'],
+      ['freshness.stale', 'number'], ['freshness.expired', 'number'], ['freshness.expiringSoon', 'number'],
+      ['freshness.retirementCandidates', 'number'], ['freshness.commands', 'string[]'], ['priority', 'array'],
       ['reflection.due', 'boolean'], ['reflection.batchId', 'string|null'], ['reflection.records', 'number'], ['reflection.learnableInWindow', 'number'],
       ['reflection.reflectWouldOpen', 'boolean'], ['actions', 'array'], ['warnings', 'string[]']],
   },
@@ -134,7 +157,9 @@ export const JSON_CONTRACT = {
   stale: {
     required: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
     allowed: ['scope', 'window', 'checked', 'total', 'items', 'warnings', 'note'],
-    probes: [['items', 'array']],
+    probes: [['items', 'array'],
+      ['items[].freshnessState', 'enum:fresh|aging|stale|expired'],
+      ['items[].recommendedAction', 'enum:renew|archive|review']],
   },
   corrections: {
     required: ['scope', 'project', 'candidates', 'rules', 'ignored', 'ignoredItems', 'warnings'],
@@ -176,12 +201,12 @@ export const JSON_CONTRACT = {
   status: {
     required: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
-      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'config', 'team',
+      'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'config', 'team', 'observability',
     ],
     allowed: [
       'version', 'activeScope', 'scopes', 'counter', 'counters', 'reflectionDue',
       'reflectWouldOpen', 'learnableInWindow', 'lifecycle', 'team', 'securityControlPlane',
-      'batch', 'config', 'configErrors', 'configWarnings',
+      'observability', 'batch', 'config', 'configErrors', 'configWarnings', 'configTiers', 'basicConfigKeys',
     ],
     // `scopes[].knowledgeStates` (SPEC-19) is nested under `scopes`, which is
     // already allowed; `lifecycle` is the additive P1-02 stage summary and
@@ -205,15 +230,21 @@ export const JSON_CONTRACT = {
       ['lifecycle.stages.review.pending', 'number'],
       ['lifecycle.stages.recall.activeMemory', 'number'],
       ['lifecycle.nextActions', 'array'],
+      ['lifecycle.coreWorkflow', 'array'],
+      ['lifecycle.coreWorkflow[].stage', 'enum:init|doctor|work|review|improve'],
+      ['lifecycle.coreWorkflow[].command', 'string'],
+      ['configTiers.SECURITY_PRESET', 'enum:basic'],
+      ['basicConfigKeys', 'string[]'],
       ['securityControlPlane.preset', 'string'],
       ['securityControlPlane.enforcementTier', 'string'],
       ['securityControlPlane.pinnedSkills', 'number'],
       ['securityControlPlane.quarantinedSkills', 'number'],
+      ...observabilityProbes,
     ],
   },
   doctor: {
-    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'ledgerReconciliation', 'staleExports'],
-    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust', 'ledgerReconciliation', 'staleExports'],
+    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'observability', 'ledgerReconciliation', 'staleExports'],
+    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust', 'observability', 'ledgerReconciliation', 'staleExports'],
     probes: [
       ['ledgerReconciliation.project.ok', 'boolean'],
       ['ledgerReconciliation.project.mismatches', 'array'],
@@ -221,11 +252,12 @@ export const JSON_CONTRACT = {
       ['staleExports.revokedLinks', 'array'],
       ['staleExports.revokedPacks', 'array'],
       ['staleExports.hostCacheWarning', 'string|null'],
+      ...observabilityProbes,
     ],
   },
   'doctor --skills': {
-    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'skillTrust', 'ledgerReconciliation', 'staleExports'],
-    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'skillTrust', 'ledgerReconciliation', 'staleExports'],
+    required: ['kernel', 'adapters', 'defects', 'problems', 'budget', 'reflectionDue', 'team', 'observability', 'skillTrust', 'ledgerReconciliation', 'staleExports'],
+    allowed: ['kernel', 'adapters', 'defects', 'diagnostics', 'problems', 'budget', 'reflectionDue', 'batch', 'queueByTool', 'team', 'observability', 'skillTrust', 'ledgerReconciliation', 'staleExports'],
     probes: [
       ['skillTrust.schema', 'number'],
       ['skillTrust.ok', 'boolean'],
@@ -241,6 +273,7 @@ export const JSON_CONTRACT = {
       ['staleExports.hostCacheWarning', 'string|null'],
       ...trustReportProbes('skillTrust.team'),
       ...trustReportProbes('skillTrust.local[]'),
+      ...observabilityProbes,
     ],
   },
   skills: { array: true, required: ['scope', 'skills', 'notes', 'tiers'], allowed: ['scope', 'skills', 'notes', 'tiers'] },
@@ -248,7 +281,8 @@ export const JSON_CONTRACT = {
     array: true,
     required: ['id', 'label', 'tier', 'source', 'mechanism', 'version', 'verification', 'verified', 'gaps'],
     allowed: [
-      'id', 'label', 'supportLevel', 'supportLabel', 'supportLabelZh', 'tier', 'capabilityLevel', 'source', 'mechanism', 'version', 'package', 'resume',
+      'id', 'label', 'supportLevel', 'supportLabel', 'supportLabelZh', 'tier', 'capabilityLevel', 'capabilities',
+      'capabilityMatrix', 'degradation', 'source', 'mechanism', 'version', 'package', 'resume',
       'verification', 'verified', 'verifiedOn', 'testedVersion', 'testedAt', 'supportEvidence', 'gaps', 'autoRecall',
     ],
   },
@@ -486,16 +520,17 @@ export const JSON_CONTRACT = {
       ['consumption.memory.active', 'number'],
       ['history.days', 'number'],
       ['history.rows', 'number'],
+      ...observabilityProbes,
     ],
     required: [
       'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
       'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
-      'consumption', 'history', 'warnings',
+      'consumption', 'history', 'observability', 'warnings',
     ],
     allowed: [
       'format', 'formatVersion', 'mergeable', 'generatedAt', 'kernel', 'machine', 'project',
       'store', 'locale', 'days', 'since', 'retention', 'coverage', 'capture', 'reflection', 'gate',
-      'consumption', 'history', 'warnings', 'skillAdmissions', 'provenance', 'provenanceEnvelope', 'sbom',
+      'consumption', 'history', 'observability', 'warnings', 'skillAdmissions', 'provenance', 'provenanceEnvelope', 'sbom',
     ],
   },
   // One ref, resolved to one kind. The kind-specific payload is additive, so the
@@ -522,14 +557,17 @@ export const JSON_CONTRACT = {
       ['reads.count', 'number'],
       ['reads.last', 'string|null'],
       ['history', 'array'],
+      ['unifiedEvents', 'array'],
+      ['evidenceChainSummary.total', 'number'],
+      ['evidenceChainSummary.guardDenies', 'number'],
       ['proposal', 'object|null'],
       ['proposal.id', 'string'],
     ],
     required: ['format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings'],
     allowed: [
       'format', 'formatVersion', 'generatedAt', 'kernel', 'ref', 'kind', 'storeScope', 'locale', 'found', 'gaps', 'warnings',
-      'elsewhere', 'bucket', 'proposal', 'refusal', 'refusalAgeDays', 'evidence', 'merge', 'reads',
-      'history', 'skill', 'session', 'observedIn',
+      'elsewhere', 'bucket', 'proposal', 'refusal', 'refusalAgeDays', 'evidence', 'evidenceChainSummary', 'unifiedEvents',
+      'merge', 'reads', 'history', 'skill', 'session', 'observedIn',
     ],
   },
   // One refusal, explained in one document: the code path and the proposal path
@@ -603,7 +641,7 @@ export const JSON_CONTRACT = {
   },
   'remote team validate': {
     required: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'checked', 'errors', 'warnings', 'skillTrust'],
-    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'publishedAt', 'revocationUpdatedAt', 'checked', 'errors', 'warnings', 'skillTrust', 'policyExplanation'],
+    allowed: ['ok', 'dir', 'policyHash', 'trustedPolicyHash', 'publishedAt', 'revocationUpdatedAt', 'checked', 'errors', 'warnings', 'skillTrust', 'policyExplanation', 'policyInheritance'],
     probes: [
       ['ok', 'boolean'],
       ['dir', 'string'],
@@ -657,8 +695,8 @@ export const JSON_CONTRACT = {
       ['suggestions[].feedbackKind', 'enum:failure|correction'], ['suggestions[].healthItemId', 'string'], ['suggestions[].review', 'object']],
   },
   setup: {
-    required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane'],
-    allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane'],
+    required: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane', 'preflight'],
+    allowed: ['version', 'tool', 'scope', 'write', 'store', 'wiring', 'activity', 'suggestions', 'controlPlane', 'preflight'],
     probes: [
       ['wiring.status', 'string'],
       ['wiring.verified', 'boolean'],
@@ -670,11 +708,28 @@ export const JSON_CONTRACT = {
       ['controlPlane.unpinnedSkills', 'string[]'],
       ['controlPlane.hostPolicyApplied', 'boolean'],
       ['controlPlane.nextCommands', 'string[]'],
+      ['preflight.kernelOnPath', 'boolean'],
+      ['preflight.npxRisk', 'boolean'],
+      ['preflight.remediationCommand', 'string|null'],
+      ['preflight.capabilitySummary', 'object|null'],
+      ['preflight.degradationNotes', 'string[]'],
+      ['preflight.postSetupChecklist', 'array'],
+      ['preflight.postSetupChecklist[].step', 'enum:init|doctor|work|review|improve'],
+      ['preflight.postSetupChecklist[].command', 'string'],
+      ['preflight.postSetupChecklist[].expected', 'string'],
     ],
   },
   conflicts: {
     required: ['scope', 'total', 'items', 'warnings', 'note'], allowed: ['scope', 'total', 'items', 'warnings', 'note'],
-    probes: [['items', 'array'], ['total', 'number']],
+    probes: [
+      ['items', 'array'], ['total', 'number'],
+      ['items[].conflictKind', 'enum:team-mandatory-override|cross-scope-contradiction|same-scope-contradiction|cross-scope-shadow'],
+      ['items[].scopes', 'string[]'],
+      ['items[].resolution', 'object'],
+      ['items[].resolution.overridable', 'boolean'],
+      ['items[].resolution.rationale', 'string'],
+      ['items[].resolution.suggestedCommands', 'string[]'],
+    ],
   },
   ui: {
     required: ['scope', 'locale', 'source', 'generatedAt', 'days', 'projectName', 'summary', 'assets', 'pending', 'team', 'audit', 'warnings', 'note', 'health', 'conflicts', 'auditEntries', 'decaySuggestions', 'governanceHistory'],
@@ -683,8 +738,8 @@ export const JSON_CONTRACT = {
   },
   add: {
     required: ['scope', 'id', 'kind', 'target', 'claim', 'applied', 'exported'],
-    allowed: ['scope', 'id', 'kind', 'target', 'claim', 'draft', 'risk', 'forced', 'applied', 'exported', 'exportNote'],
-    probes: [['applied', 'boolean'], ['exported', 'boolean']],
+    allowed: ['scope', 'id', 'kind', 'target', 'claim', 'draft', 'validUntil', 'risk', 'forced', 'applied', 'exported', 'exportNote'],
+    probes: [['applied', 'boolean'], ['exported', 'boolean'], ['validUntil', 'string|null']],
   },
   import: {
     required: ['scope', 'source', 'write', 'draft', 'tool', 'format', 'count', 'total', 'truncated', 'items', 'written', 'warnings', 'note'],

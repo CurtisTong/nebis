@@ -75,10 +75,14 @@ test('按有效来源分组，行号可回查，报告和拒绝路径都不改�
   assert.equal(report.total, 3)
   assert.deepEqual(report.warnings, [])
   const byKey = Object.fromEntries(report.items.map((item) => [item.key, item]))
-  assert.deepEqual(byKey.jdk, { key: 'jdk', reason: 'different-values', sources: [
+  assert.deepEqual({ key: byKey.jdk.key, reason: byKey.jdk.reason, sources: byKey.jdk.sources }, { key: 'jdk', reason: 'different-values', sources: [
     { kind: 'memory', scope: 'project', id: 'm-java', line: 1 },
     { kind: 'skill', scope: 'team', id: 'build', line: 6 },
   ] })
+  assert.equal(byKey.jdk.conflictKind, 'cross-scope-contradiction')
+  assert.equal(byKey.jdk.resolution.winner.id, 'm-java')
+  assert.equal(byKey.jdk.resolution.overridable, true)
+  assert.ok(Array.isArray(byKey.jdk.scopes))
   assert.equal(byKey['package-manager'].sources[1].line, 3)
   assert.equal(byKey['use:docker'].reason, 'opposite-requirements')
   assert.equal(byKey['use:docker'].sources[1].line, 2)

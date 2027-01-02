@@ -357,7 +357,7 @@ test('SPEC-41 setup --preset strict --write applies unified control plane for cl
   assert.equal((localAfter.permissions?.deny ?? []).length, 0)
 })
 
-test('SPEC-41 setup supports codex control-plane wiring and documents opencode limitation', (t) => {
+test('SPEC-41 setup supports codex control-plane wiring and SPEC-46 adds opencode as a setup target', (t) => {
   const fx = makeWorkspace(t)
   const res = runCli(['setup', '--tool', 'codex', '--preset', 'balanced', '--write', '--json'], {
     cwd: fx.project,
@@ -378,14 +378,20 @@ test('SPEC-41 setup supports codex control-plane wiring and documents opencode l
   assert.ok(ledger.some((event) => event.event === 'policy:compiled'))
   assert.ok(ledger.some((event) => event.event === 'policy:host-wired'))
 
-  // `setup` only accepts hosts with setupEvents wiring (claude-code, codex, zcode).
-  // opencode is a plugin host and stays on `export --policy-target opencode --apply-host-policy`.
+  // SPEC-46 promotes opencode (a plugin host) to a first-class setup target.
   const opencode = runCli(['setup', '--tool', 'opencode', '--preset', 'balanced', '--write', '--json'], {
     cwd: fx.project,
     env: fx.env,
-    expectExit: 2,
+    expectExit: 0,
   })
-  assert.match(opencode.stdout + opencode.stderr, /usage: nebis setup/)
+  const opencodePayload = jsonOf(opencode)
+  assert.equal(opencodePayload.tool, 'opencode')
+  assert.equal(opencodePayload.controlPlane.preset, 'balanced')
+  assert.equal(opencodePayload.controlPlane.hostPolicyTarget, 'opencode')
+  assert.equal(opencodePayload.controlPlane.hostPolicyApplied, true)
+  assert.equal(fs.existsSync(path.join(fx.project, '.opencode', 'plugin', 'nebis.js')), true)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(fx.project, '.nebis', 'config.json'), 'utf8')).SECURITY_PRESET, 'balanced')
+  assert.equal(fs.existsSync(path.join(fx.project, 'opencode.json')), true)
 })
 
 test('SPEC-41 setup rejects an invalid --preset without writing', (t) => {
